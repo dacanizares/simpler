@@ -1,0 +1,115 @@
+# Command-line interface
+
+```text
+video [-C PROJECT_DIR] COMMAND [ARGS]
+```
+
+Every editing operation is available here, and the GUI calls the same engine functions. Each
+command loads the project from disk, applies one change, saves it, and exits, so commands can be
+mixed freely with hand edits and with a running GUI (which reloads external changes
+automatically).
+
+**Project lookup:** `-C DIR` (or `--project DIR`), else the `VIDEO_PROJECT` environment variable,
+else the nearest directory containing `project.ini`, searching upward from the current directory.
+
+**Times** are integer milliseconds (`12500`) or clock time (`0:12.5`, `1:02:03.250`).
+**Positions** in timelines are 1-based, as shown by `timeline inspect`.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Success |
+| 1 | Operation failed: not found, invalid value, refused operation, I/O error |
+| 2 | Usage error: unknown command or option, wrong arguments |
+| 3 | `project validate` found problems |
+| 4 | Export failed or was cancelled (Ctrl+C) |
+
+Errors go to stderr as `video: <message>`.
+
+## Project
+
+| Command | Description |
+|---|---|
+| `project create DIR [--name NAME]` | Create the directory layout, `project.ini` and an empty `main` timeline |
+| `project info` | Counts, default timeline, unreadable files |
+| `project validate` | Check every reference (see [project-format.md](project-format.md#validation)) |
+
+## Media
+
+| Command | Description |
+|---|---|
+| `import FILE... [--copy] [--id ID]` | Probe and add media. By default the file is referenced where it is; `--copy` copies it into `media/`. `--id` only with one file. Importing an already imported file prints the existing entry |
+| `media list` | One line per media; missing files are marked `MISSING` |
+| `media info ID` | All fields as `key=value` |
+| `media relink ID PATH` | Point a media ID at a moved/renamed file (metadata is refreshed; blocks keep working) |
+| `media refresh ID` | Re-run ffprobe and update the technical sections |
+| `media remove ID` | Delete the media INI (never the media file). Refused while blocks use it |
+| `media thumb ID [TIME] [OUT.png]` | Extract a frame (cached in `cache/thumbs/`); prints the PNG path |
+
+Media IDs are derived from file names (`My Camera 01.MP4` → `my_camera_01`) and made unique.
+
+## Blocks
+
+| Command | Description |
+|---|---|
+| `block create MEDIA ID START END [--name NAME]` | New block; times are source-media times |
+| `block list` / `block info ID` | Show blocks and how many timeline entries use them |
+| `block rename ID NAME` | Change the display name |
+| `block duplicate ID NEW_ID` | Independent copy |
+| `block trim ID START END` | Change the range. Affects **every** timeline entry using the block |
+| `block split ID AT [FIRST SECOND]` | Create two new blocks `[start, AT)` and `[AT, end)`. `AT` is a source time. The original block is not changed. Default IDs: `ID_a`, `ID_b` |
+| `block delete ID [--force]` | Delete the definition. Refused while timelines use it; `--force` also removes those entries |
+
+## Timelines
+
+| Command | Description |
+|---|---|
+| `timeline create ID [--name NAME]` | New empty timeline `timelines/ID.ini` |
+| `timeline list` | All timelines with entry counts and durations |
+| `timeline inspect ID` | Entries with timeline start, source start and length, plus export settings |
+| `timeline append ID BLOCK...` | Add references at the end |
+| `timeline insert ID POS BLOCK` | Insert before `POS` (`POS` = count+1 appends) |
+| `timeline remove ID POS` | Remove the reference; the block definition stays |
+| `timeline move ID FROM TO` | Reorder: the entry at `FROM` ends up at `TO` |
+| `timeline duplicate ID POS` | Repeat an entry right after itself |
+| `timeline split ID POS OFFSET` | Split one entry; `OFFSET` is relative to the entry start. If the block is used elsewhere, two new blocks are created; if this is its only use, it is cut in place plus one new block |
+| `timeline trim ID POS START END` | Set one entry's source range. A block used elsewhere is forked into a new block (`ID_t`), so other occurrences do not change |
+| `timeline resolve ID TIME` | Which entry, block, media file and source time play at `TIME` |
+| `timeline set ID KEY VALUE` | `name` or an export setting: `width height fps codec crf preset audio_codec audio_bitrate sample_rate` |
+| `timeline delete ID` | Delete the timeline file (blocks remain) |
+
+## Export
+
+```text
+video export TIMELINE [OUTPUT] [--width W] [--height H] [--fps F] [--crf N] [--preset P] [--dry-run]
+```
+
+- Default output: `export/TIMELINE.mp4`. Options override the timeline's `[export]` section for
+  this run only.
+- Progress is printed to stderr. Ctrl+C cancels: ffmpeg is stopped and no output file is left.
+- The result is written to `OUTPUT.part` and renamed when ffmpeg succeeds, then checked with
+  ffprobe before success is reported.
+- `--dry-run` prints the ffmpeg arguments, one per line, without running them.
+- The ffmpeg log is kept in `cache/export.log`.
+
+## GUI
+
+`video gui [PROJECT_DIR]` opens the graphical editor. See the [README](../README.md#gui) for its
+controls.
+
+## Example session
+
+```sh
+video project create my-video && cd my-video
+video import ~/footage/camera01.mp4 ~/footage/camera02.mp4
+video media list
+video block create camera01 intro 0 4000 --name "Intro"
+video block create camera02 scene01 12000 18500 --name "Walking"
+video block split scene01 15000                 # scene01_a, scene01_b
+video timeline append main intro scene01_b scene01_a intro
+video timeline move main 4 1
+video timeline inspect main
+video project validate
+video export main
+```

@@ -1,0 +1,276 @@
+#include "project.h"
+#include "ini.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+// > PATHS
+void Project_Path(const Project *project, const char *relative, char *out, size_t size)
+{
+    Util_JoinPath(out, size, project->root, relative);
+}
+
+// Walks up from start_dir until a directory containing project.ini is found.
+bool Project_Locate(const char *start_dir, char *out_root, size_t size)
+{
+    char current[PATH_LEN];
+    if (!Util_AbsolutePath(current, sizeof(current), start_dir)) return false;
+    for (;;) {
+        char candidate[PATH_LEN];
+        Util_JoinPath(candidate, sizeof(candidate), current, PROJECT_FILE);
+        if (Util_FileExists(candidate)) {
+            Util_CopyString(out_root, size, current);
+            return true;
+        }
+        if (strcmp(current, "/") == 0) break;
+        char parent[PATH_LEN];
+        Util_DirName(parent, sizeof(parent), current);
+        Util_CopyString(current, sizeof(current), parent);
+    }
+    Error_Set("no %s found in '%s' or its parents (use -C <project> or 'project create')", PROJECT_FILE, start_dir);
+    return false;
+}
+// < PATHS
+
+// > CREATE
+static const char *PROJECT_DIRS[] = { "media", "blocks", "timelines", "cache", "export" };
+
+bool Project_Create(const char *dir, const char *name)
+{
+    char root[PATH_LEN];
+    if (!Util_AbsolutePath(root, sizeof(root), dir)) return false;
+    char ini_path[PATH_LEN];
+    Util_JoinPath(ini_path, sizeof(ini_path), root, PROJECT_FILE);
+    if (Util_FileExists(ini_path)) {
+        Error_Set("'%s' already contains a project", dir);
+        return false;
+    }
+    if (!Util_MakeDirs(root)) return false;
+    for (size_t i = 0; i < sizeof(PROJECT_DIRS) / sizeof(PROJECT_DIRS[0]); i++) {
+        char sub[PATH_LEN];
+        Util_JoinPath(sub, sizeof(sub), root, PROJECT_DIRS[i]);
+        if (!Util_MakeDirs(sub)) return false;
+    }
+
+    // cache/ and export/ hold generated files: keep them out of version control.
+    char gitignore[PATH_LEN];
+    Util_JoinPath(gitignore, sizeof(gitignore), root, ".gitignore");
+    if (!Util_FileExists(gitignore)) {
+        const char *ignore = "cache/\nexport/\n";
+        if (!Util_WriteFileAtomic(gitignore, ignore, strlen(ignore))) return false;
+    }
+
+    char base_name[NAME_LEN];
+    Util_CopyString(base_name, sizeof(base_name), Util_BaseName(root));
+    Ini ini;
+    Ini_Init(&ini);
+    Ini_Set(&ini, "project", "name", name != NULL && name[0] != '\0' ? name : base_name);
+    Ini_Set(&ini, "project", "version", "1");
+    Ini_Set(&ini, "project", "default_timeline", "main");
+    bool ok = Ini_Save(&ini, ini_path);
+    Ini_Free(&ini);
+    if (!ok) return false;
+
+    // Every new project starts with an empty "main" timeline.
+    Project project;
+    if (!Project_Open(&project, root)) return false;
+    ok = Timeline_Find(&project, "main") != NULL || Timeline_Create(&project, "main", "Main");
+    Project_Free(&project);
+    return ok;
+}
+// < CREATE
+
+// > LOAD
+static void AddLoadIssue(Project *project, const char *text)
+{
+    ARRAY_RESERVE_ONE(project->load_issues, project->load_issue_count, project->load_issue_cap);
+    project->load_issues[project->load_issue_count++] = Util_StringDup(text);
+}
+
+static void LoadMedia(Project *project)
+{
+    char dir[PATH_LEN];
+    Project_Path(project, "media", dir, sizeof(dir));
+    char **names = NULL;
+    int count = Util_ListFiles(dir, ".ini", &names);
+    for (int i = 0; i < count; i++) {
+        char path[PATH_LEN];
+        Util_JoinPath(path, sizeof(path), dir, names[i]);
+        Media media;
+        if (!Media_LoadFile(path, &media)) { AddLoadIssue(project, Error_Get()); continue; }
+        // A hand-written INI may contain only [media]: fill in the technical sections once.
+        bool never_probed = !media.has_video && !media.has_audio && !media.missing;
+        if (never_probed) {
+            Ffmpeg_ProbeInfo info;
+            if (Ffmpeg_Probe(media.path, &info)) {
+                Media_ApplyProbe(&media, &info);
+                if (!Media_Save(&media)) AddLoadIssue(project, Error_Get());
+            } else {
+                AddLoadIssue(project, Error_Get());
+            }
+        }
+        ARRAY_RESERVE_ONE(project->media, project->media_count, project->media_cap);
+        project->media[project->media_count++] = media;
+    }
+    Util_FreeList(names, count);
+}
+
+static void LoadBlocks(Project *project)
+{
+    char dir[PATH_LEN];
+    Project_Path(project, "blocks", dir, sizeof(dir));
+    char **names = NULL;
+    int count = Util_ListFiles(dir, ".ini", &names);
+    for (int i = 0; i < count; i++) {
+        char path[PATH_LEN];
+        Util_JoinPath(path, sizeof(path), dir, names[i]);
+        Block block;
+        if (!Block_LoadFile(path, &block)) { AddLoadIssue(project, Error_Get()); continue; }
+        ARRAY_RESERVE_ONE(project->blocks, project->block_count, project->block_cap);
+        project->blocks[project->block_count++] = block;
+    }
+    Util_FreeList(names, count);
+}
+
+static void LoadTimelines(Project *project)
+{
+    char dir[PATH_LEN];
+    Project_Path(project, "timelines", dir, sizeof(dir));
+    char **names = NULL;
+    int count = Util_ListFiles(dir, ".ini", &names);
+    for (int i = 0; i < count; i++) {
+        char path[PATH_LEN];
+        Util_JoinPath(path, sizeof(path), dir, names[i]);
+        Timeline timeline;
+        if (!Timeline_LoadFile(path, &timeline)) { AddLoadIssue(project, Error_Get()); continue; }
+        ARRAY_RESERVE_ONE(project->timelines, project->timeline_count, project->timeline_cap);
+        project->timelines[project->timeline_count++] = timeline;
+    }
+    Util_FreeList(names, count);
+}
+
+bool Project_Open(Project *project, const char *dir)
+{
+    *project = (Project){ 0 };
+    if (!Util_AbsolutePath(project->root, sizeof(project->root), dir)) return false;
+
+    char ini_path[PATH_LEN];
+    Project_Path(project, PROJECT_FILE, ini_path, sizeof(ini_path));
+    Ini ini;
+    if (!Util_FileExists(ini_path)) {
+        Error_Set("'%s' is not a project (no %s)", dir, PROJECT_FILE);
+        return false;
+    }
+    if (!Ini_Load(&ini, ini_path)) return false;
+    Util_CopyString(project->name, sizeof(project->name), Ini_GetOr(&ini, "project", "name", Util_BaseName(project->root)));
+    Util_CopyString(project->default_timeline, sizeof(project->default_timeline), Ini_GetOr(&ini, "project", "default_timeline", "main"));
+    Ini_Free(&ini);
+
+    LoadMedia(project);
+    LoadBlocks(project);
+    LoadTimelines(project);
+    return true;
+}
+
+void Project_Free(Project *project)
+{
+    for (int i = 0; i < project->timeline_count; i++) Timeline_FreeEntries(&project->timelines[i]);
+    free(project->timelines);
+    free(project->blocks);
+    free(project->media);
+    Util_FreeList(project->load_issues, project->load_issue_count);
+    *project = (Project){ 0 };
+}
+
+// Throws away the in-memory copy and reads the directory again.
+bool Project_Reload(Project *project)
+{
+    char root[PATH_LEN];
+    Util_CopyString(root, sizeof(root), project->root);
+    Project fresh;
+    if (!Project_Open(&fresh, root)) return false;
+    Project_Free(project);
+    *project = fresh;
+    return true;
+}
+
+// Cheap fingerprint of the project files (names + mtimes) used to notice external edits.
+int64_t Project_Signature(const Project *project)
+{
+    static const char *dirs[] = { "", "media", "blocks", "timelines" };
+    int64_t signature = 1469598103934665603LL;
+    for (size_t d = 0; d < sizeof(dirs) / sizeof(dirs[0]); d++) {
+        char dir[PATH_LEN];
+        Project_Path(project, dirs[d], dir, sizeof(dir));
+        char **names = NULL;
+        int count = Util_ListFiles(dir, ".ini", &names);
+        for (int i = 0; i < count; i++) {
+            char path[PATH_LEN];
+            Util_JoinPath(path, sizeof(path), dir, names[i]);
+            for (const char *c = names[i]; *c; c++) signature = (signature ^ *c) * 1099511628211LL;
+            signature = (signature ^ Util_FileMtime(path)) * 1099511628211LL;
+        }
+        Util_FreeList(names, count);
+    }
+    return signature;
+}
+// < LOAD
+
+// > VALIDATION
+static void AddIssue(Project_Issues *issues, const char *fmt, ...)
+{
+    char text[1024];
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(text, sizeof(text), fmt, args);
+    va_end(args);
+    ARRAY_RESERVE_ONE(issues->items, issues->count, issues->cap);
+    issues->items[issues->count++] = Util_StringDup(text);
+}
+
+int Project_Validate(Project *project, Project_Issues *issues)
+{
+    *issues = (Project_Issues){ 0 };
+    for (int i = 0; i < project->load_issue_count; i++) AddIssue(issues, "unreadable file: %s", project->load_issues[i]);
+
+    for (int i = 0; i < project->media_count; i++) {
+        Media *media = &project->media[i];
+        Media_ResolvePath(media);
+        if (media->missing) AddIssue(issues, "media '%s': file missing: %s", media->id, media->path);
+        for (int j = 0; j < i; j++) {
+            if (strcmp(project->media[j].id, media->id) == 0) AddIssue(issues, "duplicate media id '%s' (%s and %s)", media->id, project->media[j].ini_path, media->ini_path);
+        }
+    }
+
+    for (int i = 0; i < project->block_count; i++) {
+        Block *block = &project->blocks[i];
+        if (!Block_Check(project, block)) AddIssue(issues, "%s", Error_Get());
+        for (int j = 0; j < i; j++) {
+            if (strcmp(project->blocks[j].id, block->id) == 0) AddIssue(issues, "duplicate block id '%s' (%s and %s)", block->id, project->blocks[j].ini_path, block->ini_path);
+        }
+    }
+
+    for (int t = 0; t < project->timeline_count; t++) {
+        Timeline *timeline = &project->timelines[t];
+        for (int e = 0; e < timeline->entry_count; e++) {
+            if (Block_Find(project, timeline->entries[e]) == NULL) {
+                AddIssue(issues, "timeline '%s' position %d: unknown block '%s'", timeline->id, e + 1, timeline->entries[e]);
+            }
+        }
+        if (!Ffmpeg_ValidateExportSettings(&timeline->export)) AddIssue(issues, "timeline '%s': %s", timeline->id, Error_Get());
+    }
+    if (project->timeline_count > 0 && Timeline_Find(project, project->default_timeline) == NULL) {
+        AddIssue(issues, "project.ini: default_timeline '%s' does not exist", project->default_timeline);
+    }
+    return issues->count;
+}
+
+void Project_FreeIssues(Project_Issues *issues)
+{
+    Util_FreeList(issues->items, issues->count);
+    *issues = (Project_Issues){ 0 };
+}
+// < VALIDATION

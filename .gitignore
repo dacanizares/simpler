@@ -1,0 +1,4 @@
+bin/
+tst/work/
+*.d
+*.o

@@ -1,0 +1,76 @@
+# Architecture
+
+Project files are the *source code* of a video; FFmpeg is its *compiler*. The application is
+a small engine that edits those files, a CLI and a GUI that call the engine, and a player.
+
+```text
+          +---------+     +----------+
+          |  cli.c  |     |  gui.c   |  raylib + Broky (only file that includes Broky)
+          +----+----+     +----+-----+
+               |               |   \
+               v               v    v
+        +-----------------------------+   +-----------+
+        | engine                      |   | player.c  |  threads + ffmpeg pipes
+        | project.c  media.c  block.c |   +-----+-----+
+        | timeline.c  ini.c  util.c   |         |
+        +--------------+--------------+         |
+                       |                        |
+                       v                        v
+                 +-----------+          +---------------+
+                 | ffmpeg.c  |--------->| ffmpeg/ffprobe|  subprocesses, argv only
+                 +-----------+          +---------------+
+                       |
+                       v
+               project directory (INI files)
+```
+
+## Modules
+
+| File | Responsibility |
+|---|---|
+| `util.c` | Per-thread error message, strings, IDs, time parsing, paths, atomic file writes, directory listing |
+| `ini.c` | INI document that keeps every line (comments and unknown keys survive saves) |
+| `media.c` | Media INIs, import (reference or copy), relink, refresh, thumbnails |
+| `block.c` | Block INIs and operations: create, rename, duplicate, trim, split, delete, reference counts |
+| `timeline.c` | Timeline INIs, entry operations, duration, timestamp resolution, segment list for export |
+| `project.c` | Create/open/reload a project directory, validation, change signature |
+| `ffmpeg.c` | Subprocess spawning, ffprobe parsing, frame extraction, export compiler and runner |
+| `player.c` | Threaded playback of a segment list (see [playback.md](playback.md)) |
+| `cli.c` | Argument parsing and output for every engine operation |
+| `gui.c` | Editor window: panels, timeline view, drag and drop, dialogs |
+| `main.c` | `video gui ...` opens the GUI, anything else is the CLI |
+
+The engine (`util ini media block timeline project ffmpeg`) does not depend on raylib and is
+linked on its own into `bin/test_engine`.
+
+## Decisions
+
+- **Filesystem is the source of truth.** `Project` is an in-memory cache. Every operation saves
+  immediately with atomic replacement. `Project_Reload` throws the cache away and re-reads the
+  directory; the GUI polls a cheap signature (names + mtimes of all INIs) every second and reloads
+  on external changes. There is no undo stack: use Git, the format is designed for it.
+- **IDs, not paths, link things.** Blocks reference media IDs, timelines reference block IDs.
+  Relinking changes one `file=` line.
+- **Never discard data silently.** Unreadable files are reported and left untouched. Deleting a
+  block that timelines use is refused unless explicitly forced. Removing an entry never deletes
+  its block. Removing media never deletes the media file.
+- **Blocks are shared; edits on one use fork.** `block trim` changes the definition (and so every
+  use). Timeline-entry trims and splits fork a new block when the block is used elsewhere, so
+  other occurrences never change. A split of a single-use entry cuts in place (no orphan blocks).
+- **No intermediate media.** Blocks are text; export reads the original files directly.
+- **Integer milliseconds** everywhere in the model. Frame rates stay rational strings.
+- **No shell.** All subprocesses are argv arrays (see [ffmpeg.md](ffmpeg.md)).
+- **Errors** are returned as `false` plus a message in a per-thread buffer (`Error_Get()`), so
+  background threads cannot overwrite the GUI's message.
+- **Broky usage.** Standard controls (buttons, inputs, menus/overlays, grid layout) are Broky's,
+  unchanged and vendored in `lib/broky`. The video image, scrub bar and timeline are drawn with
+  raylib directly. Dialogs disable the controls behind them by setting Broky's "window action in
+  progress" flag, which every Broky control already respects.
+
+## Extending
+
+- **Nested blocks:** a block could reference another block instead of a media (`block=` instead of
+  `media=`); resolution would recurse in `Timeline_BuildSegments`/`Timeline_Resolve`, which already
+  flatten everything into source segments.
+- **More tracks, transitions, titles:** new timeline sections (`[track.2]`, `[transition.0003]`)
+  compiled into extra filter graph chains; the plain-text model does not need to change.

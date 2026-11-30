@@ -1,0 +1,245 @@
+#!/bin/sh
+# Functional tests: generates small fixtures with FFmpeg, drives the real CLI,
+# and verifies exported files with FFprobe. Run with `make test`.
+set -u
+
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+V="$ROOT/bin/video"
+WORK="${TEST_WORK_DIR:-$ROOT/tst/work}"
+FX="$WORK/fixtures dir"
+PASS=0
+FAIL=0
+
+ok()   { PASS=$((PASS + 1)); echo "ok   $1"; }
+bad()  { FAIL=$((FAIL + 1)); echo "FAIL $1"; }
+check() { # check "description" command...
+    desc=$1; shift
+    if "$@" >/dev/null 2>&1; then ok "$desc"; else bad "$desc"; fi
+}
+expect_code() { # expect_code CODE "description" command...
+    want=$1; desc=$2; shift 2
+    "$@" >/dev/null 2>&1
+    got=$?
+    if [ "$got" -eq "$want" ]; then ok "$desc (exit $got)"; else bad "$desc (expected exit $want, got $got)"; fi
+}
+near() { # near VALUE EXPECTED TOLERANCE
+    awk -v v="$1" -v e="$2" -v t="$3" 'BEGIN { d = v - e; if (d < 0) d = -d; exit !(d <= t) }'
+}
+probe() { # probe FILE STREAM ENTRY
+    ffprobe -v error -select_streams "$2" -show_entries "$3" -of default=nw=1:nk=1 "$1" | head -n 1
+}
+format_duration() { ffprobe -v error -show_entries format=duration -of default=nw=1:nk=1 "$1"; }
+frame_count() { ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of default=nw=1:nk=1 "$1"; }
+center_rgb() { # center_rgb FILE SECONDS -> "R G B" of the average colour
+    ffmpeg -v error -ss "$2" -i "$1" -frames:v 1 -vf "scale=1:1,format=rgb24" -f rawvideo - | od -An -tu1 | tr -s ' ' | sed 's/^ //'
+}
+max_volume() { # max_volume FILE START DURATION -> dB
+    ffmpeg -v info -ss "$2" -t "$3" -i "$1" -vn -af volumedetect -f null - 2>&1 | sed -n 's/.*max_volume: \(-*[0-9.inf]*\) dB.*/\1/p'
+}
+
+for tool in ffmpeg ffprobe; do
+    command -v "$tool" >/dev/null 2>&1 || { echo "$tool is required"; exit 1; }
+done
+[ -x "$V" ] || { echo "build first: make"; exit 1; }
+
+rm -rf "$WORK"
+mkdir -p "$FX"
+
+echo "# fixtures"
+gen() { ffmpeg -v error -y "$@" || { echo "fixture generation failed"; exit 1; }; }
+# 640x360 @ 30 fps, 440 Hz stereo 48 kHz, 6 s
+gen -f lavfi -i "testsrc=size=640x360:rate=30" -f lavfi -i "sine=frequency=440:sample_rate=48000" \
+    -t 6 -ac 2 -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest "$FX/cam one.mp4"
+# 1280x720 @ 25 fps, mono 44.1 kHz, 5 s
+gen -f lavfi -i "testsrc2=size=1280x720:rate=25" -f lavfi -i "sine=frequency=880:sample_rate=44100" \
+    -t 5 -ac 1 -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest "$FX/cam2.mp4"
+# Portrait 360x640 @ 24 fps, no audio, 4 s
+gen -f lavfi -i "smptebars=size=360x640:rate=24" -t 4 -c:v libx264 -pix_fmt yuv420p "$FX/bars no audio.mp4"
+# Solid colours for content checks
+gen -f lavfi -i "color=c=red:s=320x180:r=30" -f lavfi -i "sine=frequency=300:sample_rate=48000" \
+    -t 2 -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest "$FX/red.mp4"
+gen -f lavfi -i "color=c=blue:s=640x360:r=24" -t 2 -c:v libx264 -pix_fmt yuv420p "$FX/blue.mp4"
+ok "fixtures generated"
+
+echo "# engine unit tests"
+mkdir -p "$WORK/engine"
+if "$ROOT/bin/test_engine" "$WORK/engine" > "$WORK/engine.log" 2>&1; then ok "test_engine"; else bad "test_engine"; grep FAIL "$WORK/engine.log"; fi
+
+echo "# player tests"
+if "$ROOT/bin/test_player" "$FX/red.mp4" "$FX/blue.mp4" > "$WORK/player.log" 2>&1; then ok "test_player"; else bad "test_player"; grep FAIL "$WORK/player.log"; fi
+
+echo "# cli workflow"
+P="$WORK/my video's [project]"
+expect_code 0 "project create (path with spaces and quotes)" "$V" project create "$P" --name "Test Video"
+expect_code 1 "project create refuses an existing project" "$V" project create "$P"
+check "project layout" test -f "$P/project.ini" -a -d "$P/media" -a -d "$P/blocks" -a -d "$P/timelines" -a -f "$P/timelines/main.ini"
+cd "$P" || exit 1
+
+expect_code 0 "import two files by reference" "$V" import "$FX/cam one.mp4" "$FX/cam2.mp4"
+expect_code 0 "import with --copy and --id" "$V" import "$FX/bars no audio.mp4" --copy --id bars
+expect_code 0 "import red/blue" "$V" import "$FX/red.mp4" "$FX/blue.mp4"
+check "copied media lives in media/" test -f "media/bars no audio.mp4"
+check "original media untouched" test -f "$FX/bars no audio.mp4"
+check "media ini has stable id"       grep -q "^id=cam_one$" media/cam_one.ini
+check "metadata: width"               grep -q "^width=640$" media/cam_one.ini
+check "metadata: fps"                 grep -q "^fps=25/1$" media/cam2.ini
+check "metadata: audio sample rate"   grep -q "^sample_rate=44100$" media/cam2.ini
+check "metadata: duration"            grep -q "^duration_ms=6000$" media/cam_one.ini
+check "video without audio has no [audio]" sh -c '! grep -q "^\[audio\]" media/bars.ini'
+check "copied media stored relative"  grep -q "^file=bars no audio.mp4$" media/bars.ini
+check "external media stored absolute" grep -q "^file=/" media/cam_one.ini
+expect_code 0 "media list" "$V" media list
+expect_code 0 "thumbnail" "$V" media thumb cam_one 1000 "$WORK/thumb.png"
+check "thumbnail is a png" sh -c "ffprobe -v error -show_entries stream=codec_name -of csv=p=0 '$WORK/thumb.png' | grep -q png"
+
+expect_code 0 "block create" "$V" block create cam_one intro 0 2000 --name "Intro"
+expect_code 0 "block create (clock time)" "$V" block create cam2 scene01 0:01 0:03.5
+expect_code 0 "block create (no audio, portrait)" "$V" block create bars ending 500 2000
+expect_code 1 "block past media end refused" "$V" block create cam_one toolong 5000 7000
+expect_code 1 "unknown media refused" "$V" block create nope x 0 1000
+check "creating blocks made no video files" sh -c '[ "$(find . -name "*.mp4" | wc -l)" -eq 1 ]'
+expect_code 0 "block split" "$V" block split scene01 2000
+check "split made scene01_a" grep -q "^end_ms=2000$" blocks/scene01_a.ini
+check "split made scene01_b" grep -q "^start_ms=2000$" blocks/scene01_b.ini
+check "split left scene01 untouched" grep -q "^end_ms=3500$" blocks/scene01.ini
+expect_code 0 "block duplicate" "$V" block duplicate scene01 scene02
+expect_code 0 "block rename" "$V" block rename scene02 "Scene two"
+expect_code 0 "block trim" "$V" block trim scene02 1500 3000
+expect_code 0 "block list" "$V" block list
+
+expect_code 0 "timeline append" "$V" timeline append main intro scene01 scene02 ending scene01
+expect_code 0 "timeline move" "$V" timeline move main 5 1
+check "move result" sh -c 'sed -n "/\[sequence\]/,/^\[/p" timelines/main.ini | grep -q "^0001=scene01$"'
+expect_code 0 "timeline duplicate entry" "$V" timeline duplicate main 2
+expect_code 0 "timeline remove" "$V" timeline remove main 3
+check "remove keeps block" test -f blocks/intro.ini
+expect_code 0 "timeline inspect" "$V" timeline inspect main
+# main is now: scene01(2.5) intro(2.0) scene01(2.5) scene02(1.5) ending(1.5) = 10 s
+TOTAL=$("$V" timeline inspect main | sed -n 's/.*entries, \([0-9:.]*\)$/\1/p')
+check "timeline duration is 0:00:10.000 ($TOTAL)" test "$TOTAL" = "0:00:10.000"
+check "resolve maps to the right media" sh -c "'$V' timeline resolve main 2600 | grep -q '^block=intro$' && '$V' timeline resolve main 2600 | grep -q '^source_ms=100$'"
+expect_code 1 "resolve outside the timeline fails" "$V" timeline resolve main 999999
+expect_code 0 "second timeline" "$V" timeline create alt --name "Alternative cut"
+expect_code 0 "reuse blocks in second timeline" "$V" timeline append alt ending intro intro
+expect_code 0 "timeline split entry (shared block -> new blocks)" "$V" timeline split alt 2 500
+check "alt has 4 entries" sh -c "[ \$('$V' timeline inspect alt | grep -c '^ *[0-9] ') -eq 4 ]"
+check "split of shared block did not change other uses" grep -q "^end_ms=2000$" blocks/intro.ini
+expect_code 0 "timeline trim entry" "$V" timeline trim alt 1 600 1800
+expect_code 1 "delete block in use refused" "$V" block delete ending
+expect_code 0 "project validate" "$V" project validate
+expect_code 2 "unknown command exit code" "$V" frobnicate
+expect_code 1 "unknown block exit code" "$V" block info nothing
+from_root() ( cd / && "$V" -C "$P" timeline list )
+expect_code 0 "-C works from another directory" from_root
+expect_code 0 "export --dry-run" "$V" export main --dry-run
+
+echo "# export: multiple sources, resolutions, frame rates, no-audio, repeated blocks"
+"$V" timeline set main width 640 >/dev/null
+"$V" timeline set main height 360 >/dev/null
+expect_code 0 "export main" "$V" export main "$WORK/out main.mp4"
+OUT="$WORK/out main.mp4"
+check "export is H.264"           test "$(probe "$OUT" v:0 stream=codec_name)" = "h264"
+check "export is AAC"             test "$(probe "$OUT" a:0 stream=codec_name)" = "aac"
+check "export size 640x360"       test "$(probe "$OUT" v:0 stream=width)x$(probe "$OUT" v:0 stream=height)" = "640x360"
+check "export fps 30"             test "$(probe "$OUT" v:0 stream=r_frame_rate)" = "30/1"
+check "export audio 48 kHz stereo" test "$(probe "$OUT" a:0 stream=sample_rate)/$(probe "$OUT" a:0 stream=channels)" = "48000/2"
+FRAMES=$(frame_count "$OUT")
+check "export has exactly 300 frames (10 s @ 30) [$FRAMES]" test "$FRAMES" = "300"
+VDUR=$(probe "$OUT" v:0 stream=duration); ADUR=$(probe "$OUT" a:0 stream=duration)
+check "video duration 10 s [$VDUR]" near "$VDUR" 10 0.04
+check "audio duration matches video [$ADUR]" near "$ADUR" "$VDUR" 0.05
+# scene01 0-2.5 (880 Hz), intro 2.5-4.5 (440 Hz), scene01 4.5-7, scene02 7-8.5, ending 8.5-10 (no audio)
+VOL_TONE=$(max_volume "$OUT" 2.7 1.5); VOL_SILENT=$(max_volume "$OUT" 8.6 1.3)
+check "tone where the source has audio [$VOL_TONE dB]" near "$VOL_TONE" -10 15
+check "silence for the block without audio [$VOL_SILENT dB]" sh -c "[ '$VOL_SILENT' = '-inf' ] || awk 'BEGIN{exit !($VOL_SILENT < -60)}'"
+check "partial file removed" test ! -e "$OUT.part"
+
+echo "# export: content and sync with solid colours"
+"$V" block create red red_a 0 1000 >/dev/null
+"$V" block create blue blue_a 500 1500 >/dev/null
+"$V" timeline create colors >/dev/null
+"$V" timeline append colors red_a blue_a red_a >/dev/null
+expect_code 0 "export colors at 320x240 25 fps" "$V" export colors "$WORK/colors.mp4" --width 320 --height 240 --fps 25 --crf 23 --preset veryfast
+C="$WORK/colors.mp4"
+check "colors size 320x240" test "$(probe "$C" v:0 stream=width)x$(probe "$C" v:0 stream=height)" = "320x240"
+check "colors fps 25" test "$(probe "$C" v:0 stream=r_frame_rate)" = "25/1"
+check "colors has 75 frames" test "$(frame_count "$C")" = "75"
+RGB1=$(center_rgb "$C" 0.5); RGB2=$(center_rgb "$C" 1.5); RGB3=$(center_rgb "$C" 2.5)
+check "0.5 s is red [$RGB1]"  sh -c "echo '$RGB1' | awk '{exit !(\$1 > 180 && \$3 < 80)}'"
+check "1.5 s is blue [$RGB2]" sh -c "echo '$RGB2' | awk '{exit !(\$3 > 180 && \$1 < 80)}'"
+check "2.5 s is red [$RGB3]"  sh -c "echo '$RGB3' | awk '{exit !(\$1 > 180 && \$3 < 80)}'"
+V_RED=$(max_volume "$C" 0.1 0.8); V_BLUE=$(max_volume "$C" 1.1 0.8); V_RED2=$(max_volume "$C" 2.1 0.8)
+check "audio tone under red [$V_RED dB]" near "$V_RED" -10 15
+check "silence under blue (no audio) [$V_BLUE dB]" sh -c "[ '$V_BLUE' = '-inf' ] || awk 'BEGIN{exit !($V_BLUE < -60)}'"
+check "tone back after blue [$V_RED2 dB]" near "$V_RED2" -10 15
+
+echo "# missing media and relink"
+mv "$FX/cam2.mp4" "$FX/cam2 moved.mp4"
+expect_code 3 "validate detects missing media" "$V" project validate
+check "media list shows MISSING" sh -c "'$V' media list | grep cam2 | grep -q MISSING"
+expect_code 1 "export refuses missing media" "$V" export main "$WORK/never.mp4"
+check "no output for refused export" test ! -e "$WORK/never.mp4"
+expect_code 0 "relink moved media" "$V" media relink cam2 "$FX/cam2 moved.mp4"
+check "relinked id is stable" grep -q "^id=cam2$" media/cam2.ini
+check "relinked path updated" grep -q "cam2 moved.mp4" media/cam2.ini
+expect_code 0 "validate after relink" "$V" project validate
+
+echo "# external edits"
+sed -i 's/^end_ms=2000$/end_ms=1800/' blocks/intro.ini
+echo "; edited by hand" >> blocks/intro.ini
+check "hand edit visible to the cli" sh -c "'$V' block info intro | grep -q '^end_ms=1800$'"
+sed -i 's/^\[sequence\]$/[sequence]\n0099=ending/' timelines/alt.ini
+check "hand-added sequence entry is used" sh -c "'$V' timeline inspect alt | grep -q '^ *5 '"
+"$V" block rename intro "Intro (edited)" >/dev/null
+check "hand comment survives a save" grep -q "; edited by hand" blocks/intro.ini
+cat > blocks/agent.ini <<'EOF'
+[block]
+id=agent
+name=Written by an agent
+media=cam_one
+start_ms=3000
+end_ms=4000
+EOF
+cat > timelines/agent.ini <<'EOF'
+[timeline]
+name=Agent cut
+
+[sequence]
+0001=agent
+0002=red_a
+
+[export]
+width=320
+height=180
+fps=24
+EOF
+printf '[media]\nid=handwritten\nfile=%s\n' "$FX/red.mp4" > media/handwritten.ini
+expect_code 0 "hand-written project files validate" "$V" project validate
+check "minimal media ini gets probed on load" grep -q "^duration_ms=2000$" media/handwritten.ini
+expect_code 0 "hand-written timeline exports" "$V" export agent "$WORK/agent.mp4"
+check "agent export is 2 s [$(format_duration "$WORK/agent.mp4")]" near "$(format_duration "$WORK/agent.mp4")" 2.0 0.05
+sed -i 's/^\[sequence\]$/[sequence]\n0003=ghost/' timelines/agent.ini
+expect_code 3 "validate detects a missing block" "$V" project validate
+expect_code 1 "export refuses a missing block" "$V" export agent "$WORK/never.mp4"
+sed -i '/^0003=ghost$/d' timelines/agent.ini
+
+echo "# cancellation"
+"$V" timeline create long >/dev/null
+for i in 1 2 3 4 5 6 7 8; do "$V" timeline append long intro scene01 scene02 >/dev/null; done
+"$V" timeline set long preset veryslow >/dev/null
+"$V" export long "$WORK/long.mp4" >/dev/null 2>&1 &
+PID=$!
+sleep 1
+kill -INT "$PID"
+wait "$PID"
+CODE=$?
+check "cancelled export exits 4 [$CODE]" test "$CODE" -eq 4
+check "cancelled export leaves no output" test ! -e "$WORK/long.mp4" -a ! -e "$WORK/long.mp4.part"
+
+echo "# project is plain text"
+check "no binary files in project definitions" sh -c '! grep -rIL . project.ini media/*.ini blocks timelines | grep -q .'
+
+cd "$ROOT" || exit 1
+echo
+echo "passed: $PASS  failed: $FAIL"
+[ "$FAIL" -eq 0 ]

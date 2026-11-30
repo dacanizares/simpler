@@ -1,0 +1,569 @@
+#include "ffmpeg.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+// > PROCESSES
+const char *Ffmpeg_Binary(void)
+{
+    const char *custom = getenv("FFMPEG");
+    return custom != NULL && custom[0] != '\0' ? custom : "ffmpeg";
+}
+
+const char *Ffprobe_Binary(void)
+{
+    const char *custom = getenv("FFPROBE");
+    return custom != NULL && custom[0] != '\0' ? custom : "ffprobe";
+}
+
+// "file:" keeps ffmpeg from treating "a:b.mp4" or "-x.mp4" as a protocol or option.
+void Ffmpeg_InputArg(char *out, size_t size, const char *path)
+{
+    snprintf(out, size, "file:%s", path);
+}
+
+bool Ffmpeg_Spawn(Ffmpeg_Process *process, const char *const argv[], bool capture_stdout, const char *stderr_path)
+{
+    process->pid    = -1;
+    process->out_fd = -1;
+
+    int out_pipe[2] = { -1, -1 };
+    if (capture_stdout && pipe2(out_pipe, O_CLOEXEC) != 0) {
+        Error_Set("pipe failed: %s", strerror(errno));
+        return false;
+    }
+
+    // Open redirections before fork: the child should only dup2 and exec.
+    int null_fd = open("/dev/null", O_RDWR | O_CLOEXEC);
+    int err_fd  = stderr_path != NULL ? open(stderr_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644) : -1;
+    if (err_fd < 0) err_fd = null_fd;
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        Error_Set("fork failed: %s", strerror(errno));
+        if (capture_stdout) { close(out_pipe[0]); close(out_pipe[1]); }
+        if (err_fd != null_fd) close(err_fd);
+        close(null_fd);
+        return false;
+    }
+
+    if (pid == 0) {
+        dup2(null_fd, STDIN_FILENO);
+        dup2(capture_stdout ? out_pipe[1] : null_fd, STDOUT_FILENO);
+        dup2(err_fd, STDERR_FILENO);
+        execvp(argv[0], (char *const *)argv);
+        _exit(127);
+    }
+
+    if (capture_stdout) {
+        close(out_pipe[1]);
+        process->out_fd = out_pipe[0];
+    }
+    if (err_fd != null_fd) close(err_fd);
+    close(null_fd);
+    process->pid = pid;
+    return true;
+}
+
+bool Ffmpeg_ReadExact(Ffmpeg_Process *process, void *buffer, size_t size)
+{
+    size_t used = 0;
+    while (used < size) {
+        ssize_t got = read(process->out_fd, (char *)buffer + used, size - used);
+        if (got < 0 && errno == EINTR) continue;
+        if (got <= 0) return false;
+        used += (size_t)got;
+    }
+    return true;
+}
+
+char *Ffmpeg_ReadAll(Ffmpeg_Process *process)
+{
+    size_t cap = 4096, used = 0;
+    char *data = malloc(cap);
+    for (;;) {
+        if (used + 1 >= cap) { cap *= 2; data = realloc(data, cap); }
+        ssize_t got = read(process->out_fd, data + used, cap - used - 1);
+        if (got < 0 && errno == EINTR) continue;
+        if (got <= 0) break;
+        used += (size_t)got;
+    }
+    data[used] = '\0';
+    return data;
+}
+
+// Returns the exit code, or -1 if the process died from a signal.
+int Ffmpeg_Wait(Ffmpeg_Process *process)
+{
+    if (process->out_fd >= 0) {
+        close(process->out_fd);
+        process->out_fd = -1;
+    }
+    if (process->pid <= 0) return -1;
+    int status = 0;
+    while (waitpid(process->pid, &status, 0) < 0 && errno == EINTR) {}
+    process->pid = -1;
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+void Ffmpeg_Kill(Ffmpeg_Process *process)
+{
+    if (process->pid > 0) kill(process->pid, SIGKILL);
+    Ffmpeg_Wait(process);
+}
+// < PROCESSES
+
+// > INSPECTION
+double Ffmpeg_ParseRational(const char *text)
+{
+    if (text == NULL || text[0] == '\0') return 0.0;
+    char *end = NULL;
+    double num = strtod(text, &end);
+    if (end != NULL && *end == '/') {
+        double den = strtod(end + 1, NULL);
+        return den != 0.0 ? num / den : 0.0;
+    }
+    return num;
+}
+
+static void StripQuotes(char *value)
+{
+    size_t length = strlen(value);
+    if (length >= 2 && value[0] == '"' && value[length - 1] == '"') {
+        memmove(value, value + 1, length - 2);
+        value[length - 2] = '\0';
+    }
+}
+
+bool Ffmpeg_Probe(const char *path, Ffmpeg_ProbeInfo *info)
+{
+    *info = (Ffmpeg_ProbeInfo){ 0 };
+    if (!Util_FileExists(path)) {
+        Error_Set("media file not found: %s", path);
+        return false;
+    }
+
+    char input[PATH_LEN + 8];
+    Ffmpeg_InputArg(input, sizeof(input), path);
+    const char *argv[] = {
+        Ffprobe_Binary(), "-v", "error",
+        "-show_entries",
+        "format=duration:stream=index,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,sample_rate,channels,duration:stream_disposition=attached_pic",
+        "-of", "flat", input, NULL
+    };
+    Ffmpeg_Process process;
+    if (!Ffmpeg_Spawn(&process, argv, true, NULL)) return false;
+    char *output = Ffmpeg_ReadAll(&process);
+    int exit_code = Ffmpeg_Wait(&process);
+    if (exit_code != 0) {
+        free(output);
+        Error_Set(exit_code == 127 ? "ffprobe not found (set FFPROBE)" : "ffprobe could not read '%s'", path);
+        return false;
+    }
+
+    // Stream fields arrive as: streams.stream.<n>.<field>="value"
+    int video_stream = -1, audio_stream = -1;
+    double format_duration = 0, video_duration = 0, audio_duration = 0;
+    char rframe_rate[32] = "";
+
+    for (int pass = 0; pass < 2; pass++) {
+        char *copy = Util_StringDup(output);
+        for (char *line = strtok(copy, "\n"); line != NULL; line = strtok(NULL, "\n")) {
+            char *equals = strchr(line, '=');
+            if (equals == NULL) continue;
+            *equals = '\0';
+            char *key = line;
+            char value[256];
+            Util_CopyString(value, sizeof(value), equals + 1);
+            StripQuotes(value);
+
+            if (strcmp(key, "format.duration") == 0) { format_duration = strtod(value, NULL); continue; }
+
+            int stream = -1;
+            char field[128] = "";
+            if (sscanf(key, "streams.stream.%d.%127s", &stream, field) != 2) continue;
+
+            // Pass 0 picks the first real video and audio streams.
+            if (pass == 0) {
+                if (strcmp(field, "codec_type") != 0) continue;
+                if (strcmp(value, "video") == 0 && video_stream < 0) video_stream = stream;
+                if (strcmp(value, "audio") == 0 && audio_stream < 0) audio_stream = stream;
+                continue;
+            }
+            if (stream == video_stream) {
+                if (strcmp(field, "disposition.attached_pic") == 0 && strcmp(value, "1") == 0) info->has_video = false;
+                if (strcmp(field, "codec_name") == 0)       Util_CopyString(info->video_codec, sizeof(info->video_codec), value);
+                if (strcmp(field, "width") == 0)            info->width  = atoi(value);
+                if (strcmp(field, "height") == 0)           info->height = atoi(value);
+                if (strcmp(field, "avg_frame_rate") == 0)   Util_CopyString(info->fps, sizeof(info->fps), value);
+                if (strcmp(field, "r_frame_rate") == 0)     Util_CopyString(rframe_rate, sizeof(rframe_rate), value);
+                if (strcmp(field, "duration") == 0)         video_duration = strtod(value, NULL);
+            }
+            if (stream == audio_stream) {
+                if (strcmp(field, "codec_name") == 0)   Util_CopyString(info->audio_codec, sizeof(info->audio_codec), value);
+                if (strcmp(field, "sample_rate") == 0)  info->sample_rate = atoi(value);
+                if (strcmp(field, "channels") == 0)     info->channels    = atoi(value);
+                if (strcmp(field, "duration") == 0)     audio_duration    = strtod(value, NULL);
+            }
+        }
+        free(copy);
+        if (pass == 0) {
+            info->has_video = video_stream >= 0;
+            info->has_audio = audio_stream >= 0;
+        }
+    }
+    free(output);
+
+    if (Ffmpeg_ParseRational(info->fps) <= 0.0) Util_CopyString(info->fps, sizeof(info->fps), rframe_rate);
+    double duration = format_duration > 0 ? format_duration : (video_duration > 0 ? video_duration : audio_duration);
+    info->duration_ms = (int64_t)(duration * 1000.0);
+
+    if (!info->has_video && !info->has_audio) {
+        Error_Set("'%s' has no audio or video streams", path);
+        return false;
+    }
+    return true;
+}
+
+bool Ffmpeg_ExtractFrame(const char *path, int64_t time_ms, int max_width, const char *out_png)
+{
+    char input[PATH_LEN + 8], output[PATH_LEN + 8], seek[32], filter[64];
+    Ffmpeg_InputArg(input, sizeof(input), path);
+    Ffmpeg_InputArg(output, sizeof(output), out_png);
+    snprintf(seek, sizeof(seek), "%.3f", (double)time_ms / 1000.0);
+    snprintf(filter, sizeof(filter), "scale='min(%d,iw)':-2", max_width > 0 ? max_width : 4096);
+
+    const char *argv[] = {
+        Ffmpeg_Binary(), "-nostdin", "-v", "error", "-y",
+        "-ss", seek, "-i", input,
+        "-frames:v", "1", "-vf", filter, "-update", "1", "-f", "image2", output, NULL
+    };
+    Ffmpeg_Process process;
+    if (!Ffmpeg_Spawn(&process, argv, false, NULL)) return false;
+    int exit_code = Ffmpeg_Wait(&process);
+    if (exit_code != 0 || !Util_FileExists(out_png)) {
+        Error_Set("ffmpeg could not extract a frame at %lld ms from '%s'", (long long)time_ms, path);
+        return false;
+    }
+    return true;
+}
+// < INSPECTION
+
+// > EXPORT
+Ffmpeg_ExportSettings Ffmpeg_DefaultExportSettings(void)
+{
+    Ffmpeg_ExportSettings settings = {
+        .width              = 1920,
+        .height             = 1080,
+        .fps                = "30",
+        .video_codec        = "libx264",
+        .crf                = 18,
+        .preset             = "medium",
+        .audio_codec        = "aac",
+        .audio_bitrate_k    = 192,
+        .sample_rate        = 48000
+    };
+    return settings;
+}
+
+bool Ffmpeg_ValidateExportSettings(const Ffmpeg_ExportSettings *settings)
+{
+    bool even_size = settings->width % 2 == 0 && settings->height % 2 == 0;
+    if (settings->width < 16 || settings->height < 16 || !even_size) {
+        Error_Set("export size must be even and at least 16x16 (got %dx%d)", settings->width, settings->height);
+        return false;
+    }
+    if (Ffmpeg_ParseRational(settings->fps) <= 0.0) {
+        Error_Set("invalid export fps '%s'", settings->fps);
+        return false;
+    }
+    if (settings->crf < 0 || settings->crf > 63) {
+        Error_Set("invalid crf %d (expected 0..63)", settings->crf);
+        return false;
+    }
+    if (settings->sample_rate < 8000) {
+        Error_Set("invalid sample rate %d", settings->sample_rate);
+        return false;
+    }
+    return true;
+}
+
+typedef struct {
+    char    **items;
+    int     count;
+    int     cap;
+} ArgList;
+
+static void ArgPush(ArgList *args, const char *value)
+{
+    ARRAY_RESERVE_ONE(args->items, args->count, args->cap);
+    args->items[args->count++] = value != NULL ? Util_StringDup(value) : NULL;
+}
+
+typedef struct {
+    char    *text;
+    size_t  used;
+    size_t  cap;
+} TextBuilder;
+
+static void TextAppend(TextBuilder *builder, const char *fmt, ...)
+{
+    char piece[2048];
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(piece, sizeof(piece), fmt, args);
+    va_end(args);
+    size_t length = strlen(piece);
+    while (builder->used + length + 1 > builder->cap) {
+        builder->cap  = builder->cap == 0 ? 4096 : builder->cap * 2;
+        builder->text = realloc(builder->text, builder->cap);
+    }
+    memcpy(builder->text + builder->used, piece, length + 1);
+    builder->used += length;
+}
+
+static void SecondsText(char *out, size_t size, int64_t ms)
+{
+    snprintf(out, size, "%lld.%03lld", (long long)(ms / 1000), (long long)(ms % 1000));
+}
+
+// Builds the full ffmpeg argv. Each timeline segment becomes its own input with
+// an accurate input seek (-ss before -i), then a normalizing filter chain, and
+// all chains meet in a single concat filter. Returns argc; argv is NULL-terminated.
+int Ffmpeg_BuildExportArgs(const Ffmpeg_Export *job, const char *output_arg, char ***out_argv)
+{
+    const Ffmpeg_ExportSettings *s = &job->settings;
+    ArgList args = { 0 };
+    ArgPush(&args, Ffmpeg_Binary());
+    const char *head[] = { "-nostdin", "-hide_banner", "-v", "error", "-y", "-progress", "pipe:1", "-nostats" };
+    for (size_t i = 0; i < sizeof(head) / sizeof(head[0]); i++) ArgPush(&args, head[i]);
+
+    for (int i = 0; i < job->segment_count; i++) {
+        const Ffmpeg_Segment *segment = &job->segments[i];
+        char start[32], duration[32], input[PATH_LEN + 8];
+        SecondsText(start, sizeof(start), segment->start_ms);
+        SecondsText(duration, sizeof(duration), segment->end_ms - segment->start_ms);
+        Ffmpeg_InputArg(input, sizeof(input), segment->path);
+        ArgPush(&args, "-ss"); ArgPush(&args, start);
+        ArgPush(&args, "-t");  ArgPush(&args, duration);
+        ArgPush(&args, "-i");  ArgPush(&args, input);
+    }
+
+    TextBuilder graph = { 0 };
+    for (int i = 0; i < job->segment_count; i++) {
+        const Ffmpeg_Segment *segment = &job->segments[i];
+        char duration[32];
+        SecondsText(duration, sizeof(duration), segment->end_ms - segment->start_ms);
+
+        // Video: cut, restart timestamps, constant frame rate, letterbox to the output size.
+        if (segment->has_video) {
+            // trim after fps (and pad with the last frame) so each clip is exactly
+            // round(duration * fps) frames, whatever the source frame rate is.
+            TextAppend(&graph, "[%d:v:0]setpts=PTS-STARTPTS,fps=%s,tpad=stop_mode=clone:stop_duration=%s,trim=duration=%s,setpts=PTS-STARTPTS,",
+                i, s->fps, duration, duration);
+        } else {
+            TextAppend(&graph, "color=c=black:s=%dx%d:r=%s:d=%s,", s->width, s->height, s->fps, duration);
+        }
+        TextAppend(&graph,
+            "scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2:color=black,"
+            "setsar=1,format=yuv420p[v%d];",
+            s->width, s->height, s->width, s->height, i);
+
+        // Audio: cut, resample to the common format and pad/cut to the exact segment length,
+        // so every segment's audio and video have the same duration and stay in sync.
+        if (segment->has_audio) {
+            TextAppend(&graph, "[%d:a:0]atrim=duration=%s,asetpts=PTS-STARTPTS,aresample=%d,", i, duration, s->sample_rate);
+        } else {
+            TextAppend(&graph, "anullsrc=channel_layout=stereo:sample_rate=%d,", s->sample_rate);
+        }
+        TextAppend(&graph,
+            "aformat=sample_fmts=fltp:sample_rates=%d:channel_layouts=stereo,apad=whole_dur=%s,atrim=duration=%s[a%d];",
+            s->sample_rate, duration, duration, i);
+    }
+    for (int i = 0; i < job->segment_count; i++) TextAppend(&graph, "[v%d][a%d]", i, i);
+    TextAppend(&graph, "concat=n=%d:v=1:a=1[vout][aout]", job->segment_count);
+
+    char crf[16], bitrate[16], sample_rate[16];
+    snprintf(crf, sizeof(crf), "%d", s->crf);
+    snprintf(bitrate, sizeof(bitrate), "%dk", s->audio_bitrate_k);
+    snprintf(sample_rate, sizeof(sample_rate), "%d", s->sample_rate);
+
+    ArgPush(&args, "-filter_complex"); ArgPush(&args, graph.text);
+    free(graph.text);
+    ArgPush(&args, "-map"); ArgPush(&args, "[vout]");
+    ArgPush(&args, "-map"); ArgPush(&args, "[aout]");
+    ArgPush(&args, "-c:v"); ArgPush(&args, s->video_codec);
+    bool is_x26x = strcmp(s->video_codec, "libx264") == 0 || strcmp(s->video_codec, "libx265") == 0;
+    if (is_x26x) {
+        ArgPush(&args, "-preset"); ArgPush(&args, s->preset);
+        ArgPush(&args, "-crf");    ArgPush(&args, crf);
+    }
+    ArgPush(&args, "-pix_fmt");  ArgPush(&args, "yuv420p");
+    ArgPush(&args, "-c:a");      ArgPush(&args, s->audio_codec);
+    ArgPush(&args, "-b:a");      ArgPush(&args, bitrate);
+    ArgPush(&args, "-ar");       ArgPush(&args, sample_rate);
+    ArgPush(&args, "-movflags"); ArgPush(&args, "+faststart");
+    ArgPush(&args, "-f");        ArgPush(&args, "mp4");
+    ArgPush(&args, output_arg);
+    int argc = args.count;
+    ArgPush(&args, NULL);
+    *out_argv = args.items;
+    return argc;
+}
+
+void Ffmpeg_FreeArgs(char **argv, int argc)
+{
+    for (int i = 0; i < argc; i++) free(argv[i]);
+    free(argv);
+}
+
+static void ReadLogTail(const char *path, char *out, size_t size)
+{
+    out[0] = '\0';
+    char *text = Util_ReadFile(path, NULL);
+    if (text == NULL) return;
+    size_t length = strlen(text);
+    while (length > 0 && (text[length - 1] == '\n' || text[length - 1] == '\r')) text[--length] = '\0';
+    const char *tail = length > 400 ? text + length - 400 : text;
+    Util_CopyString(out, size, tail);
+    free(text);
+}
+
+// Blocking export. Writes to "<output>.part" and renames on success, so a failed
+// or cancelled export never leaves a broken file under the requested name.
+bool Ffmpeg_RunExport(Ffmpeg_Export *job, void (*on_progress)(const Ffmpeg_Export *job, void *user), void *user)
+{
+    job->state   = EFfmpeg_Export_Running;
+    job->done_ms = 0;
+    job->error[0] = '\0';
+    job->total_ms = 0;
+    for (int i = 0; i < job->segment_count; i++) job->total_ms += job->segments[i].end_ms - job->segments[i].start_ms;
+
+    if (job->segment_count == 0) {
+        Util_CopyString(job->error, sizeof(job->error), "nothing to export: the timeline is empty");
+        job->state = EFfmpeg_Export_Failed;
+        return false;
+    }
+    if (!Ffmpeg_ValidateExportSettings(&job->settings)) {
+        Util_CopyString(job->error, sizeof(job->error), Error_Get());
+        job->state = EFfmpeg_Export_Failed;
+        return false;
+    }
+
+    char part_path[PATH_LEN + 8], output_arg[PATH_LEN + 16];
+    snprintf(part_path, sizeof(part_path), "%s.part", job->output_path);
+    Ffmpeg_InputArg(output_arg, sizeof(output_arg), part_path);
+
+    char **argv = NULL;
+    int argc = Ffmpeg_BuildExportArgs(job, output_arg, &argv);
+    Ffmpeg_Process process;
+    const char *log_path = job->log_path[0] != '\0' ? job->log_path : NULL;
+    bool started = Ffmpeg_Spawn(&process, (const char *const *)argv, true, log_path);
+    Ffmpeg_FreeArgs(argv, argc);
+    if (!started) {
+        Util_CopyString(job->error, sizeof(job->error), Error_Get());
+        job->state = EFfmpeg_Export_Failed;
+        return false;
+    }
+
+    // -progress writes key=value lines; out_time_us is the encoded position.
+    char line[512];
+    size_t line_used = 0;
+    char chunk[1024];
+    for (;;) {
+        if (job->cancel) {
+            kill(process.pid, SIGTERM);
+            break;
+        }
+        ssize_t got = read(process.out_fd, chunk, sizeof(chunk));
+        if (got < 0 && errno == EINTR) continue;
+        if (got <= 0) break;
+        for (ssize_t i = 0; i < got; i++) {
+            char c = chunk[i];
+            if (c != '\n' && line_used + 1 < sizeof(line)) { line[line_used++] = c; continue; }
+            line[line_used] = '\0';
+            line_used = 0;
+            long long us = 0;
+            if (sscanf(line, "out_time_us=%lld", &us) == 1 && us >= 0) {
+                job->done_ms = us / 1000;
+                if (on_progress != NULL) on_progress(job, user);
+            }
+        }
+    }
+    int exit_code = Ffmpeg_Wait(&process);
+
+    if (job->cancel) {
+        unlink(part_path);
+        Util_CopyString(job->error, sizeof(job->error), "export cancelled");
+        job->state = EFfmpeg_Export_Cancelled;
+        return false;
+    }
+    if (exit_code != 0) {
+        char tail[512] = "";
+        if (log_path != NULL) ReadLogTail(log_path, tail, sizeof(tail));
+        snprintf(job->error, sizeof(job->error), "ffmpeg failed (exit %d)%s%s", exit_code, tail[0] ? ": " : "", tail);
+        unlink(part_path);
+        job->state = EFfmpeg_Export_Failed;
+        return false;
+    }
+    if (rename(part_path, job->output_path) != 0) {
+        snprintf(job->error, sizeof(job->error), "cannot rename '%s': %s", part_path, strerror(errno));
+        job->state = EFfmpeg_Export_Failed;
+        return false;
+    }
+    job->done_ms = job->total_ms;
+    if (on_progress != NULL) on_progress(job, user);
+    job->state = EFfmpeg_Export_Done;
+    return true;
+}
+
+static pthread_t EXPORT_THREAD;
+static bool      EXPORT_THREAD_ALIVE = false;
+
+static void *ExportThreadMain(void *data)
+{
+    Ffmpeg_RunExport((Ffmpeg_Export *)data, NULL, NULL);
+    return NULL;
+}
+
+// One background export at a time (the GUI only needs one).
+bool Ffmpeg_StartExportThread(Ffmpeg_Export *job)
+{
+    if (EXPORT_THREAD_ALIVE) {
+        Error_Set("an export is already running");
+        return false;
+    }
+    job->state  = EFfmpeg_Export_Running;
+    job->cancel = false;
+    if (pthread_create(&EXPORT_THREAD, NULL, ExportThreadMain, job) != 0) {
+        Error_Set("cannot start export thread");
+        job->state = EFfmpeg_Export_Failed;
+        return false;
+    }
+    EXPORT_THREAD_ALIVE = true;
+    return true;
+}
+
+void Ffmpeg_JoinExportThread(Ffmpeg_Export *job)
+{
+    (void)job;
+    if (!EXPORT_THREAD_ALIVE) return;
+    pthread_join(EXPORT_THREAD, NULL);
+    EXPORT_THREAD_ALIVE = false;
+}
+
+void Ffmpeg_FreeExport(Ffmpeg_Export *job)
+{
+    free(job->segments);
+    job->segments = NULL;
+    job->segment_count = 0;
+}
+// < EXPORT

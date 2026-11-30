@@ -1,0 +1,32 @@
+# AGENTS.md
+
+Flat Video Editor: C99 + raylib + Broky GUI, FFmpeg/FFprobe as subprocesses.
+
+## Build and test
+
+```sh
+make            # bin/video
+make test       # must pass before committing (needs ffmpeg/ffprobe)
+make test-gui   # optional, needs a display
+```
+
+## Layout
+
+- `src/` engine (`util ini media block timeline project ffmpeg`), `player.c`, `cli.c`, `gui.c`, `main.c`
+- `tst/` `test_engine.c`, `test_player.c`, `run_tests.sh` (functional, verifies exports with ffprobe)
+- `lib/broky/` vendored Broky, unchanged. Only `src/gui.c` includes it
+- `docs/` details: architecture, project-format, ffmpeg, playback, cli, testing
+
+## Rules
+
+- The engine must not depend on raylib; CLI and GUI call the same engine functions.
+- Project files are the source of truth: save every change immediately with atomic writes, keep
+  unknown keys and comments (use `Ini_LoadOrEmpty` + `Ini_Set`, never rewrite from scratch).
+- Never modify or delete media files; never silently drop project data.
+- Times are `int64_t` milliseconds. IDs follow `Util_IsValidId`.
+- Subprocesses: argv arrays via `Ffmpeg_Spawn`, paths as `file:<path>`, never a shell.
+- Engine functions return `bool` and set `Error_Set(...)`.
+- Style follows Broky: `Module_Function`, `lower_snake_case` variables, brace on its own line for
+  functions, `// > SECTION` / `// < SECTION` markers, readable step-by-step code.
+- Do not invent Broky APIs: read `lib/broky/gui/*.h`. Do not modify Broky.
+- Update `docs/project-format.md` and `docs/cli.md` when the format or commands change.

@@ -1,0 +1,201 @@
+# Project format
+
+A project is a directory of plain-text INI files. The files are the source of truth: the
+editor and the CLI only read and write them. Anything that can write text files (a shell
+script, a text editor, an AI agent) can create or change a project, without the application.
+
+```text
+my-video/
+  project.ini           project settings
+  media/                one INI per source file (the media itself may live anywhere)
+    cam001.ini
+    camera01.mp4        optional: media copied into the project
+  blocks/               one INI per block
+    scene01.ini
+  timelines/            one INI per timeline
+    main.ini
+  cache/                generated (thumbnails, export log); safe to delete
+  export/               default export location
+  .gitignore            ignores cache/ and export/
+```
+
+Media files are never modified, moved or deleted by the application.
+
+## INI syntax
+
+```ini
+; comment            # also a comment
+[section]
+key=value
+```
+
+- One `key=value` per line. Keys and values are trimmed; values are literal (no quotes, no escapes).
+- A line that is not blank, a comment, a `[section]` or `key=value` makes the file unreadable.
+  Unreadable files are reported by `video project validate` and are never rewritten.
+- When the application saves a file it rewrites only the keys it owns. Comments, blank lines and
+  unknown keys are kept, so it is safe to annotate files by hand.
+- Files are written atomically (temporary file + rename).
+- Times are **integer milliseconds**. Text encoding is UTF-8.
+
+## IDs
+
+Media, block and timeline IDs use only `A-Z a-z 0-9 _ - .`, are 1–63 characters, and do not
+start with `.` or `-`. IDs are what other files reference, so renaming or moving a media file
+never breaks a project: only `file=` changes.
+
+- Media and block IDs come from the `id=` key, not from the file name. File names are free,
+  but `<id>.ini` is the convention and what the application creates.
+- A timeline's ID is its file name without `.ini` (`timelines/main.ini` is timeline `main`).
+
+## project.ini
+
+```ini
+[project]
+name=My video
+version=1
+default_timeline=main
+```
+
+| Key | Required | Meaning |
+|---|---|---|
+| `name` | no | Display name (defaults to the directory name) |
+| `version` | no | Format version, currently `1` |
+| `default_timeline` | no | Timeline opened first (defaults to `main`) |
+
+`project.ini` must exist: it is how a directory is recognised as a project.
+
+## media/*.ini
+
+```ini
+[media]
+id=cam001
+file=camera01.mp4
+
+[video]
+width=1920
+height=1080
+fps=30000/1001
+codec=h264
+duration_ms=120000
+
+[audio]
+codec=aac
+sample_rate=48000
+channels=2
+```
+
+| Section | Key | Meaning |
+|---|---|---|
+| `[media]` | `id` | **Required.** Stable media ID |
+| `[media]` | `file` | **Required.** Path of the media file: relative to the `media/` directory, or absolute |
+| `[video]` | `width`, `height` | Frame size in pixels |
+| `[video]` | `fps` | Frame rate as reported by ffprobe (rational such as `30000/1001`, or a number) |
+| `[video]` | `codec` | Codec name (informational) |
+| `[video]` | `duration_ms` | Media duration; blocks are validated against it |
+| `[audio]` | `codec`, `sample_rate`, `channels` | Audio stream description |
+| `[audio]` | `duration_ms` | Duration of audio-only files (no `[video]` section) |
+
+- A missing `[audio]` section means the file has no audio: exports use silence for it.
+- A missing `[video]` section means the file has no video: exports use black frames for it.
+- The technical sections are written by ffprobe on import (`video import`, `video media refresh`).
+  A hand-written media INI can contain only `[media]`: the next time the project is opened (any
+  CLI command, or the GUI), the file is probed and the sections are added to the INI.
+- The application stores files inside the project directory as relative paths and files outside
+  it as absolute paths.
+- A media whose file does not exist is *missing*: it still loads, blocks still reference it, and
+  `validate`, `media list` and the GUI report it. Fix it with `video media relink ID PATH`.
+
+## blocks/*.ini
+
+```ini
+[block]
+id=scene01
+name=Walking
+media=cam001
+start_ms=12000
+end_ms=18500
+```
+
+| Key | Required | Meaning |
+|---|---|---|
+| `id` | yes | Block ID |
+| `name` | no | Display name (defaults to the ID) |
+| `media` | yes | Media ID |
+| `start_ms` | yes | Start in the source media, inclusive |
+| `end_ms` | yes | End in the source media, exclusive; must be `> start_ms` and `<= duration_ms` |
+
+A block is a reference to a range of a source file. Creating, splitting or trimming blocks never
+renders video.
+
+## timelines/*.ini
+
+```ini
+[timeline]
+name=Main video
+
+[sequence]
+0001=intro
+0002=scene01
+0003=scene02
+0004=scene01
+0005=ending
+
+[export]
+width=1920
+height=1080
+fps=30
+codec=libx264
+crf=18
+preset=medium
+audio_codec=aac
+audio_bitrate=192
+sample_rate=48000
+```
+
+`[sequence]` is the ordered list of block references. Keys are numbers; entries play in
+ascending numeric key order (equal keys keep file order). The application renumbers them
+`0001, 0002, ...` when it saves, so scripts can append with any larger number (for example
+`9999=ending`) or leave gaps. The same block may appear any number of times. Entries contain only
+block IDs: block data is never copied into timelines.
+
+The MVP has one sequential audiovisual track without gaps: the timeline duration is the sum of
+the block durations, and each block plays its video and audio together.
+
+| `[export]` key | Default | Meaning |
+|---|---|---|
+| `width`, `height` | 1920, 1080 | Output size (even numbers). Sources are scaled to fit and letterboxed |
+| `fps` | 30 | Output frame rate (number or rational such as `30000/1001`) |
+| `codec` | libx264 | FFmpeg video encoder |
+| `crf` | 18 | Quality (0–63; lower is better). Used with libx264/libx265 |
+| `preset` | medium | x264/x265 speed preset |
+| `audio_codec` | aac | FFmpeg audio encoder |
+| `audio_bitrate` | 192 | Audio bitrate in kbit/s |
+| `sample_rate` | 48000 | Output sample rate; output audio is always stereo |
+
+All `[export]` keys are optional.
+
+## Validation
+
+`video project validate` (exit code 3 when problems are found) reports:
+
+- unreadable INI files,
+- missing media files,
+- duplicate media or block IDs,
+- blocks with unknown media, negative or reversed ranges, or ranges past the media end,
+- timeline entries that reference unknown blocks,
+- invalid export settings, and a `default_timeline` that does not exist.
+
+Export refuses timelines with any of these problems in their entries.
+
+## Example: generating a project from a script
+
+```sh
+mkdir -p demo/media demo/blocks demo/timelines
+printf '[project]\nname=Demo\n' > demo/project.ini
+printf '[media]\nid=cam\nfile=/footage/cam.mp4\n' > demo/media/cam.ini
+printf '[block]\nid=a\nmedia=cam\nstart_ms=0\nend_ms=2000\n' > demo/blocks/a.ini
+printf '[block]\nid=b\nmedia=cam\nstart_ms=5000\nend_ms=6500\n' > demo/blocks/b.ini
+printf '[timeline]\nname=Main\n[sequence]\n1=a\n2=b\n3=a\n' > demo/timelines/main.ini
+video -C demo project validate       # also fills in cam's technical metadata
+video -C demo export main demo.mp4
+```

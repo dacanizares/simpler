@@ -1,0 +1,101 @@
+#pragma once
+// FFmpeg / FFprobe as subprocesses.
+//
+// Every command is an argv array passed to execvp(): no shell is involved, so
+// file names with spaces, quotes or '$' are safe. Input/output paths are given
+// with the "file:" protocol prefix so names containing ':' are not mistaken
+// for URLs.
+//
+// Override the executables with the FFMPEG and FFPROBE environment variables.
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <sys/types.h>
+#include "util.h"
+
+// > PROCESSES
+typedef struct {
+    pid_t   pid;
+    int     out_fd;     // Child stdout when captured, otherwise -1
+} Ffmpeg_Process;
+
+bool    Ffmpeg_Spawn(Ffmpeg_Process *process, const char *const argv[], bool capture_stdout, const char *stderr_path);
+bool    Ffmpeg_ReadExact(Ffmpeg_Process *process, void *buffer, size_t size);
+char   *Ffmpeg_ReadAll(Ffmpeg_Process *process);
+int     Ffmpeg_Wait(Ffmpeg_Process *process);
+void    Ffmpeg_Kill(Ffmpeg_Process *process);
+const char *Ffmpeg_Binary(void);
+const char *Ffprobe_Binary(void);
+void    Ffmpeg_InputArg(char *out, size_t size, const char *path);
+
+// > INSPECTION
+typedef struct {
+    bool    has_video;
+    int     width;
+    int     height;
+    char    fps[32];            // Rational as reported, e.g. "30000/1001"
+    char    video_codec[32];
+    int64_t duration_ms;
+    bool    has_audio;
+    char    audio_codec[32];
+    int     sample_rate;
+    int     channels;
+} Ffmpeg_ProbeInfo;
+
+bool    Ffmpeg_Probe(const char *path, Ffmpeg_ProbeInfo *info);
+bool    Ffmpeg_ExtractFrame(const char *path, int64_t time_ms, int max_width, const char *out_png);
+double  Ffmpeg_ParseRational(const char *text);
+
+// > EXPORT
+typedef struct {
+    int     width;
+    int     height;
+    char    fps[32];
+    char    video_codec[32];
+    int     crf;
+    char    preset[32];
+    char    audio_codec[32];
+    int     audio_bitrate_k;
+    int     sample_rate;
+} Ffmpeg_ExportSettings;
+
+// One contiguous piece of source media, already resolved to an absolute path.
+typedef struct {
+    char    path[PATH_LEN];
+    int64_t start_ms;
+    int64_t end_ms;
+    bool    has_video;
+    bool    has_audio;
+} Ffmpeg_Segment;
+
+typedef enum {
+    EFfmpeg_Export_Idle,
+    EFfmpeg_Export_Running,
+    EFfmpeg_Export_Done,
+    EFfmpeg_Export_Failed,
+    EFfmpeg_Export_Cancelled
+} EFfmpeg_ExportState;
+
+typedef struct {
+    // Inputs (owned by the job)
+    Ffmpeg_Segment          *segments;
+    int                     segment_count;
+    Ffmpeg_ExportSettings   settings;
+    char                    output_path[PATH_LEN];
+    char                    log_path[PATH_LEN];
+    // Progress, written by the export thread and read by anyone
+    volatile int64_t        done_ms;
+    int64_t                 total_ms;
+    volatile int            state;      // EFfmpeg_ExportState
+    volatile bool           cancel;
+    char                    error[1024];
+} Ffmpeg_Export;
+
+Ffmpeg_ExportSettings   Ffmpeg_DefaultExportSettings(void);
+bool    Ffmpeg_ValidateExportSettings(const Ffmpeg_ExportSettings *settings);
+int     Ffmpeg_BuildExportArgs(const Ffmpeg_Export *job, const char *output_arg, char ***out_argv);
+void    Ffmpeg_FreeArgs(char **argv, int argc);
+bool    Ffmpeg_RunExport(Ffmpeg_Export *job, void (*on_progress)(const Ffmpeg_Export *job, void *user), void *user);
+bool    Ffmpeg_StartExportThread(Ffmpeg_Export *job);
+void    Ffmpeg_JoinExportThread(Ffmpeg_Export *job);
+void    Ffmpeg_FreeExport(Ffmpeg_Export *job);

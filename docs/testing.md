@@ -1,0 +1,45 @@
+# Testing
+
+```sh
+make test       # build, then run tst/run_tests.sh
+make test-gui   # optional GUI smoke test (needs a display; run after make test)
+```
+
+Requirements: `ffmpeg` and `ffprobe` in `PATH`. Everything is generated under `tst/work/`
+(git-ignored, recreated on every run). Set `TEST_WORK_DIR` to use another location.
+
+## What runs
+
+1. **Fixtures** generated with FFmpeg `lavfi` sources:
+   - `cam one.mp4`: 640×360 @ 30 fps, 440 Hz stereo 48 kHz, 6 s (name with a space)
+   - `cam2.mp4`: 1280×720 @ 25 fps, mono 44.1 kHz, 5 s
+   - `bars no audio.mp4`: portrait 360×640 @ 24 fps, **no audio**, 4 s
+   - `red.mp4` (with a 300 Hz tone) and `blue.mp4` (no audio): solid colours for content checks
+2. **`bin/test_engine`** (`tst/test_engine.c`): INI parsing/serialization and comment
+   preservation, path and time helpers, project creation and lookup, hand-written media,
+   block create/duplicate/rename/trim/split and their validation, timeline ordering, duration,
+   timestamp resolution, move/duplicate/remove, fork-on-trim of shared blocks, in-place split of
+   single-use blocks, persistence round trip, external edits and reload, sequence key ordering,
+   validation of missing media, duplicate IDs, unknown blocks and unreadable files.
+3. **`bin/test_player`** (`tst/test_player.c`): headless playback of a 3-segment timeline from
+   two files: first frame, seek accuracy, colour of the frame per segment, frame stepping
+   forward/back, seek past the end, real-time playthrough duration, monotonic timestamps.
+4. **CLI workflow** in a project path containing spaces, a quote and brackets: import (reference
+   and `--copy`), metadata extraction, thumbnails, block operations and their error exit codes,
+   timeline operations, `resolve`, multiple timelines, `-C`, `--dry-run`.
+5. **Export verification with ffprobe/ffmpeg:**
+   - codec, size, frame rate, sample rate, channels;
+   - exact frame count and duration with blocks from three sources with different resolutions,
+     frame rates, aspect ratios and sample rates, a block without audio, and a repeated block;
+   - audio duration equals video duration;
+   - **content**: average colour of frames at given timestamps (red / blue / red);
+   - **audio placement**: tone where the source has audio, silence (< -60 dB) for blocks without
+     audio, and the tone returning after them.
+6. **Missing media and relink**: validate exits 3, `media list` shows MISSING, export is refused,
+   relink keeps the ID and restores validity.
+7. **External edits**: hand-edited block range is used; hand-added sequence entry is used; hand
+   comments survive application saves; a block and timeline written from scratch validate and
+   export; a reference to an unknown block is detected.
+8. **Cancellation**: SIGINT during export exits 4 and leaves no output or `.part` file.
+
+`make test` fails if any check fails; output lists every check as `ok` or `FAIL`.

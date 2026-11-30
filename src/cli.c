@@ -1,0 +1,704 @@
+#include "cli.h"
+#include "project.h"
+
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+// > HELP
+static const char *USAGE =
+    "usage: video [-C PROJECT_DIR] COMMAND [ARGS]\n"
+    "\n"
+    "Times are milliseconds (12500) or clock time (0:12.5). Positions are 1-based.\n"
+    "The project is found by searching upward from the current directory,\n"
+    "or given with -C DIR or the VIDEO_PROJECT environment variable.\n"
+    "\n"
+    "project create DIR [--name NAME]     create a project directory\n"
+    "project info                         summary of the project\n"
+    "project validate                     check every reference (exit 3 on problems)\n"
+    "\n"
+    "import FILE... [--copy] [--id ID]    add media (referenced in place unless --copy)\n"
+    "media list | info ID\n"
+    "media relink ID PATH                 point a media ID at a new/moved file\n"
+    "media refresh ID                     re-read technical metadata with ffprobe\n"
+    "media remove ID                      forget a media (the file is never deleted)\n"
+    "media thumb ID [TIME] [OUT.png]      extract a thumbnail (cached in cache/)\n"
+    "\n"
+    "block create MEDIA ID START END [--name NAME]\n"
+    "block list | info ID\n"
+    "block rename ID NAME\n"
+    "block duplicate ID NEW_ID\n"
+    "block trim ID START END              change the block (affects all its uses)\n"
+    "block split ID AT [FIRST SECOND]     make two new blocks; AT is source time\n"
+    "block delete ID [--force]            --force also removes its timeline entries\n"
+    "\n"
+    "timeline create ID [--name NAME]\n"
+    "timeline list | inspect ID | delete ID\n"
+    "timeline append ID BLOCK...\n"
+    "timeline insert ID POS BLOCK\n"
+    "timeline remove ID POS               remove the entry (the block stays)\n"
+    "timeline move ID FROM TO\n"
+    "timeline duplicate ID POS\n"
+    "timeline split ID POS OFFSET         OFFSET is relative to the entry start\n"
+    "timeline trim ID POS START END       START/END are source times\n"
+    "timeline resolve ID TIME             which media/time plays at TIME\n"
+    "timeline set ID KEY VALUE            name, width, height, fps, codec, crf, preset,\n"
+    "                                     audio_codec, audio_bitrate, sample_rate\n"
+    "\n"
+    "export TIMELINE [OUTPUT] [--width W] [--height H] [--fps F] [--crf N]\n"
+    "       [--preset P] [--dry-run]      default OUTPUT: export/TIMELINE.mp4\n"
+    "\n"
+    "gui [PROJECT_DIR]                    open the graphical editor\n"
+    "help                                 this text\n";
+
+void Cli_PrintUsage(void)
+{
+    fputs(USAGE, stdout);
+}
+// < HELP
+
+// > ARGUMENTS
+typedef struct {
+    int     count;
+    char    **items;
+} Args;
+
+static int Fail(int code, const char *message)
+{
+    fprintf(stderr, "video: %s\n", message);
+    return code;
+}
+
+static int FailEngine(void)
+{
+    return Fail(CLI_FAILED, Error_Get());
+}
+
+static int Usage(const char *what)
+{
+    fprintf(stderr, "video: usage: video %s\n", what);
+    return CLI_USAGE;
+}
+
+// Removes "--name VALUE" (or a flag without value) from args. Returns the value, "" for flags, NULL if absent.
+static const char *TakeOption(Args *args, const char *name, bool has_value)
+{
+    for (int i = 0; i < args->count; i++) {
+        if (strcmp(args->items[i], name) != 0) continue;
+        if (has_value && i + 1 >= args->count) return NULL;
+        const char *value = has_value ? args->items[i + 1] : "";
+        int removed = has_value ? 2 : 1;
+        memmove(&args->items[i], &args->items[i + removed], (size_t)(args->count - i - removed) * sizeof(char *));
+        args->count -= removed;
+        return value;
+    }
+    return NULL;
+}
+
+static bool HasUnknownOption(const Args *args)
+{
+    for (int i = 0; i < args->count; i++) {
+        if (strncmp(args->items[i], "--", 2) == 0) {
+            fprintf(stderr, "video: unknown option '%s'\n", args->items[i]);
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool ParseTime(const char *text, int64_t *out)
+{
+    if (Util_ParseTimeMs(text, out)) return true;
+    fprintf(stderr, "video: invalid time '%s' (use milliseconds or H:MM:SS.mmm)\n", text);
+    return false;
+}
+
+static bool ParsePosition(const char *text, int *out_index)
+{
+    int position = 0;
+    if (!Util_ParseInt(text, &position) || position < 1) {
+        fprintf(stderr, "video: invalid position '%s' (positions start at 1)\n", text);
+        return false;
+    }
+    *out_index = position - 1;
+    return true;
+}
+
+static void FormatTime(char *out, size_t size, int64_t ms)
+{
+    Util_FormatMs(out, size, ms);
+}
+// < ARGUMENTS
+
+// > PROJECT
+static int OpenProject(Project *project, const char *project_dir)
+{
+    char root[PATH_LEN];
+    const char *start = project_dir != NULL ? project_dir : ".";
+    if (project_dir != NULL) {
+        if (!Project_Open(project, project_dir)) return FailEngine();
+        return CLI_OK;
+    }
+    if (!Project_Locate(start, root, sizeof(root))) return FailEngine();
+    if (!Project_Open(project, root)) return FailEngine();
+    return CLI_OK;
+}
+
+static int ProjectInfo(Project *project)
+{
+    printf("project:   %s\n", project->name);
+    printf("root:      %s\n", project->root);
+    printf("media:     %d\n", project->media_count);
+    printf("blocks:    %d\n", project->block_count);
+    printf("timelines: %d (default: %s)\n", project->timeline_count, project->default_timeline);
+    for (int i = 0; i < project->load_issue_count; i++) printf("warning:   %s\n", project->load_issues[i]);
+    return CLI_OK;
+}
+
+static int ProjectValidate(Project *project)
+{
+    Project_Issues issues;
+    int count = Project_Validate(project, &issues);
+    for (int i = 0; i < issues.count; i++) printf("error: %s\n", issues.items[i]);
+    Project_FreeIssues(&issues);
+    if (count > 0) {
+        printf("%d problem(s) found\n", count);
+        return CLI_INVALID;
+    }
+    printf("ok: %d media, %d blocks, %d timelines\n", project->media_count, project->block_count, project->timeline_count);
+    return CLI_OK;
+}
+// < PROJECT
+
+// > MEDIA
+static void PrintMedia(const Media *media)
+{
+    char duration[32];
+    FormatTime(duration, sizeof(duration), media->duration_ms);
+    printf("%-16s %-12s %s", media->id, duration, media->missing ? "MISSING " : "");
+    if (media->has_video) printf("%dx%d@%s %s ", media->width, media->height, media->fps, media->video_codec);
+    if (media->has_audio) printf("audio %s %dHz %dch ", media->audio_codec, media->sample_rate, media->channels);
+    else                  printf("no-audio ");
+    printf("%s\n", media->file);
+}
+
+static int CmdImport(Project *project, Args *args)
+{
+    bool copy           = TakeOption(args, "--copy", false) != NULL;
+    const char *id      = TakeOption(args, "--id", true);
+    if (HasUnknownOption(args)) return CLI_USAGE;
+    if (args->count < 1) return Usage("import FILE... [--copy] [--id ID]");
+    if (id != NULL && args->count > 1) return Fail(CLI_USAGE, "--id can only be used with a single file");
+
+    int failures = 0;
+    for (int i = 0; i < args->count; i++) {
+        Media *media = NULL;
+        if (!Media_Import(project, args->items[i], id, copy, &media)) {
+            fprintf(stderr, "video: %s\n", Error_Get());
+            failures++;
+            continue;
+        }
+        printf("imported ");
+        PrintMedia(media);
+    }
+    return failures > 0 ? CLI_FAILED : CLI_OK;
+}
+
+static int CmdMedia(Project *project, Args *args)
+{
+    if (args->count < 1) return Usage("media list|info|relink|refresh|remove|thumb ...");
+    const char *sub = args->items[0];
+    char **rest = args->items + 1;
+    int rest_count = args->count - 1;
+
+    if (strcmp(sub, "list") == 0) {
+        for (int i = 0; i < project->media_count; i++) PrintMedia(&project->media[i]);
+        return CLI_OK;
+    }
+    if (strcmp(sub, "info") == 0) {
+        if (rest_count != 1) return Usage("media info ID");
+        Media *media = Media_Find(project, rest[0]);
+        if (media == NULL) { Error_Set("media '%s' not found", rest[0]); return FailEngine(); }
+        printf("id=%s\nfile=%s\npath=%s\nmissing=%s\n", media->id, media->file, media->path, media->missing ? "yes" : "no");
+        printf("video=%s\n", media->has_video ? "yes" : "no");
+        if (media->has_video) printf("width=%d\nheight=%d\nfps=%s\nvideo_codec=%s\n", media->width, media->height, media->fps, media->video_codec);
+        printf("duration_ms=%lld\naudio=%s\n", (long long)media->duration_ms, media->has_audio ? "yes" : "no");
+        if (media->has_audio) printf("audio_codec=%s\nsample_rate=%d\nchannels=%d\n", media->audio_codec, media->sample_rate, media->channels);
+        return CLI_OK;
+    }
+    if (strcmp(sub, "relink") == 0) {
+        if (rest_count != 2) return Usage("media relink ID PATH");
+        if (!Media_Relink(project, rest[0], rest[1])) return FailEngine();
+        printf("relinked ");
+        PrintMedia(Media_Find(project, rest[0]));
+        return CLI_OK;
+    }
+    if (strcmp(sub, "refresh") == 0) {
+        if (rest_count != 1) return Usage("media refresh ID");
+        if (!Media_Refresh(project, rest[0])) return FailEngine();
+        PrintMedia(Media_Find(project, rest[0]));
+        return CLI_OK;
+    }
+    if (strcmp(sub, "remove") == 0) {
+        if (rest_count != 1) return Usage("media remove ID");
+        if (!Media_Remove(project, rest[0])) return FailEngine();
+        printf("removed media '%s' (the media file was not touched)\n", rest[0]);
+        return CLI_OK;
+    }
+    if (strcmp(sub, "thumb") == 0) {
+        if (rest_count < 1 || rest_count > 3) return Usage("media thumb ID [TIME] [OUT.png]");
+        Media *media = Media_Find(project, rest[0]);
+        if (media == NULL) { Error_Set("media '%s' not found", rest[0]); return FailEngine(); }
+        int64_t time_ms = 0;
+        if (rest_count >= 2 && !ParseTime(rest[1], &time_ms)) return CLI_USAGE;
+        char path[PATH_LEN];
+        if (!Media_Thumbnail(project, media, time_ms, 320, path, sizeof(path))) return FailEngine();
+        if (rest_count == 3) {
+            if (!Util_CopyFile(path, rest[2])) return FailEngine();
+            Util_CopyString(path, sizeof(path), rest[2]);
+        }
+        printf("%s\n", path);
+        return CLI_OK;
+    }
+    fprintf(stderr, "video: unknown media command '%s'\n", sub);
+    return CLI_USAGE;
+}
+// < MEDIA
+
+// > BLOCKS
+static void PrintBlock(Project *project, const Block *block)
+{
+    char start[32], end[32], duration[32];
+    FormatTime(start, sizeof(start), block->start_ms);
+    FormatTime(end, sizeof(end), block->end_ms);
+    FormatTime(duration, sizeof(duration), Block_Duration(block));
+    int uses = Block_ReferenceCount(project, block->id);
+    printf("%-16s %-10s %s - %s (%s) uses=%d  %s\n", block->id, block->media_id, start, end, duration, uses, block->name);
+}
+
+static int CmdBlock(Project *project, Args *args)
+{
+    if (args->count < 1) return Usage("block create|list|info|rename|duplicate|trim|split|delete ...");
+    const char *sub = args->items[0];
+    Args rest = { args->count - 1, args->items + 1 };
+
+    if (strcmp(sub, "list") == 0) {
+        for (int i = 0; i < project->block_count; i++) PrintBlock(project, &project->blocks[i]);
+        return CLI_OK;
+    }
+    if (strcmp(sub, "info") == 0) {
+        if (rest.count != 1) return Usage("block info ID");
+        Block *block = Block_Find(project, rest.items[0]);
+        if (block == NULL) { Error_Set("block '%s' not found", rest.items[0]); return FailEngine(); }
+        printf("id=%s\nname=%s\nmedia=%s\nstart_ms=%lld\nend_ms=%lld\nduration_ms=%lld\nuses=%d\nfile=%s\n",
+            block->id, block->name, block->media_id, (long long)block->start_ms, (long long)block->end_ms,
+            (long long)Block_Duration(block), Block_ReferenceCount(project, block->id), block->ini_path);
+        return CLI_OK;
+    }
+    if (strcmp(sub, "create") == 0) {
+        const char *name = TakeOption(&rest, "--name", true);
+        if (HasUnknownOption(&rest)) return CLI_USAGE;
+        if (rest.count != 4) return Usage("block create MEDIA ID START END [--name NAME]");
+        int64_t start = 0, end = 0;
+        if (!ParseTime(rest.items[2], &start) || !ParseTime(rest.items[3], &end)) return CLI_USAGE;
+        if (!Block_Create(project, rest.items[0], rest.items[1], start, end, name)) return FailEngine();
+        printf("created ");
+        PrintBlock(project, Block_Find(project, rest.items[1]));
+        return CLI_OK;
+    }
+    if (strcmp(sub, "rename") == 0) {
+        if (rest.count != 2) return Usage("block rename ID NAME");
+        if (!Block_Rename(project, rest.items[0], rest.items[1])) return FailEngine();
+        PrintBlock(project, Block_Find(project, rest.items[0]));
+        return CLI_OK;
+    }
+    if (strcmp(sub, "duplicate") == 0) {
+        if (rest.count != 2) return Usage("block duplicate ID NEW_ID");
+        if (!Block_Duplicate(project, rest.items[0], rest.items[1])) return FailEngine();
+        printf("created ");
+        PrintBlock(project, Block_Find(project, rest.items[1]));
+        return CLI_OK;
+    }
+    if (strcmp(sub, "trim") == 0) {
+        if (rest.count != 3) return Usage("block trim ID START END");
+        int64_t start = 0, end = 0;
+        if (!ParseTime(rest.items[1], &start) || !ParseTime(rest.items[2], &end)) return CLI_USAGE;
+        if (!Block_Trim(project, rest.items[0], start, end)) return FailEngine();
+        PrintBlock(project, Block_Find(project, rest.items[0]));
+        return CLI_OK;
+    }
+    if (strcmp(sub, "split") == 0) {
+        if (rest.count != 2 && rest.count != 4) return Usage("block split ID AT [FIRST_ID SECOND_ID]");
+        int64_t at = 0;
+        if (!ParseTime(rest.items[1], &at)) return CLI_USAGE;
+        char first[ID_LEN], second[ID_LEN];
+        const char *want_first  = rest.count == 4 ? rest.items[2] : NULL;
+        const char *want_second = rest.count == 4 ? rest.items[3] : NULL;
+        if (!Block_Split(project, rest.items[0], at, want_first, want_second, first, second)) return FailEngine();
+        printf("created ");
+        PrintBlock(project, Block_Find(project, first));
+        printf("created ");
+        PrintBlock(project, Block_Find(project, second));
+        return CLI_OK;
+    }
+    if (strcmp(sub, "delete") == 0) {
+        bool force = TakeOption(&rest, "--force", false) != NULL;
+        if (HasUnknownOption(&rest)) return CLI_USAGE;
+        if (rest.count != 1) return Usage("block delete ID [--force]");
+        int uses = Block_ReferenceCount(project, rest.items[0]);
+        if (!Block_Delete(project, rest.items[0], force)) return FailEngine();
+        printf("deleted block '%s'", rest.items[0]);
+        if (uses > 0) printf(" and %d timeline entr%s", uses, uses == 1 ? "y" : "ies");
+        printf("\n");
+        return CLI_OK;
+    }
+    fprintf(stderr, "video: unknown block command '%s'\n", sub);
+    return CLI_USAGE;
+}
+// < BLOCKS
+
+// > TIMELINES
+static Timeline *FindTimelineOrFail(Project *project, const char *id)
+{
+    Timeline *timeline = Timeline_Find(project, id);
+    if (timeline == NULL) fprintf(stderr, "video: timeline '%s' not found\n", id);
+    return timeline;
+}
+
+static void InspectTimeline(Project *project, const Timeline *timeline)
+{
+    char total[32];
+    FormatTime(total, sizeof(total), Timeline_Duration(project, timeline));
+    printf("timeline %s \"%s\": %d entries, %s\n", timeline->id, timeline->name, timeline->entry_count, total);
+    const Ffmpeg_ExportSettings *s = &timeline->export;
+    printf("export   %dx%d @ %s fps, %s crf=%d preset=%s, %s %dk %dHz\n",
+        s->width, s->height, s->fps, s->video_codec, s->crf, s->preset, s->audio_codec, s->audio_bitrate_k, s->sample_rate);
+    int64_t at = 0;
+    for (int i = 0; i < timeline->entry_count; i++) {
+        Block *block = Block_Find(project, timeline->entries[i]);
+        char start[32];
+        FormatTime(start, sizeof(start), at);
+        if (block == NULL) {
+            printf("%4d  %s  %-16s MISSING BLOCK\n", i + 1, start, timeline->entries[i]);
+            continue;
+        }
+        char duration[32], source[32];
+        FormatTime(duration, sizeof(duration), Block_Duration(block));
+        FormatTime(source, sizeof(source), block->start_ms);
+        printf("%4d  %s  %-16s %-10s from %s  len %s  %s\n", i + 1, start, block->id, block->media_id, source, duration, block->name);
+        at += Block_Duration(block);
+    }
+}
+
+static bool SetTimelineValue(Timeline *timeline, const char *key, const char *value)
+{
+    Ffmpeg_ExportSettings *s = &timeline->export;
+    int number = 0;
+    bool is_number = Util_ParseInt(value, &number);
+    if (strcmp(key, "name") == 0)          { Util_CopyString(timeline->name, sizeof(timeline->name), value); return true; }
+    if (strcmp(key, "fps") == 0)           { Util_CopyString(s->fps, sizeof(s->fps), value); return true; }
+    if (strcmp(key, "codec") == 0)         { Util_CopyString(s->video_codec, sizeof(s->video_codec), value); return true; }
+    if (strcmp(key, "preset") == 0)        { Util_CopyString(s->preset, sizeof(s->preset), value); return true; }
+    if (strcmp(key, "audio_codec") == 0)   { Util_CopyString(s->audio_codec, sizeof(s->audio_codec), value); return true; }
+    if (!is_number) {
+        Error_Set("unknown key '%s' or value '%s' is not a number", key, value);
+        return false;
+    }
+    if (strcmp(key, "width") == 0)         { s->width = number; return true; }
+    if (strcmp(key, "height") == 0)        { s->height = number; return true; }
+    if (strcmp(key, "crf") == 0)           { s->crf = number; return true; }
+    if (strcmp(key, "audio_bitrate") == 0) { s->audio_bitrate_k = number; return true; }
+    if (strcmp(key, "sample_rate") == 0)   { s->sample_rate = number; return true; }
+    Error_Set("unknown timeline key '%s'", key);
+    return false;
+}
+
+static int CmdTimeline(Project *project, Args *args)
+{
+    if (args->count < 1) return Usage("timeline create|list|inspect|append|insert|remove|move|duplicate|split|trim|resolve|set|delete ...");
+    const char *sub = args->items[0];
+    Args rest = { args->count - 1, args->items + 1 };
+
+    if (strcmp(sub, "list") == 0) {
+        for (int i = 0; i < project->timeline_count; i++) {
+            Timeline *timeline = &project->timelines[i];
+            char total[32];
+            FormatTime(total, sizeof(total), Timeline_Duration(project, timeline));
+            printf("%-16s %3d entries  %s  %s\n", timeline->id, timeline->entry_count, total, timeline->name);
+        }
+        return CLI_OK;
+    }
+    if (strcmp(sub, "create") == 0) {
+        const char *name = TakeOption(&rest, "--name", true);
+        if (HasUnknownOption(&rest)) return CLI_USAGE;
+        if (rest.count != 1) return Usage("timeline create ID [--name NAME]");
+        if (!Timeline_Create(project, rest.items[0], name)) return FailEngine();
+        printf("created timeline '%s'\n", rest.items[0]);
+        return CLI_OK;
+    }
+    if (rest.count < 1) return Usage("timeline COMMAND ID ...");
+    Timeline *timeline = FindTimelineOrFail(project, rest.items[0]);
+    if (timeline == NULL) return CLI_FAILED;
+    char **params = rest.items + 1;
+    int param_count = rest.count - 1;
+
+    if (strcmp(sub, "inspect") == 0) {
+        InspectTimeline(project, timeline);
+        return CLI_OK;
+    }
+    if (strcmp(sub, "delete") == 0) {
+        if (!Timeline_Delete(project, rest.items[0])) return FailEngine();
+        printf("deleted timeline '%s' (its blocks remain)\n", rest.items[0]);
+        return CLI_OK;
+    }
+    if (strcmp(sub, "append") == 0) {
+        if (param_count < 1) return Usage("timeline append ID BLOCK...");
+        for (int i = 0; i < param_count; i++) {
+            if (!Timeline_Append(project, timeline, params[i])) return FailEngine();
+        }
+        InspectTimeline(project, timeline);
+        return CLI_OK;
+    }
+    if (strcmp(sub, "insert") == 0) {
+        int index = 0;
+        if (param_count != 2) return Usage("timeline insert ID POS BLOCK");
+        if (!ParsePosition(params[0], &index)) return CLI_USAGE;
+        if (!Timeline_Insert(project, timeline, index, params[1])) return FailEngine();
+        InspectTimeline(project, timeline);
+        return CLI_OK;
+    }
+    if (strcmp(sub, "remove") == 0 || strcmp(sub, "duplicate") == 0) {
+        int index = 0;
+        if (param_count != 1) return Usage("timeline remove|duplicate ID POS");
+        if (!ParsePosition(params[0], &index)) return CLI_USAGE;
+        bool ok = strcmp(sub, "remove") == 0 ? Timeline_Remove(project, timeline, index)
+                                             : Timeline_DuplicateEntry(project, timeline, index);
+        if (!ok) return FailEngine();
+        InspectTimeline(project, timeline);
+        return CLI_OK;
+    }
+    if (strcmp(sub, "move") == 0) {
+        int from = 0, to = 0;
+        if (param_count != 2) return Usage("timeline move ID FROM TO");
+        if (!ParsePosition(params[0], &from) || !ParsePosition(params[1], &to)) return CLI_USAGE;
+        if (!Timeline_Move(project, timeline, from, to)) return FailEngine();
+        InspectTimeline(project, timeline);
+        return CLI_OK;
+    }
+    if (strcmp(sub, "split") == 0) {
+        int index = 0;
+        int64_t offset = 0;
+        if (param_count != 2) return Usage("timeline split ID POS OFFSET");
+        if (!ParsePosition(params[0], &index) || !ParseTime(params[1], &offset)) return CLI_USAGE;
+        if (!Timeline_SplitEntry(project, timeline, index, offset)) return FailEngine();
+        InspectTimeline(project, timeline);
+        return CLI_OK;
+    }
+    if (strcmp(sub, "trim") == 0) {
+        int index = 0;
+        int64_t start = 0, end = 0;
+        if (param_count != 3) return Usage("timeline trim ID POS START END");
+        if (!ParsePosition(params[0], &index) || !ParseTime(params[1], &start) || !ParseTime(params[2], &end)) return CLI_USAGE;
+        if (!Timeline_TrimEntry(project, timeline, index, start, end)) return FailEngine();
+        InspectTimeline(project, timeline);
+        return CLI_OK;
+    }
+    if (strcmp(sub, "resolve") == 0) {
+        int64_t time_ms = 0;
+        if (param_count != 1) return Usage("timeline resolve ID TIME");
+        if (!ParseTime(params[0], &time_ms)) return CLI_USAGE;
+        Timeline_Position position;
+        if (!Timeline_Resolve(project, timeline, time_ms, &position)) {
+            Error_Set("time %lld ms is outside timeline '%s' (0..%lld ms)", (long long)time_ms, timeline->id,
+                (long long)Timeline_Duration(project, timeline));
+            return FailEngine();
+        }
+        Block *block = position.block;
+        Media *media = position.media;
+        printf("position=%d\nblock=%s\nmedia=%s\nfile=%s\nsource_ms=%lld\noffset_ms=%lld\nentry_start_ms=%lld\n",
+            position.entry + 1, block->id, block->media_id, media != NULL ? media->path : "(unknown media)",
+            (long long)position.source_ms, (long long)position.offset_ms, (long long)position.entry_start_ms);
+        return CLI_OK;
+    }
+    if (strcmp(sub, "set") == 0) {
+        if (param_count != 2) return Usage("timeline set ID KEY VALUE");
+        Timeline updated = *timeline;
+        if (!SetTimelineValue(&updated, params[0], params[1])) return FailEngine();
+        if (strcmp(params[0], "name") != 0 && !Ffmpeg_ValidateExportSettings(&updated.export)) return FailEngine();
+        *timeline = updated;
+        if (!Timeline_Save(project, timeline)) return FailEngine();
+        InspectTimeline(project, timeline);
+        return CLI_OK;
+    }
+    fprintf(stderr, "video: unknown timeline command '%s'\n", sub);
+    return CLI_USAGE;
+}
+// < TIMELINES
+
+// > EXPORT
+static Ffmpeg_Export *ACTIVE_EXPORT = NULL;
+
+static void OnInterrupt(int signal_number)
+{
+    (void)signal_number;
+    if (ACTIVE_EXPORT != NULL) ACTIVE_EXPORT->cancel = true;
+}
+
+static void PrintProgress(const Ffmpeg_Export *job, void *user)
+{
+    (void)user;
+    double ratio = job->total_ms > 0 ? (double)job->done_ms / (double)job->total_ms : 0.0;
+    if (ratio > 1.0) ratio = 1.0;
+    char done[32], total[32];
+    FormatTime(done, sizeof(done), job->done_ms);
+    FormatTime(total, sizeof(total), job->total_ms);
+    fprintf(stderr, "\rexporting %3d%%  %s / %s", (int)(ratio * 100.0), done, total);
+    fflush(stderr);
+}
+
+static int CmdExport(Project *project, Args *args)
+{
+    const char *width   = TakeOption(args, "--width", true);
+    const char *height  = TakeOption(args, "--height", true);
+    const char *fps     = TakeOption(args, "--fps", true);
+    const char *crf     = TakeOption(args, "--crf", true);
+    const char *preset  = TakeOption(args, "--preset", true);
+    bool dry_run        = TakeOption(args, "--dry-run", false) != NULL;
+    if (HasUnknownOption(args)) return CLI_USAGE;
+    if (args->count < 1 || args->count > 2) return Usage("export TIMELINE [OUTPUT] [--width W] [--height H] [--fps F] [--crf N] [--preset P] [--dry-run]");
+
+    Timeline *timeline = FindTimelineOrFail(project, args->items[0]);
+    if (timeline == NULL) return CLI_FAILED;
+
+    Ffmpeg_Export job = { 0 };
+    job.settings = timeline->export;
+    if (width  != NULL && !Util_ParseInt(width,  &job.settings.width))  return Fail(CLI_USAGE, "invalid --width");
+    if (height != NULL && !Util_ParseInt(height, &job.settings.height)) return Fail(CLI_USAGE, "invalid --height");
+    if (crf    != NULL && !Util_ParseInt(crf,    &job.settings.crf))    return Fail(CLI_USAGE, "invalid --crf");
+    if (fps    != NULL) Util_CopyString(job.settings.fps, sizeof(job.settings.fps), fps);
+    if (preset != NULL) Util_CopyString(job.settings.preset, sizeof(job.settings.preset), preset);
+    if (!Ffmpeg_ValidateExportSettings(&job.settings)) return FailEngine();
+
+    if (!Timeline_BuildSegments(project, timeline, &job.segments, &job.segment_count)) return FailEngine();
+    if (job.segment_count == 0) {
+        Ffmpeg_FreeExport(&job);
+        return Fail(CLI_FAILED, "timeline is empty");
+    }
+
+    if (args->count == 2) {
+        if (!Util_AbsolutePath(job.output_path, sizeof(job.output_path), args->items[1])) return FailEngine();
+    } else {
+        char relative[PATH_LEN];
+        snprintf(relative, sizeof(relative), "export/%s.mp4", timeline->id);
+        Project_Path(project, relative, job.output_path, sizeof(job.output_path));
+    }
+    char output_dir[PATH_LEN], cache_dir[PATH_LEN];
+    Util_DirName(output_dir, sizeof(output_dir), job.output_path);
+    Project_Path(project, "cache", cache_dir, sizeof(cache_dir));
+    if (!Util_MakeDirs(output_dir) || !Util_MakeDirs(cache_dir)) return FailEngine();
+    Project_Path(project, "cache/export.log", job.log_path, sizeof(job.log_path));
+
+    if (dry_run) {
+        char **argv = NULL;
+        int argc = Ffmpeg_BuildExportArgs(&job, job.output_path, &argv);
+        for (int i = 0; i < argc; i++) printf("%s\n", argv[i]);
+        Ffmpeg_FreeArgs(argv, argc);
+        Ffmpeg_FreeExport(&job);
+        return CLI_OK;
+    }
+
+    ACTIVE_EXPORT = &job;
+    signal(SIGINT, OnInterrupt);
+    signal(SIGTERM, OnInterrupt);
+    bool ok = Ffmpeg_RunExport(&job, PrintProgress, NULL);
+    signal(SIGINT, SIG_DFL);
+    signal(SIGTERM, SIG_DFL);
+    ACTIVE_EXPORT = NULL;
+    fprintf(stderr, "\n");
+
+    if (!ok) {
+        fprintf(stderr, "video: %s\n", job.error);
+        Ffmpeg_FreeExport(&job);
+        return CLI_EXPORT_FAILED;
+    }
+
+    // Verify the result with ffprobe before claiming success.
+    Ffmpeg_ProbeInfo info;
+    if (!Ffmpeg_Probe(job.output_path, &info) || !info.has_video) {
+        fprintf(stderr, "video: export produced an unreadable file: %s\n", job.output_path);
+        Ffmpeg_FreeExport(&job);
+        return CLI_EXPORT_FAILED;
+    }
+    char duration[32];
+    FormatTime(duration, sizeof(duration), info.duration_ms);
+    printf("exported %s (%dx%d, %s, %s)\n", job.output_path, info.width, info.height, duration, info.has_audio ? "with audio" : "no audio");
+    Ffmpeg_FreeExport(&job);
+    return CLI_OK;
+}
+// < EXPORT
+
+// > ENTRY
+int Cli_Run(int argc, char **argv)
+{
+    Args args = { argc - 1, argv + 1 };
+    const char *project_dir = getenv("VIDEO_PROJECT");
+    if (project_dir != NULL && project_dir[0] == '\0') project_dir = NULL;
+
+    while (args.count > 0 && (strcmp(args.items[0], "-C") == 0 || strcmp(args.items[0], "--project") == 0)) {
+        if (args.count < 2) return Usage("-C PROJECT_DIR COMMAND ...");
+        project_dir = args.items[1];
+        args.count -= 2;
+        args.items += 2;
+    }
+    if (args.count == 0) {
+        Cli_PrintUsage();
+        return CLI_USAGE;
+    }
+
+    const char *command = args.items[0];
+    Args rest = { args.count - 1, args.items + 1 };
+    if (strcmp(command, "help") == 0 || strcmp(command, "--help") == 0 || strcmp(command, "-h") == 0) {
+        Cli_PrintUsage();
+        return CLI_OK;
+    }
+
+    // project create does not need an existing project
+    bool is_project = strcmp(command, "project") == 0;
+    if (is_project && rest.count >= 1 && strcmp(rest.items[0], "create") == 0) {
+        Args create = { rest.count - 1, rest.items + 1 };
+        const char *name = TakeOption(&create, "--name", true);
+        if (HasUnknownOption(&create)) return CLI_USAGE;
+        if (create.count != 1) return Usage("project create DIR [--name NAME]");
+        if (!Project_Create(create.items[0], name)) return FailEngine();
+        printf("created project %s\n", create.items[0]);
+        return CLI_OK;
+    }
+
+    bool known = is_project || strcmp(command, "import") == 0 || strcmp(command, "media") == 0 ||
+                 strcmp(command, "block") == 0 || strcmp(command, "timeline") == 0 || strcmp(command, "export") == 0;
+    if (!known) {
+        fprintf(stderr, "video: unknown command '%s' (try 'video help')\n", command);
+        return CLI_USAGE;
+    }
+
+    Project project;
+    int code = OpenProject(&project, project_dir);
+    if (code != CLI_OK) return code;
+
+    if (is_project) {
+        if (rest.count != 1) code = Usage("project create|info|validate");
+        else if (strcmp(rest.items[0], "info") == 0)     code = ProjectInfo(&project);
+        else if (strcmp(rest.items[0], "validate") == 0) code = ProjectValidate(&project);
+        else code = Usage("project create|info|validate");
+    }
+    else if (strcmp(command, "import") == 0)    code = CmdImport(&project, &rest);
+    else if (strcmp(command, "media") == 0)     code = CmdMedia(&project, &rest);
+    else if (strcmp(command, "block") == 0)     code = CmdBlock(&project, &rest);
+    else if (strcmp(command, "timeline") == 0)  code = CmdTimeline(&project, &rest);
+    else if (strcmp(command, "export") == 0)    code = CmdExport(&project, &rest);
+
+    Project_Free(&project);
+    return code;
+}
+// < ENTRY
