@@ -126,6 +126,8 @@ typedef struct {
     Texture2D   frame_texture;
     int64_t     mark_in_ms;             // Source-media times, -1 when unset
     int64_t     mark_out_ms;
+    int64_t     tl_mark_in_ms;          // Timeline times, -1 when unset
+    int64_t     tl_mark_out_ms;
     double      last_scrub_seek;
 
     // Timeline view
@@ -543,6 +545,27 @@ static const char *PreviewMediaId(void)
     }
     return NULL;
 }
+
+// IN/OUT apply to what the preview shows: source media time in Source view, timeline time in
+// Timeline view. The two pairs of marks are kept apart, so switching views loses neither.
+static void SetMark(bool is_in)
+{
+    bool timeline_view = ED.preview == EPreview_Timeline;
+    int64_t time_ms = timeline_view ? Player_Position(ED.player) : PreviewSourceTime();
+    if (timeline_view && is_in)  ED.tl_mark_in_ms  = time_ms;
+    if (timeline_view && !is_in) ED.tl_mark_out_ms = time_ms;
+    if (!timeline_view && is_in)  ED.mark_in_ms  = time_ms;
+    if (!timeline_view && !is_in) ED.mark_out_ms = time_ms;
+    char text[32];
+    FormatShort(text, sizeof(text), time_ms);
+    SetStatus(false, "%s %s (%s view). Press Add Block (B) to make a block from IN..OUT.",
+        is_in ? "IN" : "OUT", text, timeline_view ? "timeline" : "source");
+}
+
+static void ClearTimelineMarks(void)
+{
+    ED.tl_mark_in_ms = ED.tl_mark_out_ms = -1;
+}
 // < PREVIEW
 
 // > PROJECT STATE
@@ -622,6 +645,7 @@ static bool OpenProject(const char *dir)
     ED.project          = project;
     ED.has_project      = true;
     ED.timeline_id[0]   = '\0';
+    ClearTimelineMarks();
     ED.selected_entry   = -1;
     ED.selected_block[0] = ED.selected_media[0] = '\0';
     ED.preview          = EPreview_None;
@@ -720,9 +744,77 @@ static void ActionDuplicateEntry(void)
     SetStatus(false, "Duplicated entry");
 }
 
-// Creates a block from the IN/OUT marks of the source preview.
+typedef struct {
+    char    media_id[ID_LEN];
+    char    block_id[ID_LEN];
+    int64_t start_ms;
+    int64_t end_ms;
+} Editor_Piece;
+
+// Creates blocks from the timeline IN/OUT marks: one block per entry the range crosses, each a
+// new range of that entry's media. The timeline itself does not change.
+static void ActionAddBlockFromTimeline(void)
+{
+    Timeline *timeline = CurrentTimeline();
+    if (timeline == NULL) { SetStatus(true, "Add Block: no timeline"); return; }
+    if (ED.tl_mark_in_ms < 0 && ED.tl_mark_out_ms < 0) {
+        SetStatus(true, "Add Block: mark IN (I) and OUT (O) on the timeline first");
+        return;
+    }
+    int64_t total = Timeline_Duration(&ED.project, timeline);
+    int64_t in    = ED.tl_mark_in_ms  >= 0 ? ED.tl_mark_in_ms  : 0;
+    int64_t out   = ED.tl_mark_out_ms >= 0 ? ED.tl_mark_out_ms : total;
+    if (out > total) out = total;
+    if (out <= in) { SetStatus(true, "Add Block: OUT must be after IN"); return; }
+
+    // Collect the pieces first: creating blocks reallocates the project's block array.
+    Editor_Piece *pieces = calloc((size_t)(timeline->entry_count > 0 ? timeline->entry_count : 1), sizeof(Editor_Piece));
+    if (pieces == NULL) { SetStatus(true, "Out of memory"); return; }
+    int piece_count = 0;
+    int64_t entry_start = 0;
+    for (int i = 0; i < timeline->entry_count; i++) {
+        Block *block = Block_Find(&ED.project, timeline->entries[i]);
+        if (block == NULL) continue;
+        int64_t entry_end = entry_start + Block_Duration(block);
+        int64_t from = in  > entry_start ? in  : entry_start;
+        int64_t to   = out < entry_end   ? out : entry_end;
+        if (to - from >= EDITOR_MIN_BLOCK_MS) {
+            Editor_Piece *piece = &pieces[piece_count++];
+            Util_CopyString(piece->media_id, sizeof(piece->media_id), block->media_id);
+            Util_CopyString(piece->block_id, sizeof(piece->block_id), block->id);
+            piece->start_ms = block->start_ms + (from - entry_start);
+            piece->end_ms   = block->start_ms + (to - entry_start);
+        }
+        entry_start = entry_end;
+    }
+
+    char last_id[ID_LEN] = "";
+    int created = 0;
+    for (int i = 0; i < piece_count; i++) {
+        char base[ID_LEN], id[ID_LEN];
+        snprintf(base, sizeof(base), "%.50s_mark", pieces[i].block_id);
+        bool ok = Block_UniqueId(&ED.project, base, id, sizeof(id)) &&
+                  Block_Create(&ED.project, pieces[i].media_id, id, pieces[i].start_ms, pieces[i].end_ms, id);
+        if (!ok) { SetStatus(true, "%s", Error_Get()); break; }
+        Util_CopyString(last_id, sizeof(last_id), id);
+        created++;
+    }
+    free(pieces);
+    if (created == 0) {
+        if (piece_count == 0) SetStatus(true, "Add Block: the marked range is empty");
+        return;
+    }
+    AfterEdit();
+    Util_CopyString(ED.selected_block, sizeof(ED.selected_block), last_id);
+    ED.inspector = EInspector_Block;
+    if (created == 1) SetStatus(false, "Created block '%s' from the timeline marks. Drag it into the timeline or press Append.", last_id);
+    else              SetStatus(false, "Created %d blocks from the timeline marks (one per entry crossed)", created);
+}
+
+// Creates a block from the IN/OUT marks: of the source preview, or of the timeline.
 static void ActionAddBlock(void)
 {
+    if (ED.preview == EPreview_Timeline) { ActionAddBlockFromTimeline(); return; }
     const char *media_id = PreviewMediaId();
     Media *media = media_id != NULL ? Media_Find(&ED.project, media_id) : NULL;
     if (media == NULL) { SetStatus(true, "Add Block: preview a media or block first, then mark IN (I) and OUT (O)"); return; }
@@ -881,6 +973,7 @@ static void RunAction(EAction action, Rectangle timeline_area)
         ED.selected_entry = -1;
         ED.fit_pending    = true;
         ED.playhead_ms    = 0;
+        ClearTimelineMarks();
         ED.loaded_timeline[0] = '\0';
         PreviewTimeline(0);
         break;
@@ -902,6 +995,7 @@ static void RunAction(EAction action, Rectangle timeline_area)
         if (ED.preview == EPreview_Timeline) {
             if (ED.selected_block[0])      PreviewBlock(ED.selected_block, 0);
             else if (ED.selected_media[0]) PreviewMedia(ED.selected_media, 0);
+            else SetStatus(true, "Source view: select a media or a block in the library first");
         } else {
             PreviewTimeline(ED.playhead_ms);
         }
@@ -1168,10 +1262,13 @@ static void DrawScrubBar(Rectangle bar)
         Block *block = Block_Find(&ED.project, ED.preview_target);
         if (block != NULL) base = block->start_ms;
     }
-    bool show_marks = ED.preview == EPreview_Media || ED.preview == EPreview_Block;
-    if (show_marks && (ED.mark_in_ms >= 0 || ED.mark_out_ms >= 0)) {
-        int64_t in  = ED.mark_in_ms  >= 0 ? ED.mark_in_ms - base : 0;
-        int64_t out = ED.mark_out_ms >= 0 ? ED.mark_out_ms - base : duration;
+    bool timeline_view = ED.preview == EPreview_Timeline;
+    int64_t mark_in  = timeline_view ? ED.tl_mark_in_ms  : ED.mark_in_ms;
+    int64_t mark_out = timeline_view ? ED.tl_mark_out_ms : ED.mark_out_ms;
+    bool show_marks = ED.preview != EPreview_None;
+    if (show_marks && (mark_in >= 0 || mark_out >= 0)) {
+        int64_t in  = mark_in  >= 0 ? mark_in - base : 0;
+        int64_t out = mark_out >= 0 ? mark_out - base : duration;
         float x0 = bar.x + bar.width * (float)in / (float)duration;
         float x1 = bar.x + bar.width * (float)out / (float)duration;
         DrawRectangleRec((Rectangle){ x0, bar.y, x1 - x0, bar.height }, ColorAlpha(GOLD, 0.35f));
@@ -1208,7 +1305,10 @@ static void DrawPreview(Rectangle area)
         ED.preview == EPreview_Timeline ? TextFormat("TIMELINE  %s", ED.preview_target) :
         ED.preview == EPreview_Block    ? TextFormat("BLOCK  %s", ED.preview_target) :
         ED.preview == EPreview_Media    ? TextFormat("SOURCE  %s", ED.preview_target) : "NO PREVIEW";
-    Label(mode, (Vector2){ info.x + 4, info.y }, ED.preview == EPreview_Timeline ? SKYBLUE : GOLD, 0.8f);
+    // Red badge: the active view decides what IN/OUT, Add Block and the transport act on.
+    float badge_w = LabelWidth(mode, 0.8f) + 16 * Scale();
+    DrawRectangleRec((Rectangle){ info.x + 2, info.y + 1, badge_w, info.height - 2 }, ED.preview == EPreview_None ? colors.bg_color_2 : RED);
+    Label(mode, (Vector2){ info.x + 2 + 8 * Scale(), info.y }, WHITE, 0.8f);
     char position[32], duration[32];
     FormatShort(position, sizeof(position), Player_Position(ED.player));
     FormatShort(duration, sizeof(duration), Player_Duration(ED.player));
@@ -1221,18 +1321,22 @@ static void DrawPreview(Rectangle area)
     DrawScrubBar(Inset(scrub, 1));
 
     GUI_GridReset(controls);
-    GUI_GridForXY(controls.width / 9.0f, controls.height, 0);
+    float column_w = controls.width / 10.0f;
+    GUI_GridForXY(column_w, controls.height, 0);
     if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "|<", NULL)) Player_Seek(ED.player, 0);
     if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "<", NULL))  Player_StepFrame(ED.player, -1);
     if (GUI_Button(GUI_MakeBoxColor(GUI_GridNextX(), EGUI_ThemeColor_Green), Player_IsPlaying(ED.player) ? "Pause" : "Play", NULL)) Player_Toggle(ED.player);
     if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), ">", NULL))  Player_StepFrame(ED.player, +1);
     if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), ">|", NULL)) Player_Seek(ED.player, Player_Duration(ED.player));
     if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Stop", NULL)) Player_Stop(ED.player);
-    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "In", NULL))   ED.mark_in_ms  = PreviewSourceTime();
-    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Out", NULL))  ED.mark_out_ms = PreviewSourceTime();
+    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "In", NULL))   SetMark(true);
+    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Out", NULL))  SetMark(false);
+    // The view switch is red: it changes what IN/OUT, Add Block and the transport act on.
     bool timeline_mode = ED.preview == EPreview_Timeline;
-    if (GUI_Button(GUI_MakeBoxColor(GUI_GridNextX(), timeline_mode ? EGUI_ThemeColor_Gray : EGUI_ThemeColor_Abstractica),
-                   timeline_mode ? "Source" : "Timeline", NULL)) ED.action = EAction_TogglePreview;
+    Rectangle view_button = { controls.x + 8 * column_w, controls.y, 2 * column_w, controls.height };
+    if (GUI_Button(GUI_MakeBoxColor(view_button, EGUI_ThemeColor_Red),
+                   timeline_mode ? "View: Source (Tab)" : "View: Timeline (Tab)", NULL)) ED.action = EAction_TogglePreview;
+    DrawRectangleLinesEx(Inset(view_button, 1), 3, RED);
 }
 // < PREVIEW PANEL
 
@@ -1648,6 +1752,19 @@ static void DrawTimeline(Rectangle area)
         DrawRectangleRec((Rectangle){ x - 2, track.y - 4, 4, track.height + 8 }, GOLD);
     }
 
+    // Timeline IN/OUT marks
+    if (ED.tl_mark_in_ms >= 0 || ED.tl_mark_out_ms >= 0) {
+        int64_t in  = ED.tl_mark_in_ms  >= 0 ? ED.tl_mark_in_ms  : 0;
+        int64_t out = ED.tl_mark_out_ms >= 0 ? ED.tl_mark_out_ms : total;
+        float x0 = TimeToX(track, in), x1 = TimeToX(track, out);
+        if (x1 > x0) {
+            DrawRectangleRec((Rectangle){ x0, ruler.y, x1 - x0, ruler.height }, ColorAlpha(GOLD, 0.45f));
+            DrawRectangleRec((Rectangle){ x0, track.y, x1 - x0, track.height }, ColorAlpha(GOLD, 0.18f));
+        }
+        if (ED.tl_mark_in_ms >= 0)  DrawRectangleRec((Rectangle){ x0 - 1, ruler.y, 2, track.y + track.height - ruler.y }, GOLD);
+        if (ED.tl_mark_out_ms >= 0) DrawRectangleRec((Rectangle){ x1 - 1, ruler.y, 2, track.y + track.height - ruler.y }, GOLD);
+    }
+
     // Playhead
     float playhead_x = TimeToX(track, ED.playhead_ms);
     DrawRectangleRec((Rectangle){ playhead_x - 1, ruler.y, 2, track.y + track.height - ruler.y }, ED.preview == EPreview_Timeline ? RED : ColorAlpha(RED, 0.4f));
@@ -1834,8 +1951,8 @@ static void HandleShortcuts(void)
     }
     if (IsKeyPressed(KEY_HOME))   Player_Seek(ED.player, 0);
     if (IsKeyPressed(KEY_END))    Player_Seek(ED.player, Player_Duration(ED.player));
-    if (IsKeyPressed(KEY_I))      ED.mark_in_ms  = PreviewSourceTime();
-    if (IsKeyPressed(KEY_O))      ED.mark_out_ms = PreviewSourceTime();
+    if (!ctrl && IsKeyPressed(KEY_I)) SetMark(true);
+    if (!ctrl && IsKeyPressed(KEY_O)) SetMark(false);
     if (IsKeyPressed(KEY_B))      ED.action = EAction_AddBlock;
     if (IsKeyPressed(KEY_S))      ED.action = EAction_Split;
     if (IsKeyPressed(KEY_DELETE) || IsKeyPressed(KEY_BACKSPACE)) ED.action = EAction_RemoveEntry;
@@ -1908,6 +2025,7 @@ int Editor_Run(const char *project_dir)
     ED.player         = Player_Create();
     ED.selected_entry = -1;
     ED.mark_in_ms     = ED.mark_out_ms = -1;
+    ED.tl_mark_in_ms  = ED.tl_mark_out_ms = -1;
     ED.px_per_ms      = 0.05f;
     Thumbs_Start();
 
@@ -1981,10 +2099,11 @@ int Editor_Run(const char *project_dir)
             DrawRectangle((int)mouse.x + 10, (int)mouse.y + 10, (int)(LabelWidth(text, 0.75f) + 16), (int)(row * 0.8f), ColorAlpha(GOLD, 0.8f));
             Label(text, (Vector2){ mouse.x + 14, mouse.y + 8 }, BLACK, 0.75f);
         }
-        EndDrawing();
-
-        // Release anywhere ends drags that did not land on the timeline
+        // Release anywhere ends drags that did not land on the timeline. This must run before
+        // EndDrawing(): it polls the next frame's input, so a release seen after it would cancel
+        // the drag before the timeline handles the drop.
         if (IsMouseButtonReleased(MOUSE_BUTTON_LEFT) && ED.drag != EDrag_None) ED.drag = EDrag_None;
+        EndDrawing();
 
         EAction action = ED.action;
         ED.action = EAction_None;

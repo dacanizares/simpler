@@ -84,14 +84,16 @@ video gui my-video
 
 - **Import**: Media > Import, or drop files on the window. Drop a folder to open it as a project.
 - **Make a block**: click a media to preview it, mark **In** (`I`) and **Out** (`O`), press
-  **Add Block** (`B`).
+  **Add Block** (`B`). In the timeline view, In/Out mark timeline time instead (shown in gold on
+  the ruler) and **Add Block** makes one block per entry the range crosses; the timeline itself
+  does not change.
 - **Assemble**: drag a block from the library into the timeline, or select it and press
   **Append**. Drag entries to reorder. Drag an entry's left/right edge to trim it.
 - **Edit**: click the ruler or an entry to move the playhead; **Split** (`S`) cuts the entry under
   the playhead; **Remove** (`Del`) removes the selected entry (the block stays); `Ctrl+D`
   duplicates it. The inspector edits names, In/Out and export settings.
-- **Preview**: **Timeline/Source** (`Tab`) switches between the assembled timeline and the selected
-  media/block. `Space` play/pause, `←`/`→` frame step, `Shift+←/→` one second, `Home`/`End`.
+- **Preview**: the red **View** button (`Tab`) switches between the assembled timeline and the
+  selected media/block; the red badge above the video shows which one is active. `Space` play/pause, `←`/`→` frame step, `Shift+←/→` one second, `Home`/`End`.
 - **Export**: Export > Export (`Ctrl+E`); progress and Cancel are in the status bar.
 - **Zoom**: `Ctrl`+wheel or `+`/`-`; wheel scrolls; **Fit** shows the whole timeline.
 - `F5` reloads from disk; `F7`/`F8` change the GUI scale.
