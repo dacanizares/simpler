@@ -64,6 +64,7 @@ test-gui: bin/video
 	@grep -q "^source_type=timeline$$" "tst/work/my video's [project]/workspace/players/player001.ini" && echo "ok   gui default player shows the timeline"
 	@grep -q "^enabled=true$$" "tst/work/my video's [project]/workspace/players/player002.ini" && echo "ok   gui second player saved with A/B repeat"
 	@grep -q "^player=player001$$" "tst/work/my video's [project]/workspace/windows/timeline001.ini" && echo "ok   gui timeline window linked to its player"
+	@grep -q "^slot=top_left$$" "tst/work/my video's [project]/workspace/players/player002.ini" && echo "ok   gui front player docked into the first slot"
 
 run: bin/video
 	./bin/video gui $(PROJECT)

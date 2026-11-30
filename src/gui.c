@@ -90,7 +90,11 @@ typedef enum {
     EAction_ToggleWindow,       // action_arg: library, inspector, timeline, panel
     EAction_SavePreset,
     EAction_LoadPreset,         // action_arg: preset name
-    EAction_ReloadWorkspace
+    EAction_ReloadWorkspace,
+    EAction_ToggleDesktop,
+    EAction_ToggleMonitor,      // action_arg: monitor id
+    EAction_CycleLayout,        // action_arg: monitor id
+    EAction_FillSlots           // action_arg: monitor id
 } EAction;
 
 typedef enum {
@@ -132,6 +136,12 @@ typedef struct {
     bool        crop_dragging;
     Vector2     drag_from;
     double      last_click;
+    // Window drag (docking)
+    bool        moving;
+    bool        drag_was_docked;
+    char        drag_slot[ID_LEN];
+    char        drag_monitor[ID_LEN];
+    View_Rect   drag_rect;
 } Editor_Win;
 
 typedef struct {
@@ -159,7 +169,11 @@ typedef struct {
     Editor_Win  wins[GUI_MAX_OPEN_WINS];
     char        active_player[ID_LEN];  // Keyboard, library clicks and Add Block act on it
     Rectangle   region;                 // Canvas area for windows (between the bars)
-    char        monitor_id[ID_LEN];     // Monitor the editor window is on
+    char        monitor_id[ID_LEN];     // Monitor with the control bar (the editor's monitor)
+    bool        desktop_applied;        // Desktop mode as applied to the raylib window
+    double      last_monitor_poll;
+    uint64_t    monitor_hash;           // Detected monitors, to notice changes
+    uint64_t    geometry_hash;          // Regions and layouts, to re-place windows
     float       mix_gain;
 
     // Timeline view
@@ -695,11 +709,44 @@ static void SyncPlayerState(Editor_Win *win)
 
 // > WORKSPACE RUNTIME
 static void DrawWindowContents(GUI_Window *window);
+static Ws_Window *DockedAt(const char *monitor_id, const char *slot_id, const char *except_id);
+
+// > REGIONS
+// Normal mode: one region, the area between the bars. Desktop mode: one region per enabled
+// monitor (the control bar's monitor minus the bars). Windows of a monitor that is away are
+// shown in the main region but keep their monitor, so they return when it comes back.
+static int MonitorRegion(const char *monitor_id, Rectangle *out)
+{
+    *out = ED.region;
+    if (!ED.ws.desktop_mode) return -1;
+    int index = Layout_FindMonitor(ED.ws.monitors, ED.ws.monitor_count, monitor_id);
+    if (index < 0 || !Layout_RegionUsable(&ED.ws.monitors[index])) return -1;
+    if (strcmp(monitor_id, ED.monitor_id) != 0) *out = FromView(ED.ws.monitors[index].canvas);
+    return index;
+}
 
 static Rectangle WinRegion(const Ws_Window *state)
 {
-    (void)state;
-    return ED.region;
+    Rectangle region;
+    MonitorRegion(state->monitor, &region);
+    return region;
+}
+
+static const Layout *MonitorLayout(const char *monitor_id)
+{
+    if (!ED.ws.desktop_mode) monitor_id = ED.monitor_id;
+    int index = Layout_FindMonitor(ED.ws.monitors, ED.ws.monitor_count, monitor_id);
+    return index >= 0 ? Workspace_FindLayout(&ED.ws, ED.ws.monitors[index].layout) : NULL;
+}
+
+// Canvas rectangle of a docked window's slot, if its monitor's layout still has that slot.
+static bool SlotCanvas(const Ws_Window *state, Rectangle *out)
+{
+    const Layout *layout = MonitorLayout(state->monitor);
+    int slot = layout != NULL && state->docked ? Layout_FindSlot(layout, state->slot) : -1;
+    if (slot < 0) return false;
+    *out = FromView(Layout_FromNormalized(layout->slots[slot].rect, ToView(WinRegion(state))));
+    return true;
 }
 
 static void ApplyWindowShape(Editor_Win *win)
@@ -707,10 +754,20 @@ static void ApplyWindowShape(Editor_Win *win)
     Ws_Window *state   = Win_State(win);
     GUI_Window *window = GUI_GetWindow(win->win_id);
     if (state == NULL || window == NULL) return;
-    View_Rect rect = state->maximized ? View_FullRect() : state->rect;
-    window->shape   = FromView(Layout_FromNormalized(rect, ToView(WinRegion(state))));
+    Rectangle slot;
+    if (state->maximized)                window->shape = WinRegion(state);
+    else if (SlotCanvas(state, &slot))   window->shape = slot;
+    else                                 window->shape = FromView(Layout_FromNormalized(state->rect, ToView(WinRegion(state))));
     win->last_shape = window->shape;
 }
+
+static void ApplyAllShapes(void)
+{
+    for (int i = 0; i < GUI_MAX_OPEN_WINS; i++) {
+        if (ED.wins[i].used) ApplyWindowShape(&ED.wins[i]);
+    }
+}
+// < REGIONS
 
 // Opens the runtime side (Broky window, player) of an existing workspace window.
 static Editor_Win *OpenEditorWin(const char *id)
@@ -816,12 +873,124 @@ static void RefreshMonitors(void)
     Layout_Monitor detected[LAYOUT_MAX_MONITORS];
     int count = DetectMonitors(detected);
     ED.ws.monitor_count = Layout_MatchMonitors(ED.ws.monitors, ED.ws.monitor_count, detected, count);
+    // The control bar stays on its monitor while that monitor is connected.
+    int kept = Layout_FindMonitor(ED.ws.monitors, ED.ws.monitor_count, ED.monitor_id);
+    if (kept >= 0 && ED.ws.monitors[kept].connected) return;
     int current = GetCurrentMonitor();
     ED.monitor_id[0] = '\0';
     for (int i = 0; i < ED.ws.monitor_count; i++) {
         if (ED.ws.monitors[i].index == current) Util_CopyString(ED.monitor_id, sizeof(ED.monitor_id), ED.ws.monitors[i].id);
     }
 }
+
+static uint64_t HashBytes(uint64_t hash, const void *data, size_t size)
+{
+    const unsigned char *bytes = data;
+    for (size_t i = 0; i < size; i++) hash = (hash ^ bytes[i]) * 1099511628211ULL;
+    return hash;
+}
+
+// > DESKTOP MODE
+// One borderless raylib window covering the enabled monitors. The window manager may grant less
+// (KDE keeps windows inside the work area); regions are computed from the size really granted.
+static void SpanDesktop(void)
+{
+    View_Rect bounds = Layout_DesktopBounds(ED.ws.monitors, ED.ws.monitor_count);
+    if (bounds.width <= 0 || bounds.height <= 0) return;
+    SetWindowState(FLAG_WINDOW_UNDECORATED);
+    SetWindowPosition((int)bounds.x, (int)bounds.y);
+    SetWindowSize((int)bounds.width, (int)bounds.height);
+}
+
+static void RestoreNormalWindow(void)
+{
+    ClearWindowState(FLAG_WINDOW_UNDECORATED);
+    View_Rect normal = ED.ws.normal_window;
+    if (normal.width >= 320 && normal.height >= 240) {
+        SetWindowSize((int)normal.width, (int)normal.height);
+        SetWindowPosition((int)normal.x, (int)normal.y);
+    }
+}
+
+// Per frame: applies desktop mode changes, notices monitor changes (every 2 s) and keeps the
+// monitor canvases in sync with the real window.
+static void UpdateDesktop(void)
+{
+    if (!ED.has_ws) return;
+    double now = GetTime();
+    if (now - ED.last_monitor_poll >= 2.0) {
+        ED.last_monitor_poll = now;
+        Layout_Monitor detected[LAYOUT_MAX_MONITORS];
+        int count = DetectMonitors(detected);
+        uint64_t hash = HashBytes(14695981039346656037ULL, &count, sizeof(count));
+        for (int i = 0; i < count; i++) {
+            hash = HashBytes(hash, detected[i].name, strlen(detected[i].name));
+            hash = HashBytes(hash, &detected[i].desktop, sizeof(View_Rect));
+        }
+        if (ED.monitor_hash != 0 && hash != ED.monitor_hash) {
+            RefreshMonitors();
+            if (ED.ws.desktop_mode) SpanDesktop();
+            SetStatus(false, "Monitors changed: %d connected. Windows of missing monitors are shown here until they return.", count);
+            MarkWorkspaceDirty();
+        }
+        ED.monitor_hash = hash;
+    }
+    if (ED.ws.desktop_mode != ED.desktop_applied) {
+        if (ED.ws.desktop_mode) SpanDesktop();
+        else                    RestoreNormalWindow();
+        ED.desktop_applied = ED.ws.desktop_mode;
+    }
+    Vector2 position = GetWindowPosition();
+    View_Rect window = { position.x, position.y, (float)GetScreenWidth(), (float)GetScreenHeight() };
+    if (ED.ws.desktop_mode) {
+        Layout_ToCanvas(ED.ws.monitors, ED.ws.monitor_count, window);
+    } else if (memcmp(&window, &ED.ws.normal_window, sizeof(View_Rect)) != 0 && !IsWindowMinimized()) {
+        ED.ws.normal_window = window;
+        MarkWorkspaceDirty();
+    }
+}
+
+static void ToggleDesktopMode(void)
+{
+    if (!ED.ws.desktop_mode) {
+        Vector2 position = GetWindowPosition();
+        ED.ws.normal_window = (View_Rect){ position.x, position.y, (float)GetScreenWidth(), (float)GetScreenHeight() };
+        // Windows keep their place on the editor's monitor.
+        for (int i = 0; i < ED.ws.window_count; i++) {
+            if (!ED.ws.windows[i].monitor[0]) Util_CopyString(ED.ws.windows[i].monitor, sizeof(ED.ws.windows[i].monitor), ED.monitor_id);
+        }
+    }
+    ED.ws.desktop_mode = !ED.ws.desktop_mode;
+    SetStatus(false, ED.ws.desktop_mode ? "Desktop mode: the editor covers the enabled monitors" : "Normal window mode");
+    MarkWorkspaceDirty();
+}
+
+// Docks the floating windows of a monitor into its free slots, front window first.
+static void FillSlots(const char *monitor_id)
+{
+    const Layout *layout = MonitorLayout(monitor_id);
+    if (layout == NULL || layout->slot_count == 0) { SetStatus(true, "The layout of %s has no slots (choose one in the Workspace panel)", monitor_id); return; }
+    int docked = 0;
+    for (int z = 0; z < GUI_MAX_OPEN_WINS; z++) {
+        Editor_Win *win = Win_ByBroky(GUI_CTX.state->z_index[z]);
+        Ws_Window *state = Win_State(win);
+        bool on_monitor = state != NULL && (!ED.ws.desktop_mode || strcmp(state->monitor, monitor_id) == 0);
+        if (!on_monitor || (state->docked && Layout_FindSlot(layout, state->slot) >= 0)) continue;
+        for (int s = 0; s < layout->slot_count; s++) {
+            if (DockedAt(monitor_id, layout->slots[s].id, state->id) != NULL) continue;
+            state->docked    = true;
+            state->maximized = false;
+            Util_CopyString(state->slot, sizeof(state->slot), layout->slots[s].id);
+            Util_CopyString(state->monitor, sizeof(state->monitor), monitor_id);
+            ApplyWindowShape(win);
+            docked++;
+            break;
+        }
+    }
+    SetStatus(false, "Docked %d window(s) into %s (%s)", docked, layout->name, monitor_id);
+    MarkWorkspaceDirty();
+}
+// < DESKTOP MODE
 
 static int CompareWindowOrder(const void *a, const void *b)
 {
@@ -865,8 +1034,9 @@ static void LoadWorkspace(void)
     if (ED.ws.window_count == 0) CreateDefaultWindows();
     Editor_Win *front = Win_ByBroky(GUI_CTX.state->z_index[0]);
     if (front != NULL && front->type == EWs_Player) Util_CopyString(ED.active_player, sizeof(ED.active_player), front->id);
-    ED.ws_signature = Workspace_Signature(ED.ws_dir);
-    ED.ws_dirty     = false;
+    ED.ws_signature    = Workspace_Signature(ED.ws_dir);
+    ED.ws_dirty        = false;
+    ED.desktop_applied = !ED.ws.desktop_mode;      // Apply the saved window mode next frame
 
     if (ED.ws.issues.count > 0) SetStatus(true, "Workspace: %d problem(s) (files left untouched). First: %s", ED.ws.issues.count, ED.ws.issues.items[0]);
 }
@@ -902,6 +1072,97 @@ static void SaveWorkspace(void)
     ED.ws_dirty     = false;
 }
 
+// > DOCKING
+// Slot under the mouse while a window is dragged: only the small target in the middle of a slot
+// docks, so ordinary moves never snap by accident. Shift disables docking.
+static int DockTarget(const char *monitor_id, Rectangle *out_slot)
+{
+    if (IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT)) return -1;
+    Vector2 mouse = GetMousePosition();
+    char under[ID_LEN];
+    Util_CopyString(under, sizeof(under), monitor_id);
+    if (ED.ws.desktop_mode) {
+        int index = Layout_RegionAt(ED.ws.monitors, ED.ws.monitor_count, mouse.x, mouse.y);
+        if (index >= 0) Util_CopyString(under, sizeof(under), ED.ws.monitors[index].id);
+    }
+    const Layout *layout = MonitorLayout(under);
+    Rectangle region;
+    MonitorRegion(under, &region);
+    int slot = layout != NULL ? Layout_SlotAt(layout, ToView(region), mouse.x, mouse.y) : -1;
+    if (slot < 0) return -1;
+    View_Rect canvas = Layout_FromNormalized(layout->slots[slot].rect, ToView(region));
+    if (!View_RectContains(Layout_SlotTarget(canvas), mouse.x, mouse.y)) return -1;
+    if (out_slot != NULL) *out_slot = FromView(canvas);
+    return slot;
+}
+
+static Ws_Window *DockedAt(const char *monitor_id, const char *slot_id, const char *except_id)
+{
+    for (int i = 0; i < ED.ws.window_count; i++) {
+        Ws_Window *other = &ED.ws.windows[i];
+        if (other->docked && strcmp(other->monitor, monitor_id) == 0 && strcmp(other->slot, slot_id) == 0 &&
+            strcmp(other->id, except_id) != 0) return other;
+    }
+    return NULL;
+}
+
+static void DropWindow(Editor_Win *win, Ws_Window *state, GUI_Window *window)
+{
+    Rectangle slot_canvas;
+    int slot = DockTarget(state->monitor, &slot_canvas);
+    if (slot < 0) {
+        // Floating: keep it inside its monitor.
+        window->shape = FromView(Layout_KeepInside(ToView(window->shape), ToView(WinRegion(state))));
+        return;
+    }
+    const Layout *layout = MonitorLayout(state->monitor);
+    const char *slot_id = layout->slots[slot].id;
+    Ws_Window *other = DockedAt(state->monitor, slot_id, state->id);
+    if (other != NULL) {
+        // Swap: the window in the slot takes the dragged window's previous place.
+        char other_id[ID_LEN];
+        Util_CopyString(other_id, sizeof(other_id), other->id);
+        other->docked = win->drag_was_docked;
+        Util_CopyString(other->slot, sizeof(other->slot), win->drag_slot);
+        Util_CopyString(other->monitor, sizeof(other->monitor), win->drag_monitor);
+        if (!win->drag_was_docked) other->rect = win->drag_rect;
+        Editor_Win *other_win = Win_Find(other_id);
+        if (other_win != NULL) ApplyWindowShape(other_win);
+        SetStatus(false, "Swapped %s and %s", state->id, other_id);
+    }
+    state->docked = true;
+    Util_CopyString(state->slot, sizeof(state->slot), slot_id);
+    window->shape = slot_canvas;
+}
+
+// Slot outlines and the drop target while a window is dragged.
+static void DrawDockPreview(void)
+{
+    Editor_Win *dragged = NULL;
+    for (int i = 0; i < GUI_MAX_OPEN_WINS; i++) {
+        if (ED.wins[i].used && ED.wins[i].moving) dragged = &ED.wins[i];
+    }
+    if (dragged == NULL) return;
+    for (int m = -1; m < (ED.ws.desktop_mode ? ED.ws.monitor_count : 0); m++) {
+        const char *monitor_id = m < 0 ? ED.monitor_id : ED.ws.monitors[m].id;
+        if (m >= 0 && (strcmp(monitor_id, ED.monitor_id) == 0 || !Layout_RegionUsable(&ED.ws.monitors[m]))) continue;
+        const Layout *layout = MonitorLayout(monitor_id);
+        Rectangle region;
+        MonitorRegion(monitor_id, &region);
+        for (int s = 0; layout != NULL && s < layout->slot_count; s++) {
+            View_Rect canvas = Layout_FromNormalized(layout->slots[s].rect, ToView(region));
+            DrawRectangleLinesEx(Inset(FromView(canvas), 2), 1, ColorAlpha(SKYBLUE, 0.5f));
+            DrawRectangleRec(FromView(Layout_SlotTarget(canvas)), ColorAlpha(SKYBLUE, 0.18f));
+        }
+    }
+    Rectangle target;
+    if (DockTarget(Win_State(dragged)->monitor, &target) >= 0) {
+        DrawRectangleRec(target, ColorAlpha(SKYBLUE, 0.25f));
+        DrawRectangleLinesEx(target, 3, SKYBLUE);
+    }
+}
+// < DOCKING
+
 // Per frame: window moves and closes, the active player, autosave and external changes.
 static void UpdateWorkspace(void)
 {
@@ -920,12 +1181,29 @@ static void UpdateWorkspace(void)
             MarkWorkspaceDirty();
             continue;
         }
+        bool moving = GUI_CTX.temp->window_current_action == EGUI_WindowAction_Moving && GUI_CTX.state->z_index[0] == win->win_id;
+        if (moving && !win->moving) {
+            // Remember where it came from: dropping on an occupied slot swaps the two windows.
+            win->drag_was_docked = state->docked && !state->maximized;
+            Util_CopyString(win->drag_slot, sizeof(win->drag_slot), state->slot);
+            Util_CopyString(win->drag_monitor, sizeof(win->drag_monitor), state->monitor);
+            win->drag_rect = state->rect;
+        }
+        bool dropped = win->moving && !moving;
+        win->moving = moving;
         bool moved = memcmp(&window->shape, &win->last_shape, sizeof(Rectangle)) != 0;
-        if (moved) {
-            win->last_shape  = window->shape;
-            state->maximized = false;
-            state->rect      = Layout_ToNormalized(ToView(window->shape), ToView(WinRegion(state)));
-            Util_CopyString(state->monitor, sizeof(state->monitor), ED.monitor_id);
+        if (moved || dropped) {
+            // The monitor is the one the window overlaps most (desktop mode).
+            if (ED.ws.desktop_mode) {
+                int best = Layout_BestRegion(ED.ws.monitors, ED.ws.monitor_count, ToView(window->shape));
+                if (best >= 0) Util_CopyString(state->monitor, sizeof(state->monitor), ED.ws.monitors[best].id);
+            } else {
+                Util_CopyString(state->monitor, sizeof(state->monitor), ED.monitor_id);
+            }
+            if (moved) { state->maximized = false; state->docked = false; }
+            if (dropped) DropWindow(win, state, window);
+            win->last_shape = window->shape;
+            state->rect     = Layout_ToNormalized(ToView(window->shape), ToView(WinRegion(state)));
             MarkWorkspaceDirty();
         }
     }
@@ -1439,6 +1717,32 @@ static void RunAction(EAction action, Rectangle timeline_area)
         }
         break;
     case EAction_ReloadWorkspace:   LoadWorkspace(); SetStatus(false, "Reloaded the workspace from disk"); break;
+    case EAction_ToggleDesktop:     ToggleDesktopMode(); break;
+    case EAction_FillSlots:         FillSlots(ED.action_arg); break;
+    case EAction_ToggleMonitor: {
+        int index = Layout_FindMonitor(ED.ws.monitors, ED.ws.monitor_count, ED.action_arg);
+        if (index < 0) break;
+        if (strcmp(ED.action_arg, ED.monitor_id) == 0) { SetStatus(true, "The monitor with the control bar stays enabled"); break; }
+        ED.ws.monitors[index].enabled = !ED.ws.monitors[index].enabled;
+        if (ED.ws.desktop_mode) SpanDesktop();
+        MarkWorkspaceDirty();
+        break;
+    }
+    case EAction_CycleLayout: {
+        int index = Layout_FindMonitor(ED.ws.monitors, ED.ws.monitor_count, ED.action_arg);
+        if (index < 0 || ED.ws.layout_count == 0) break;
+        Layout_Monitor *monitor = &ED.ws.monitors[index];
+        int current = 0;
+        for (int i = 0; i < ED.ws.layout_count; i++) {
+            if (strcmp(ED.ws.layouts[i].id, monitor->layout) == 0) current = i;
+        }
+        const Layout *next = &ED.ws.layouts[(current + 1) % ED.ws.layout_count];
+        Util_CopyString(monitor->layout, sizeof(monitor->layout), next->id);
+        ApplyAllShapes();       // Windows docked in slots the new layout lacks float at their place
+        SetStatus(false, "%s layout: %s (%d slots). Drag a window onto a slot centre to dock it.", monitor->id, next->name, next->slot_count);
+        MarkWorkspaceDirty();
+        break;
+    }
     }
 }
 
@@ -1559,7 +1863,8 @@ static void Menu_Window(void)
         WindowItem(6, "Workspace panel", EWs_Panel);
         MenuItem(7, "Save preset...", EAction_SavePreset);
         MenuItem(8, "Reload workspace", EAction_ReloadWorkspace);
-    GUI_EndOverlay(GUI_GridBetween(-1, 1, -1, 8));
+        MenuItem(9, ED.ws.desktop_mode ? "Leave desktop mode" : "Desktop mode (all monitors)", EAction_ToggleDesktop);
+    GUI_EndOverlay(GUI_GridBetween(-1, 1, -1, 9));
 }
 
 static void Menu_Export(void)
@@ -2184,7 +2489,8 @@ static void DrawToolbar(Rectangle bar)
     Timeline *timeline = CurrentTimeline();
     if (timeline != NULL) {
         const char *text = TextFormat("Timeline: %s  \"%s\"", timeline->id, timeline->name);
-        Label(text, (Vector2){ bar.x + bar.width - LabelWidth(text, 0.8f) - 12, bar.y + 2 }, SKYBLUE, 0.8f);
+        float buttons_end = bar.x + 7 * 170 * Scale();
+        if (bar.x + bar.width - LabelWidth(text, 0.8f) - 12 > buttons_end) Label(text, (Vector2){ bar.x + bar.width - LabelWidth(text, 0.8f) - 12, bar.y + 2 }, SKYBLUE, 0.8f);
     }
 }
 // < TOOLBAR
@@ -2536,6 +2842,39 @@ static void DrawWorkspacePanel(Rectangle area)
     }
     BeginScissorModeRect(area);
 
+    Rectangle desktop = TakeTop(&area, row);
+    if (GUI_Button(GUI_MakeBoxColor(desktop, ED.ws.desktop_mode ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray),
+                   ED.ws.desktop_mode ? "Desktop mode: ON (all enabled monitors)" : "Desktop mode: OFF (normal window)", NULL)) ED.action = EAction_ToggleDesktop;
+    BeginScissorModeRect(area);
+
+    Label("MONITORS", (Vector2){ area.x + 4, area.y }, colors.tx_color_1, 0.7f);
+    TakeTop(&area, row * 0.8f);
+    for (int i = 0; i < ED.ws.monitor_count && area.height >= row * 2; i++) {
+        Layout_Monitor *monitor = &ED.ws.monitors[i];
+        const Layout *layout = Workspace_FindLayout(&ED.ws, monitor->layout);
+        bool main = strcmp(monitor->id, ED.monitor_id) == 0;
+        Label(TextFormat("%s  %s  %.0fx%.0f%s%s", monitor->id, monitor->name, monitor->desktop.width, monitor->desktop.height,
+                         monitor->connected ? "" : "  (not connected)", main ? "  (control bar)" : ""),
+              (Vector2){ area.x + 4, area.y }, monitor->connected ? colors.tx_color_0 : colors.tx_color_1, 0.65f);
+        TakeTop(&area, row * 0.75f);
+        Rectangle line = TakeTop(&area, row);
+        GUI_GridReset(line);
+        GUI_GridForXY(line.width / 3.0f, line.height, 0);
+        if (GUI_Button(GUI_MakeBoxColor(GUI_GridNextX(), monitor->enabled ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray), monitor->enabled ? "Used" : "Not used", NULL)) {
+            ED.action = EAction_ToggleMonitor;
+            Util_CopyString(ED.action_arg, sizeof(ED.action_arg), monitor->id);
+        }
+        if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), TextFormat("Layout: %s", layout != NULL ? layout->id : monitor->layout), NULL)) {
+            ED.action = EAction_CycleLayout;
+            Util_CopyString(ED.action_arg, sizeof(ED.action_arg), monitor->id);
+        }
+        if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Dock windows", NULL)) {
+            ED.action = EAction_FillSlots;
+            Util_CopyString(ED.action_arg, sizeof(ED.action_arg), monitor->id);
+        }
+        BeginScissorModeRect(area);
+    }
+
     Label("PRESETS", (Vector2){ area.x + 4, area.y }, colors.tx_color_1, 0.7f);
     TakeTop(&area, row * 0.8f);
     char **names = NULL;
@@ -2561,6 +2900,12 @@ static void DrawWindowContents(GUI_Window *window)
     Editor_Win *win = Win_ByBroky(window->id);
     if (win != NULL && ED.has_project) {
         Rectangle area = window->workspace;
+        Ws_Window *state = Win_State(win);
+        if (state != NULL && TitleButton(window, win->type == EWs_Player ? 2 : 0, "Max", state->maximized)) {
+            state->maximized = !state->maximized;
+            ApplyWindowShape(win);
+            MarkWorkspaceDirty();
+        }
         // Players also draw buttons on the title bar, so they set their own clipping.
         if (win->type != EWs_Player) BeginScissorModeRect(area);
         switch (win->type) {
@@ -2794,6 +3139,11 @@ int Editor_Run(const char *project_dir)
             if (frame_number == 45 && second != NULL) { Win_State(second)->player.edit_mode = true; Player_Play(second->player); }
             if (frame_number == 90 && second != NULL)  PlayerWin_Mark(second, true);
             if (frame_number == 110 && second != NULL) { PlayerWin_Mark(second, false); PlayerWin_ToggleRepeat(second); }
+            if (frame_number == 120 && ED.has_ws) {
+                int main_index = Layout_FindMonitor(ED.ws.monitors, ED.ws.monitor_count, ED.monitor_id);
+                if (main_index >= 0) Util_CopyString(ED.ws.monitors[main_index].layout, sizeof(ED.ws.monitors[main_index].layout), "grid_2x2");
+                FillSlots(ED.monitor_id);
+            }
             if (frame_number == 140) {
                 Image shot = LoadImageFromScreen();    // TakeScreenshot() ignores directories
                 ExportImage(shot, autotest);
@@ -2808,17 +3158,30 @@ int Editor_Run(const char *project_dir)
         Editor_Win *timeline_player = TimelineWindowPlayer(false);
         if (PlayerShowsTimeline(timeline_player)) ED.playhead_ms = Player_Position(timeline_player->player);
 
-        // Control bar on top, status bar at the bottom, windows in between.
+        // Control bar on top, status bar at the bottom, windows in between. In desktop mode
+        // the bars are on the control bar's monitor and every other monitor is a full region.
+        UpdateDesktop();
         float row = RowHeight();
-        Rectangle screen   = { 0, 0, (float)GetScreenWidth(), (float)GetScreenHeight() };
-        Rectangle menu     = TakeTop(&screen, row);
-        Rectangle status   = TakeBottom(&screen, row * 0.9f);
-        if (memcmp(&screen, &ED.region, sizeof(Rectangle)) != 0) {
-            ED.region = screen;
-            for (int i = 0; i < GUI_MAX_OPEN_WINS; i++) {
-                if (ED.wins[i].used) ApplyWindowShape(&ED.wins[i]);
-            }
+        Rectangle full   = { 0, 0, (float)GetScreenWidth(), (float)GetScreenHeight() };
+        Rectangle screen = full;
+        int main_monitor = ED.has_ws ? Layout_FindMonitor(ED.ws.monitors, ED.ws.monitor_count, ED.monitor_id) : -1;
+        if (ED.has_ws && ED.ws.desktop_mode && main_monitor >= 0 && Layout_RegionUsable(&ED.ws.monitors[main_monitor])) {
+            screen = FromView(ED.ws.monitors[main_monitor].canvas);
         }
+        Rectangle menu   = TakeTop(&screen, row);
+        Rectangle status = TakeBottom(&screen, row * 0.9f);
+        ED.region = screen;
+        uint64_t geometry = HashBytes(14695981039346656037ULL, &screen, sizeof(screen));
+        for (int i = 0; ED.has_ws && i < ED.ws.monitor_count; i++) {
+            geometry = HashBytes(geometry, &ED.ws.monitors[i].canvas, sizeof(View_Rect));
+            geometry = HashBytes(geometry, ED.ws.monitors[i].layout, strlen(ED.ws.monitors[i].layout));
+        }
+        if (ED.has_ws) geometry = HashBytes(geometry, &ED.ws.desktop_mode, sizeof(bool));
+        if (geometry != ED.geometry_hash) {
+            ED.geometry_hash = geometry;
+            ApplyAllShapes();
+        }
+        Rectangle window_limits = ED.has_ws && ED.ws.desktop_mode ? full : ED.region;
 
         BeginDrawing();
         ClearBackground(Colors().bg_color_3);
@@ -2829,7 +3192,8 @@ int Editor_Run(const char *project_dir)
             ED.modal = ED.prompt != EPrompt_None;
             Vector2 cursor = GUI_CTX.temp->cursor_current;
             if (ED.modal) GUI_CTX.temp->cursor_current = (Vector2){ -10000, -10000 };
-            if (ED.has_project) GUI_UpdateAndDrawWindows(ED.region);
+            if (ED.has_project) GUI_UpdateAndDrawWindows(window_limits);
+            if (ED.has_project) DrawDockPreview();
             DrawStatusBar(status);
             GUI_GridReset(menu);
             DrawMenuBar(menu);

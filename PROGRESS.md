@@ -41,10 +41,12 @@ at 1080p (24 entries 2.0–2.5 GB, 72 entries 3.4 GB).
 - [x] G4 Workspace persistence in the GUI: load on start, debounced autosave, external change
       detection (Workspace_Signature), presets save/load UI (Window menu, Workspace panel),
       restore playback toggle in the Workspace panel.
-- [ ] G5 Desktop mode: one window spanning the enabled monitors, normal mode restore, monitor
-      change recovery (MatchMonitors, keep windows of disconnected monitors).
-- [ ] G6 Docking: per-monitor layouts, dock to slot by drag, swap, maximize within monitor,
-      workspace control bar (layout picker, desktop mode, presets, status).
+- [x] G5 Desktop mode: one window spanning the enabled monitors, normal mode restore, monitor
+      change recovery (MatchMonitors, keep windows of disconnected monitors). Not verified on
+      several real monitors here (one display); KDE may clamp the span to the work area.
+- [x] G6 Docking: per-monitor layouts, dock by dragging onto a slot centre (Shift = no dock),
+      swap with the occupant, Max title button, Workspace panel (desktop mode, monitors: used,
+      layout cycle, Dock windows; presets). make test-gui docks into grid_2x2.
 - [ ] G7 Performance safeguards: decode at display size, pause hidden players, limit players.
 
 GUI notes: every panel is a Broky window (`Editor_Win` runtime + `Ws_Window` saved state, looked
