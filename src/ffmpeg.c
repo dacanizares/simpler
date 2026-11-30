@@ -9,6 +9,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
 #include <unistd.h>
 
 // > PROCESSES
@@ -46,6 +49,7 @@ bool Ffmpeg_Spawn(Ffmpeg_Process *process, const char *const argv[], bool captur
     int err_fd  = stderr_path != NULL ? open(stderr_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644) : -1;
     if (err_fd < 0) err_fd = null_fd;
 
+    pid_t parent = getpid();
     pid_t pid = fork();
     if (pid < 0) {
         Error_Set("fork failed: %s", strerror(errno));
@@ -56,6 +60,14 @@ bool Ffmpeg_Spawn(Ffmpeg_Process *process, const char *const argv[], bool captur
     }
 
     if (pid == 0) {
+#ifdef __linux__
+        // Never outlive the editor: if it crashes or is killed, its decoders and exports stop
+        // too instead of running on as orphans (an orphaned export kept growing in memory).
+        // Linux sends this when the *thread* that forked exits; every caller waits for or kills
+        // its child from the thread that spawned it.
+        prctl(PR_SET_PDEATHSIG, SIGKILL);
+        if (getppid() != parent) _exit(127);
+#endif
         dup2(null_fd, STDIN_FILENO);
         dup2(capture_stdout ? out_pipe[1] : null_fd, STDOUT_FILENO);
         dup2(err_fd, STDERR_FILENO);
