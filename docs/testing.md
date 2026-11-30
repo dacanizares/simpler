@@ -3,6 +3,7 @@
 ```sh
 make test       # build, then run tst/run_tests.sh
 make test-gui   # optional GUI smoke test (needs a display; run after make test)
+make test-acceptance   # final acceptance scenario (needs a display; run after make test)
 ```
 
 Requirements: `ffmpeg` and `ffprobe` in `PATH`. Everything is generated under `tst/work/`
@@ -69,3 +70,23 @@ the default player shows the timeline, the second player has its A/B repeat, the
 is linked to its player, and the front player is docked in the first slot.
 
 `make test` fails if any check fails; output lists every check as `ok` or `FAIL`.
+
+## Acceptance scenario
+
+`make test-acceptance` (`tst/run_acceptance.sh`) runs the 26-step scenario of the workspace
+specification on the test project, with the real monitors:
+
+1. GUI session 1 (`VIDEO_GUI_ACCEPTANCE=1`) scripts steps 1–23: desktop mode over the monitors,
+   a different layout per monitor, three players docked on both monitors and playing together,
+   Edit mode, stepping to an exact frame, copying its info (checked on the clipboard), A/B with
+   repeat, duplicating the looping player, editing the copy while the original keeps looping
+   (wraps counted), crop and zoom, volumes and mute, a block from A/B appended to the timeline,
+   timeline zoom, windows moved between monitors, save, close. It writes the state it saved
+   to `tst/work/acceptance.txt.expect`.
+2. GUI session 2 (`VIDEO_GUI_ACCEPTANCE=2`) reopens the project and compares what it restored
+   (players, positions, loops, crops, zoom, volumes, mute, modes, sources, docking, slot
+   geometry, monitor layouts, block, timeline, timeline zoom, desktop mode) with that file.
+3. The edited timeline is exported with the CLI and its duration checked; checksums prove the
+   media files did not change.
+
+The report is `tst/work/acceptance.txt`. With one monitor, step 2–3 fails (it needs two).

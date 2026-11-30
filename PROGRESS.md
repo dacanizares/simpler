@@ -61,7 +61,14 @@ I/O = A/B, R repeat, M mute, [ ] speed, Ctrl+C copy frame info, 0 reset view, Ct
 - [x] Update playback.md, testing.md, cli.md, architecture.md, AGENTS.md layout list, README
 - [x] Known limits documented in workspace.md (KDE work-area clamp, multi-monitor not verified
       on real hardware).
-- [ ] Walk through the 26-step acceptance scenario, note results here.
+- [x] 26-step acceptance scenario automated (`make test-acceptance`): 28/28 checks pass on two
+      real 1920x1080 monitors (KDE Wayland/XWayland granted 3840x1036 for the span: the work
+      area height, as documented). Two runs in a row, both green.
+
+## Possible follow-ups
+
+- Pause players whose window is fully covered (performance).
+- Keyboard shortcut to dock the focused window into the next free slot.
 
 ## Notes
 

@@ -16,6 +16,7 @@
 #include <stdarg.h>
 #include <unistd.h>
 #include "frames.h"
+#include "ini.h"
 #include "gui.h"
 #include "player.h"
 #include "project.h"
@@ -1336,8 +1337,9 @@ static bool LastProjectFile(char *out, size_t size)
 static void RememberProject(const char *root)
 {
     // The GUI smoke test must not replace the user's last project.
-    const char *autotest = getenv("VIDEO_GUI_AUTOTEST");
-    if (autotest != NULL && autotest[0] != '\0') return;
+    const char *autotest   = getenv("VIDEO_GUI_AUTOTEST");
+    const char *acceptance = getenv("VIDEO_GUI_ACCEPTANCE");
+    if ((autotest != NULL && autotest[0] != '\0') || (acceptance != NULL && acceptance[0] != '\0')) return;
 
     char path[PATH_LEN], dir[PATH_LEN];
     if (!LastProjectFile(path, sizeof(path))) return;
@@ -3048,6 +3050,444 @@ static void HandleShortcuts(void)
 }
 // < INPUT
 
+// > ACCEPTANCE
+// Scripted acceptance scenario (docs/testing.md), run by tst/run_acceptance.sh:
+//   VIDEO_GUI_ACCEPTANCE=1 : steps 1-23, writes the expected state to REPORT.expect, quits
+//   VIDEO_GUI_ACCEPTANCE=2 : steps 24-25, checks the restored state against it, quits
+// Every check appends "ok   ..." or "FAIL ..." to VIDEO_GUI_REPORT.
+static struct {
+    int         phase;
+    const char  *report;
+    int         step;
+    int         wait;
+    int         tries;
+    int         failures;
+    char        other_monitor[ID_LEN];
+    char        new_block[ID_LEN];
+    int64_t     samples_min;
+    int64_t     samples_max;
+    int         wraps;
+    int64_t     last_position;
+} ACC;
+
+static void Acc_Check(bool ok, const char *name, const char *fmt, ...)
+{
+    char detail[512] = "";
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(detail, sizeof(detail), fmt, args);
+    va_end(args);
+    for (char *c = detail; *c != '\0'; c++) if (*c == '\n') *c = ' ';
+    if (!ok) ACC.failures++;
+    FILE *file = fopen(ACC.report, "a");
+    if (file == NULL) return;
+    if (detail[0]) fprintf(file, "%s %s [%s]\n", ok ? "ok  " : "FAIL", name, detail);
+    else           fprintf(file, "%s %s\n", ok ? "ok  " : "FAIL", name);
+    fclose(file);
+}
+
+static Ws_Player *Acc_Player(const char *id, Editor_Win **out_win)
+{
+    Editor_Win *win = Win_Find(id);
+    Ws_Window *state = Win_State(win);
+    if (out_win != NULL) *out_win = win;
+    return state != NULL ? &state->player : NULL;
+}
+
+static void Acc_Dock(const char *id, const char *monitor, const char *slot)
+{
+    Editor_Win *win = Win_Find(id);
+    Ws_Window *state = Win_State(win);
+    if (state == NULL) return;
+    state->docked    = true;
+    state->maximized = false;
+    Util_CopyString(state->monitor, sizeof(state->monitor), monitor);
+    Util_CopyString(state->slot, sizeof(state->slot), slot);
+    ApplyWindowShape(win);
+    MarkWorkspaceDirty();
+}
+
+static void Acc_SetLayout(const char *monitor_id, const char *layout)
+{
+    int index = Layout_FindMonitor(ED.ws.monitors, ED.ws.monitor_count, monitor_id);
+    if (index >= 0) Util_CopyString(ED.ws.monitors[index].layout, sizeof(ED.ws.monitors[index].layout), layout);
+    ApplyAllShapes();
+    MarkWorkspaceDirty();
+}
+
+static bool Acc_FrameIndexReady(const char *player_id)
+{
+    Ws_Player *p = Acc_Player(player_id, NULL);
+    Source_Position where;
+    if (p == NULL || !Source_Resolve(&ED.project, p->source_type, p->source, 0, &where) || where.media == NULL) return false;
+    bool failed = false;
+    return Frame_CacheGet(where.media->path, &failed) != NULL;
+}
+
+// Expected state, written by phase 1 from what the editor had when it saved.
+static void Acc_WriteExpectations(void)
+{
+    char path[PATH_LEN];
+    snprintf(path, sizeof(path), "%s.expect", ACC.report);
+    Ini ini;
+    Ini_Init(&ini);
+    int players = 0;
+    for (int i = 0; i < GUI_MAX_OPEN_WINS; i++) {
+        Editor_Win *win = &ED.wins[i];
+        Ws_Window *state = win->used ? Win_State(win) : NULL;
+        if (state == NULL) continue;
+        char section[64];
+        snprintf(section, sizeof(section), "window.%s", win->id);
+        Ini_Set(&ini, section, "monitor", state->monitor);
+        Ini_Set(&ini, section, "docked", state->docked ? "true" : "false");
+        Ini_Set(&ini, section, "slot", state->slot);
+        if (win->type != EWs_Player) continue;
+        players++;
+        const Ws_Player *p = &state->player;
+        Ini_SetInt64(&ini, section, "position_ms", Player_Position(win->player));
+        Ini_SetInt64(&ini, section, "volume_pct", lroundf(Player_Volume(win->player) * 100));
+        Ini_Set(&ini, section, "muted", Player_IsMuted(win->player) ? "true" : "false");
+        Ini_Set(&ini, section, "repeat", Player_LoopEnabled(win->player) ? "true" : "false");
+        Ini_SetInt64(&ini, section, "a_ms", p->a_ms);
+        Ini_SetInt64(&ini, section, "b_ms", p->b_ms);
+        Ini_Set(&ini, section, "crop", p->view.crop_enabled ? TextFormat("%.3f,%.3f,%.3f,%.3f", p->view.crop.x, p->view.crop.y, p->view.crop.width, p->view.crop.height) : "none");
+        Ini_SetInt64(&ini, section, "zoom_pct", lroundf(p->view.zoom * 100));
+        Ini_Set(&ini, section, "mode", p->edit_mode ? "edit" : "compact");
+        Ini_Set(&ini, section, "source", TextFormat("%s:%s", Source_Name(p->source_type), p->source));
+    }
+    for (int i = 0; i < ED.ws.monitor_count; i++) {
+        Ini_Set(&ini, TextFormat("monitor.%s", ED.ws.monitors[i].id), "layout", ED.ws.monitors[i].layout);
+    }
+    Timeline *timeline = CurrentTimeline();
+    Ini_SetInt64(&ini, "editor", "players", players);
+    Ini_Set(&ini, "editor", "desktop_mode", ED.ws.desktop_mode ? "true" : "false");
+    Ini_SetInt64(&ini, "editor", "timeline_px_per_s", lroundf(ED.px_per_ms * 1000));
+    Ini_SetInt64(&ini, "editor", "timeline_entries", timeline != NULL ? timeline->entry_count : -1);
+    Ini_Set(&ini, "editor", "new_block", ACC.new_block);
+    Ini_Save(&ini, path);
+    Ini_Free(&ini);
+}
+
+static void Acc_Phase1(void)
+{
+    Editor_Win *win = NULL;
+    Ws_Player *p = NULL;
+    switch (ACC.step) {
+    case 0:     // 1. Start
+        Acc_Check(ED.has_project && ED.has_ws, "1 application started with the project", "%s", ED.has_project ? ED.project.name : "no project");
+        ACC.wait = 10;
+        break;
+    case 1:     // 2. Desktop mode
+        if (!ED.ws.desktop_mode) ToggleDesktopMode();
+        ACC.wait = 90;
+        break;
+    case 2: {   // 3. One window over two monitors
+        int usable = 0;
+        for (int i = 0; i < ED.ws.monitor_count; i++) {
+            Layout_Monitor *m = &ED.ws.monitors[i];
+            if (!Layout_RegionUsable(m)) continue;
+            usable++;
+            if (strcmp(m->id, ED.monitor_id) != 0 && !ACC.other_monitor[0]) Util_CopyString(ACC.other_monitor, sizeof(ACC.other_monitor), m->id);
+        }
+        Vector2 position = GetWindowPosition();
+        Acc_Check(ED.ws.desktop_mode && usable >= 2, "2-3 desktop mode covers two monitors with one window",
+            "window %.0f,%.0f %dx%d, %d usable monitor region(s)", position.x, position.y, GetScreenWidth(), GetScreenHeight(), usable);
+        if (!ACC.other_monitor[0]) Util_CopyString(ACC.other_monitor, sizeof(ACC.other_monitor), ED.monitor_id);
+        break;
+    }
+    case 3:     // 4. A layout per monitor
+        Acc_SetLayout(ED.monitor_id, "two_columns");
+        Acc_SetLayout(ACC.other_monitor, "two_rows");
+        Acc_Check(strcmp(MonitorLayout(ED.monitor_id)->id, "two_columns") == 0 && strcmp(MonitorLayout(ACC.other_monitor)->id, "two_rows") == 0,
+            "4 different layout per monitor", "%s=two_columns %s=two_rows", ED.monitor_id, ACC.other_monitor);
+        break;
+    case 4: {   // 5. Three players
+        Editor_Win *second = AddWindow(EWs_Player, NewPlayerRect());
+        if (second != NULL) PlayerWin_SetSource(second, ESource_Media, "cam_one", 0);
+        Editor_Win *third = AddWindow(EWs_Player, NewPlayerRect());
+        if (third != NULL) PlayerWin_SetSource(third, ESource_Block, "intro", 0);
+        Acc_Check(PlayerCount() == 3, "5 three players open", "%d", PlayerCount());
+        ACC.wait = 10;
+        break;
+    }
+    case 5:     // 6. Docked in regions of both monitors
+        Acc_Dock("timeline001", ED.monitor_id, "left");
+        Acc_Dock("player001", ED.monitor_id, "right");
+        Acc_Dock("player002", ACC.other_monitor, "top");
+        Acc_Dock("player003", ACC.other_monitor, "bottom");
+        {
+            Rectangle slot;
+            Ws_Window *state = Win_State(Win_Find("player003"));
+            GUI_Window *window = GUI_GetWindow(Win_Find("player003")->win_id);
+            bool placed = state != NULL && SlotCanvas(state, &slot) && memcmp(&slot, &window->shape, sizeof(Rectangle)) == 0;
+            Acc_Check(placed, "6 players docked in slots of both monitors", "player003 at %.0f,%.0f %.0fx%.0f", window->shape.x, window->shape.y, window->shape.width, window->shape.height);
+        }
+        break;
+    case 6:     // 7. Play several at once
+        for (int i = 1; i <= 3; i++) {
+            Acc_Player(TextFormat("player%03d", i), &win);
+            if (win != NULL) { Player_Seek(win->player, 0); Player_Play(win->player); }
+        }
+        ACC.wait = 60;      // The shortest source (block intro) is 1.8 s long
+        break;
+    case 7: {
+        int moving = 0;
+        char positions[160] = "";
+        for (int i = 1; i <= 3; i++) {
+            Acc_Player(TextFormat("player%03d", i), &win);
+            if (win == NULL) continue;
+            if (Player_IsPlaying(win->player) && Player_Position(win->player) > 300) moving++;
+            size_t used = strlen(positions);
+            snprintf(positions + used, sizeof(positions) - used, "%s%s %lld ms%s", used ? ", " : "", win->id,
+                     (long long)Player_Position(win->player), Player_IsPlaying(win->player) ? "" : " (stopped)");
+        }
+        Acc_Check(moving == 3, "7 three players play at the same time", "%s", positions);
+        break;
+    }
+    case 8:     // 8. Edit mode
+        p = Acc_Player("player003", &win);
+        if (p != NULL) { p->edit_mode = true; SetActivePlayer("player003"); MarkWorkspaceDirty(); }
+        Acc_Check(p != NULL && p->edit_mode, "8 player003 in Edit mode", "");
+        if (win != NULL) { Player_Pause(win->player); Player_Seek(win->player, 500); }
+        ACC.wait = 20;
+        break;
+    case 9:     // 9. Precise frame
+        Acc_Player("player003", &win);
+        for (int i = 0; i < 3; i++) Player_StepFrame(win->player, +1);
+        ACC.wait = 30;
+        break;
+    case 10: {  // 10. Copy frame info (waits for the frame index)
+        if (!Acc_FrameIndexReady("player003") && ACC.tries++ < 100) { ACC.step--; ACC.wait = 6; break; }
+        Acc_Player("player003", &win);
+        int64_t position = Player_Position(win->player);
+        SetClipboardText("");
+        PlayerWin_CopyFrameInfo(win);
+        const char *clip = GetClipboardText();
+        bool exact = clip != NULL && strstr(clip, "frame_index=18\n") != NULL && strstr(clip, "frame_index_exact=true") != NULL;
+        Acc_Check(position == 600, "9 stepped to an exact frame", "position %lld ms (expected 600 = frame 18)", (long long)position);
+        Acc_Check(exact, "10 frame info copied to the clipboard", "%.60s", clip != NULL ? clip + (strstr(clip, "frame_index") ? strstr(clip, "frame_index") - clip : 0) : "empty");
+        break;
+    }
+    case 11:    // 11-12. A/B and repeat
+        p = Acc_Player("player003", &win);
+        PlayerWin_Mark(win, true);
+        for (int i = 0; i < 15; i++) Player_StepFrame(win->player, +1);
+        ACC.wait = 20;
+        break;
+    case 12:
+        p = Acc_Player("player003", &win);
+        PlayerWin_Mark(win, false);
+        PlayerWin_ToggleRepeat(win);
+        Acc_Check(p->a_ms == 600 && p->b_ms == 1133, "11 A and B marked", "A=%lld B=%lld (expected 600, 1133)", (long long)p->a_ms, (long long)p->b_ms);
+        Acc_Check(Player_LoopEnabled(win->player) && p->repeat, "12 A/B repeat on", "");
+        Player_Play(win->player);
+        ACC.wait = 30;
+        break;
+    case 13:    // 13. Duplicate the looping player
+        DuplicatePlayer(Win_Find("player003"));
+        p = Acc_Player("player004", &win);
+        Acc_Check(p != NULL && p->a_ms == 600 && p->b_ms == 1133 && strcmp(p->source, "intro") == 0, "13 looping player duplicated", "player004");
+        if (win != NULL) SetActivePlayer(win->id);
+        ACC.samples_min = INT64_MAX; ACC.samples_max = -1; ACC.wraps = 0; ACC.last_position = -1;
+        ACC.tries = 0;
+        break;
+    case 14:    // 14-15. Edit the copy while the original keeps looping
+        p = Acc_Player("player004", &win);
+        if (ACC.tries == 0) {
+            PlayerWin_ClearMarks(win);
+            Player_Seek(win->player, 1500);
+        }
+        {
+            Editor_Win *original = NULL;
+            Acc_Player("player003", &original);
+            int64_t position = Player_Position(original->player);
+            if (position < ACC.samples_min) ACC.samples_min = position;
+            if (position > ACC.samples_max) ACC.samples_max = position;
+            if (ACC.last_position >= 0 && position + 200 < ACC.last_position) ACC.wraps++;
+            ACC.last_position = position;
+        }
+        if (ACC.tries++ < 150) { ACC.step--; break; }
+        {
+            Editor_Win *original = NULL;
+            Acc_Player("player003", &original);
+            Acc_Check(p->a_ms < 0 && !Player_LoopEnabled(win->player) && Player_Position(win->player) >= 1400, "14 duplicate edited on its own",
+                "player004 at %lld ms, no A/B", (long long)Player_Position(win->player));
+            Acc_Check(Player_LoopEnabled(original->player) && ACC.wraps >= 2 && ACC.samples_min >= 600 && ACC.samples_max < 1133,
+                "15 original keeps looping A..B", "%d wrap(s), positions %lld..%lld", ACC.wraps, (long long)ACC.samples_min, (long long)ACC.samples_max);
+        }
+        break;
+    case 15: {  // 16. Crop and zoom the duplicate
+        p = Acc_Player("player004", &win);
+        p->view.crop         = (View_Rect){ 0.25f, 0.25f, 0.5f, 0.5f };
+        p->view.crop_enabled = true;
+        GUI_Window *window = GUI_GetWindow(win->win_id);
+        Rectangle area = window != NULL ? window->workspace : (Rectangle){ 0, 0, 640, 360 };
+        View_ZoomAt(&p->view, ToView(area), (float)win->image_w, (float)win->image_h, 2.0f, area.x + area.width / 2, area.y + area.height / 2);
+        MarkWorkspaceDirty();
+        Acc_Check(p->view.crop_enabled && fabsf(p->view.zoom - 2.0f) < 0.01f, "16 duplicate cropped and zoomed", "zoom %.2f", p->view.zoom);
+        break;
+    }
+    case 16: {  // 17. Volumes
+        float volumes[] = { 1.0f, 0.5f, 0.8f, 1.2f };
+        for (int i = 1; i <= 4; i++) {
+            p = Acc_Player(TextFormat("player%03d", i), &win);
+            if (p == NULL) continue;
+            p->volume = volumes[i - 1];
+            Player_SetVolume(win->player, p->volume);
+        }
+        p = Acc_Player("player001", &win);
+        p->muted = true;
+        Player_SetMuted(win->player, true);
+        MarkWorkspaceDirty();
+        Acc_Player("player002", &win);
+        Acc_Check(fabsf(Player_Volume(win->player) - 0.5f) < 0.001f, "17 individual volumes set", "player002 %.2f, player001 muted", Player_Volume(win->player));
+        break;
+    }
+    case 17: {  // 18. Block from A/B
+        SetActivePlayer("player003");
+        int before = ED.project.block_count;
+        ActionAddBlock();
+        bool created = ED.project.block_count == before + 1;
+        if (created) Util_CopyString(ACC.new_block, sizeof(ACC.new_block), ED.selected_block);
+        Block *block = Block_Find(&ED.project, ACC.new_block);
+        Acc_Check(created && block != NULL && block->start_ms == 600 && block->end_ms == 1133, "18 block created from A/B",
+            "%s %lld..%lld", ACC.new_block, block != NULL ? (long long)block->start_ms : -1LL, block != NULL ? (long long)block->end_ms : -1LL);
+        break;
+    }
+    case 18: {  // 19. Into the timeline
+        Timeline *timeline = CurrentTimeline();
+        int before = timeline != NULL ? timeline->entry_count : 0;
+        bool ok = timeline != NULL && Timeline_Append(&ED.project, timeline, ACC.new_block);
+        if (ok) AfterEdit();
+        timeline = CurrentTimeline();
+        Acc_Check(ok && timeline->entry_count == before + 1 && strcmp(timeline->entries[before], ACC.new_block) == 0,
+            "19 block appended to the timeline", "%s now has %d entries", timeline != NULL ? timeline->id : "?", timeline != NULL ? timeline->entry_count : 0);
+        break;
+    }
+    case 19: {  // 20. Timeline zoom
+        float before = ED.px_per_ms;
+        ZoomAround(2.0f, ED.timeline_area.x, ED.timeline_area);
+        ZoomAround(2.0f, ED.timeline_area.x, ED.timeline_area);
+        Acc_Check(ED.px_per_ms > before * 3.9f, "20 timeline zoomed in", "%.1f -> %.1f px/s", before * 1000, ED.px_per_ms * 1000);
+        ACC.wait = 5;
+        break;
+    }
+    case 20: {  // 21. Move windows between monitors
+        Ws_Window *library = Win_State(Win_OfType(EWs_Library));
+        Ws_Window *inspector = Win_State(Win_OfType(EWs_Inspector));
+        if (library != NULL)   { Util_CopyString(library->monitor, sizeof(library->monitor), ACC.other_monitor); library->rect = (View_Rect){ 0.05f, 0.1f, 0.3f, 0.6f }; }
+        if (inspector != NULL) { Util_CopyString(inspector->monitor, sizeof(inspector->monitor), ACC.other_monitor); inspector->rect = (View_Rect){ 0.6f, 0.1f, 0.35f, 0.6f }; }
+        Acc_Dock("player002", ED.monitor_id, "right");      // Swap monitors: 002 to the main one,
+        Acc_Dock("player001", ACC.other_monitor, "top");    // 001 to the other
+        ApplyAllShapes();
+        Acc_Check(library != NULL && strcmp(Win_State(Win_OfType(EWs_Library))->monitor, ACC.other_monitor) == 0,
+            "21 windows moved between monitors", "library, inspector and player001 -> %s, player002 -> %s", ACC.other_monitor, ED.monitor_id);
+        ACC.wait = 10;
+        break;
+    }
+    case 21:    // 22. Save (paused, so the save on exit keeps the same positions)
+        for (int i = 0; i < GUI_MAX_OPEN_WINS; i++) {
+            if (ED.wins[i].used && ED.wins[i].player != NULL) Player_Pause(ED.wins[i].player);
+        }
+        SaveWorkspace();
+        Acc_WriteExpectations();
+        Acc_Check(!ED.ws_dirty && Util_FileExists(TextFormat("%s/players/player004.ini", ED.ws_dir)), "22 workspace saved", "%s", ED.ws_dir);
+        break;
+    case 22:    // 23. Close
+        Acc_Check(true, "23 application closes", "");
+        ED.quit = true;
+        break;
+    }
+}
+
+static void Acc_Phase2(void)
+{
+    if (ACC.step == 0) { ACC.wait = 90; ACC.step++; return; }      // Let players decode and seek
+    if (ACC.step > 1) return;
+    ACC.step++;
+    char path[PATH_LEN];
+    snprintf(path, sizeof(path), "%s.expect", ACC.report);
+    Ini expect;
+    if (!Ini_Load(&expect, path)) { Acc_Check(false, "25 expectations from phase 1", "%s", path); ED.quit = true; return; }
+    Acc_Check(ED.has_project && ED.has_ws, "24 application reopened", "");
+
+    int players = 0, mismatches = 0;
+    char first_problem[256] = "";
+    #define MISMATCH(...) do { mismatches++; if (!first_problem[0]) snprintf(first_problem, sizeof(first_problem), __VA_ARGS__); } while (0)
+    for (int i = 0; i < GUI_MAX_OPEN_WINS; i++) {
+        Editor_Win *win = &ED.wins[i];
+        Ws_Window *state = win->used ? Win_State(win) : NULL;
+        if (state == NULL) continue;
+        char section[64];
+        snprintf(section, sizeof(section), "window.%s", win->id);
+        if (Ini_Get(&expect, section, "monitor") == NULL) { MISMATCH("%s not expected", win->id); continue; }
+        if (strcmp(Ini_GetOr(&expect, section, "monitor", ""), state->monitor) != 0) MISMATCH("%s monitor %s", win->id, state->monitor);
+        if (strcmp(Ini_GetOr(&expect, section, "slot", ""), state->slot) != 0)       MISMATCH("%s slot %s", win->id, state->slot);
+        if (strcmp(Ini_GetOr(&expect, section, "docked", ""), state->docked ? "true" : "false") != 0) MISMATCH("%s docked", win->id);
+        if (state->docked) {
+            Rectangle slot;
+            GUI_Window *window = GUI_GetWindow(win->win_id);
+            if (!SlotCanvas(state, &slot) || window == NULL || memcmp(&slot, &window->shape, sizeof(Rectangle)) != 0) MISMATCH("%s not in its slot", win->id);
+        }
+        if (win->type != EWs_Player) continue;
+        players++;
+        const Ws_Player *p = &state->player;
+        int64_t position = 0, volume = 0, a = 0, b = 0, zoom = 0;
+        Ini_GetInt64(&expect, section, "position_ms", &position);
+        Ini_GetInt64(&expect, section, "volume_pct", &volume);
+        Ini_GetInt64(&expect, section, "a_ms", &a);
+        Ini_GetInt64(&expect, section, "b_ms", &b);
+        Ini_GetInt64(&expect, section, "zoom_pct", &zoom);
+        bool looping = strcmp(Ini_GetOr(&expect, section, "repeat", ""), "true") == 0;
+        int64_t now = Player_Position(win->player);
+        // A looping player resumes inside its loop; others exactly where they were.
+        bool position_ok = looping ? now >= a && now < b : llabs(now - position) <= 40;
+        if (!position_ok) MISMATCH("%s position %lld (saved %lld)", win->id, (long long)now, (long long)position);
+        if (lroundf(Player_Volume(win->player) * 100) != volume) MISMATCH("%s volume", win->id);
+        if (Player_IsMuted(win->player) != (strcmp(Ini_GetOr(&expect, section, "muted", ""), "true") == 0)) MISMATCH("%s mute", win->id);
+        if (Player_LoopEnabled(win->player) != looping || p->a_ms != a || p->b_ms != b) MISMATCH("%s loop", win->id);
+        const char *crop = p->view.crop_enabled ? TextFormat("%.3f,%.3f,%.3f,%.3f", p->view.crop.x, p->view.crop.y, p->view.crop.width, p->view.crop.height) : "none";
+        if (strcmp(Ini_GetOr(&expect, section, "crop", ""), crop) != 0) MISMATCH("%s crop %s", win->id, crop);
+        if (lroundf(p->view.zoom * 100) != zoom) MISMATCH("%s zoom", win->id);
+        if (strcmp(Ini_GetOr(&expect, section, "mode", ""), p->edit_mode ? "edit" : "compact") != 0) MISMATCH("%s mode", win->id);
+        if (strcmp(Ini_GetOr(&expect, section, "source", ""), TextFormat("%s:%s", Source_Name(p->source_type), p->source)) != 0) MISMATCH("%s source", win->id);
+    }
+    int64_t expected_players = 0, px = 0, entries = 0;
+    Ini_GetInt64(&expect, "editor", "players", &expected_players);
+    Ini_GetInt64(&expect, "editor", "timeline_px_per_s", &px);
+    Ini_GetInt64(&expect, "editor", "timeline_entries", &entries);
+    if (players != expected_players) MISMATCH("%d players, expected %lld", players, (long long)expected_players);
+    for (int i = 0; i < ED.ws.monitor_count; i++) {
+        const char *layout = Ini_Get(&expect, TextFormat("monitor.%s", ED.ws.monitors[i].id), "layout");
+        if (layout != NULL && strcmp(layout, ED.ws.monitors[i].layout) != 0) MISMATCH("%s layout %s", ED.ws.monitors[i].id, ED.ws.monitors[i].layout);
+    }
+    Acc_Check(mismatches == 0, "25 players, positions, loops, crops, zooms, volumes, docking and layouts restored",
+              "%d player(s)%s%s", players, mismatches ? "; first problem: " : "", first_problem);
+    #undef MISMATCH
+    Timeline *timeline = CurrentTimeline();
+    const char *block = Ini_GetOr(&expect, "editor", "new_block", "");
+    bool timeline_ok = timeline != NULL && timeline->entry_count == entries && Block_Find(&ED.project, block) != NULL &&
+                       strcmp(timeline->entries[timeline->entry_count - 1], block) == 0;
+    Acc_Check(timeline_ok, "25 block and timeline restored", "%s with %d entries ending in %s", timeline != NULL ? timeline->id : "?",
+              timeline != NULL ? timeline->entry_count : 0, block);
+    Acc_Check(lroundf(ED.px_per_ms * 1000) == px && ED.ws.desktop_mode == (strcmp(Ini_GetOr(&expect, "editor", "desktop_mode", ""), "true") == 0),
+              "25 timeline zoom and desktop mode restored", "%.0f px/s (saved %lld)", ED.px_per_ms * 1000, (long long)px);
+    Ini_Free(&expect);
+    // Leave the test project in normal window mode for the next GUI run.
+    ED.ws.desktop_mode = false;
+    SaveWorkspace();
+    ED.quit = true;
+}
+
+static void Acc_Update(void)
+{
+    if (ACC.phase == 0 || !ED.has_project) return;
+    if (ACC.wait > 0) { ACC.wait--; return; }
+    if (ACC.phase == 1) { Acc_Phase1(); ACC.step++; }
+    else                Acc_Phase2();
+}
+// < ACCEPTANCE
+
 // > SETUP
 // Broky loads its icons/fonts from "art/broky/..." relative to the working directory.
 // Load them from lib/broky, then return to the user's directory (project paths stay valid).
@@ -3124,6 +3564,9 @@ int Editor_Run(const char *project_dir)
     // selected block, mark A/B with repeat in it, take a screenshot, quit.
     const char *autotest = getenv("VIDEO_GUI_AUTOTEST");
     int frame_number = 0;
+    const char *acceptance = getenv("VIDEO_GUI_ACCEPTANCE");
+    ACC.report = getenv("VIDEO_GUI_REPORT");
+    ACC.phase  = acceptance != NULL && ACC.report != NULL ? atoi(acceptance) : 0;
 
     while (!ED.quit && !WindowShouldClose()) {
         frame_number++;
@@ -3219,6 +3662,7 @@ int Editor_Run(const char *project_dir)
         if (ED.has_project || action == EAction_OpenProject || action == EAction_Quit) RunAction(action, ED.timeline_area);
         HandleShortcuts();
         if (ED.has_project) UpdateWorkspace();
+        Acc_Update();
     }
 
     if (ED.exporting) {

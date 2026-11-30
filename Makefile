@@ -66,11 +66,15 @@ test-gui: bin/video
 	@grep -q "^player=player001$$" "tst/work/my video's [project]/workspace/windows/timeline001.ini" && echo "ok   gui timeline window linked to its player"
 	@grep -q "^slot=top_left$$" "tst/work/my video's [project]/workspace/players/player002.ini" && echo "ok   gui front player docked into the first slot"
 
+# Final acceptance scenario: two GUI sessions plus an export (needs a display; after make test).
+test-acceptance: bin/video
+	sh tst/run_acceptance.sh
+
 run: bin/video
 	./bin/video gui $(PROJECT)
 
 clean:
 	rm -rf bin/obj bin/video bin/test_engine bin/test_player
 
-.PHONY: all test test-gui run clean
+.PHONY: all test test-gui test-acceptance run clean
 -include $(wildcard bin/obj/*.d)
