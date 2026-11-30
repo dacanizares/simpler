@@ -6,8 +6,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include "ini.h"
+#include "layout.h"
 #include "project.h"
+#include "source.h"
+#include "viewport.h"
+#include "workspace.h"
 
 static int FAILURES = 0;
 
@@ -259,6 +264,286 @@ static void TestProject(const char *work_dir)
     Project_Free(&project);
 }
 
+
+static bool Near(float a, float b)
+{
+    return fabsf(a - b) < 0.01f;
+}
+
+static bool RectNear(View_Rect a, View_Rect b)
+{
+    return Near(a.x, b.x) && Near(a.y, b.y) && Near(a.width, b.width) && Near(a.height, b.height);
+}
+
+static void TestViewport(void)
+{
+    View_State view = View_Default();
+    View_Rect viewport = { 100, 50, 800, 800 };
+    View_Rect src, dst;
+    // 1920x1080 image in an 800x800 viewport: contain = 800x450 centred vertically.
+    CHECK(View_Compute(&view, viewport, 960, 540, 1920, 1080, &src, &dst), "contain is visible");
+    CHECK(RectNear(dst, (View_Rect){ 100, 225, 800, 450 }) && RectNear(src, (View_Rect){ 0, 0, 960, 540 }), "contain letterboxes the whole frame");
+    view.fit = EView_Fit_Cover;
+    View_Compute(&view, viewport, 960, 540, 1920, 1080, &src, &dst);
+    CHECK(RectNear(dst, viewport) && Near(src.height, 540) && Near(src.width, 540), "cover fills the viewport and cuts the sides");
+    view.fit = EView_Fit_Original;
+    View_Compute(&view, viewport, 960, 540, 1920, 1080, &src, &dst);
+    CHECK(RectNear(dst, viewport) && Near(src.width, 400) && Near(src.x, 280), "1:1 shows the centre at image resolution");
+
+    // Crop the right half, then zoom 2x around the viewport centre.
+    view = View_Default();
+    view.crop_enabled = true;
+    view.crop = (View_Rect){ 0.5f, 0, 0.5f, 1 };
+    View_Compute(&view, viewport, 960, 540, 1920, 1080, &src, &dst);
+    CHECK(Near(src.x, 480) && Near(src.width, 480) && Near(dst.height, 800) && fabsf(dst.width - 960 * 800.0f / 1080) < 0.1f, "crop shows only the selected region, fitted");
+    View_ZoomAt(&view, viewport, 1920, 1080, 2.0f, 500, 450);
+    View_Compute(&view, viewport, 960, 540, 1920, 1080, &src, &dst);
+    CHECK(Near(view.zoom, 2) && fabsf(src.x - 585) < 0.1f && fabsf(src.width - 270) < 0.1f, "zoom inside the crop keeps the centre");
+    // Mouse-centred zoom keeps the point under the cursor.
+    View_State before = view;
+    View_Rect image = View_ImageRect(&before, viewport, 1920, 1080);
+    float u = (150 - image.x) / image.width;
+    View_ZoomAt(&view, viewport, 1920, 1080, 1.5f, 150, 450);
+    View_Rect after = View_ImageRect(&view, viewport, 1920, 1080);
+    CHECK(Near(after.x + u * after.width, 150), "mouse-centred zoom keeps the image point under the cursor");
+    // Normalized state survives a resize: same image region in a smaller viewport.
+    View_Rect small = { 0, 0, 400, 400 }, src_small;
+    View_Compute(&view, viewport, 960, 540, 1920, 1080, &src, &dst);
+    View_Compute(&view, small, 960, 540, 1920, 1080, &src_small, &dst);
+    CHECK(RectNear(src, src_small), "crop/zoom/pan show the same region after a resize");
+    View_PanBy(&view, viewport, 1920, 1080, -100000, 0);
+    CHECK(Near(view.pan_x, 0.5f), "pan is clamped to the image");
+    View_Rect crop = View_NormalizeCrop((View_Rect){ 0.9f, 0.9f, -0.5f, 0.5f });
+    CHECK(Near(crop.x, 0.4f) && Near(crop.width, 0.5f) && Near(crop.y + crop.height, 1.0f), "inverted crop drags are normalized and clamped");
+    EView_Fit fit;
+    CHECK(View_ParseFit("cover", &fit) && fit == EView_Fit_Cover && !View_ParseFit("bogus", &fit), "fit names parse");
+}
+
+static Layout_Monitor MakeMonitor(const char *name, int index, float x, float y, float w, float h)
+{
+    Layout_Monitor monitor = { .index = index, .connected = true, .enabled = true };
+    Util_CopyString(monitor.name, sizeof(monitor.name), name);
+    monitor.desktop = (View_Rect){ x, y, w, h };
+    return monitor;
+}
+
+static void TestLayout(const char *work_dir)
+{
+    // A at (-1920, 0) 1920x1080, B at (0, 0) 2560x1440 (the example from the requirements).
+    Layout_Monitor monitors[LAYOUT_MAX_MONITORS] = {
+        MakeMonitor("A", 0, -1920, 0, 1920, 1080),
+        MakeMonitor("B", 1, 0, 0, 2560, 1440),
+    };
+    View_Rect bounds = Layout_DesktopBounds(monitors, 2);
+    CHECK(RectNear(bounds, (View_Rect){ -1920, 0, 4480, 1440 }), "virtual desktop spans negative coordinates");
+    Layout_ToCanvas(monitors, 2, bounds);
+    CHECK(RectNear(monitors[0].canvas, (View_Rect){ 0, 0, 1920, 1080 }) && RectNear(monitors[1].canvas, (View_Rect){ 1920, 0, 2560, 1440 }),
+          "canvas regions are translated to the window origin");
+    CHECK(Layout_RegionAt(monitors, 2, 100, 1200) == -1, "the gap below the smaller monitor is not a region");
+    CHECK(Layout_RegionAt(monitors, 2, 2000, 1200) == 1, "point on B maps to B");
+
+    // Monitor above another with a horizontal offset; a window the compositor made shorter.
+    Layout_Monitor stacked[2] = { MakeMonitor("top", 0, 500, -1080, 1920, 1080), MakeMonitor("bottom", 1, 0, 0, 2560, 1440) };
+    View_Rect stacked_bounds = Layout_DesktopBounds(stacked, 2);
+    CHECK(RectNear(stacked_bounds, (View_Rect){ 0, -1080, 2560, 2520 }), "monitors above and below with offsets");
+    View_Rect real_window = stacked_bounds;
+    real_window.height -= 44;
+    Layout_ToCanvas(stacked, 2, real_window);
+    CHECK(RectNear(stacked[0].canvas, (View_Rect){ 500, 0, 1920, 1080 }) && Near(stacked[1].canvas.height, 1440 - 44),
+          "regions are clipped to the size the window really got");
+
+    // Layout slots
+    const Layout *grid = NULL;
+    for (int i = 0; i < Layout_BuiltinCount(); i++) if (strcmp(Layout_Builtin(i)->id, "grid_2x2") == 0) grid = Layout_Builtin(i);
+    CHECK(grid != NULL && grid->slot_count == 4, "built-in grid_2x2 has 4 slots");
+    for (int i = 0; i < Layout_BuiltinCount(); i++) CHECK(Layout_Check(Layout_Builtin(i)), "built-in layout '%s' is valid", Layout_Builtin(i)->id);
+    View_Rect region = monitors[1].canvas;
+    int slot = Layout_SlotAt(grid, region, 1920 + 2000, 1000);
+    CHECK(slot == 3 && strcmp(grid->slots[slot].id, "bottom_right") == 0, "slot hit test on a 2560x1440 monitor");
+    View_Rect slot_rect = Layout_FromNormalized(grid->slots[slot].rect, region);
+    CHECK(RectNear(slot_rect, (View_Rect){ 1920 + 1280, 720, 1280, 720 }), "slot rectangle in canvas coordinates");
+    CHECK(RectNear(Layout_ToNormalized(slot_rect, region), grid->slots[slot].rect), "normalized round trip");
+    View_Rect outside = Layout_KeepInside((View_Rect){ -500, 1400, 800, 600 }, monitors[0].canvas);
+    CHECK(RectNear(outside, (View_Rect){ 0, 480, 800, 600 }), "windows are pulled back inside their region");
+    CHECK(Layout_BestRegion(monitors, 2, (View_Rect){ 1800, 100, 400, 300 }) == 1, "best region is the one with most overlap");
+
+    // Custom layout file written by hand.
+    char path[PATH_LEN];
+    Util_JoinPath(path, sizeof(path), work_dir, "custom.ini");
+    WriteText(path, "; my layout\n[layout]\nid=custom\nname=Custom\n\n[slot.big]\nx=0\ny=0\nwidth=0.75\nheight=1\n\n[slot.side]\nx=0.75\ny=0\nwidth=0.25\nheight=1\n");
+    Layout custom;
+    CHECK(Layout_LoadFile(path, &custom) && custom.slot_count == 2 && Near(custom.slots[1].rect.x, 0.75f), "hand-written layout loads");
+    WriteText(path, "[layout]\nid=bad\n[slot.a]\nx=0.5\ny=0\nwidth=0.75\nheight=1\n");
+    CHECK(!Layout_LoadFile(path, &custom), "slot outside the monitor is refused");
+
+    // Matching after reconnecting: B moved and A is gone; a new monitor C appears.
+    Layout_Monitor saved[LAYOUT_MAX_MONITORS] = { 0 };
+    int count = Layout_MatchMonitors(saved, 0, monitors, 2);
+    CHECK(count == 2 && strcmp(saved[0].id, "monitor01") == 0 && strcmp(saved[1].id, "monitor02") == 0, "first run assigns monitor ids");
+    Util_CopyString(saved[1].layout, sizeof(saved[1].layout), "grid_2x2");
+    Layout_Monitor later[2] = { MakeMonitor("B", 0, 0, 0, 2560, 1440), MakeMonitor("C", 1, 2560, 0, 1080, 1920) };
+    later[0].desktop.x = 100;
+    count = Layout_MatchMonitors(saved, count, later, 2);
+    CHECK(count == 3 && saved[1].connected && saved[1].index == 0 && strcmp(saved[1].layout, "grid_2x2") == 0, "moved monitor keeps its id and layout");
+    CHECK(!saved[0].connected && strcmp(saved[0].name, "A") == 0, "missing monitor is kept for later, disconnected");
+    CHECK(saved[2].connected && strcmp(saved[2].id, "monitor03") == 0 && Near(saved[2].desktop.height, 1920), "new portrait monitor gets a new id");
+    Layout_ToCanvas(saved, count, Layout_DesktopBounds(saved, count));
+    CHECK(Layout_RegionAt(saved, count, 10, 10) == 1 && !Layout_RegionUsable(&saved[0]), "disconnected monitor has no region");
+}
+
+static void TestSourcesAndWorkspace(const char *work_dir)
+{
+    char root[PATH_LEN];
+    Util_JoinPath(root, sizeof(root), work_dir, "workspace project");
+    CHECK(Project_Create(root, "Workspace Test"), "create workspace test project");
+    Project project;
+    Project_Open(&project, root);
+    WriteMedia(&project, "cam001", "/nowhere/camera01.mp4", 60000);
+    WriteMedia(&project, "cam002", "/nowhere/camera02.mp4", 60000);
+    Project_Reload(&project);
+    Block_Create(&project, "cam001", "one", 10000, 14000, "One");
+    Block_Create(&project, "cam002", "two", 20000, 23000, "Two");
+    Timeline *main_tl = Timeline_Find(&project, "main");
+    Timeline_Append(&project, main_tl, "one");
+    Timeline_Append(&project, main_tl, "two");
+
+    // Sources
+    Source_Info info;
+    CHECK(Source_Build(&project, ESource_Timeline, "main", &info) && info.count == 2 && info.duration_ms == 7000, "timeline source has 2 segments, 7 s");
+    Source_Free(&info);
+    Source_Position position;
+    CHECK(Source_Resolve(&project, ESource_Timeline, "main", 5000, &position) && position.entry == 1 && position.source_ms == 21000,
+          "timeline 5000 ms resolves to cam002 21000 ms");
+    CHECK(Source_Resolve(&project, ESource_Block, "one", 500, &position) && position.source_ms == 10500, "block time maps to media time");
+
+    // Blocks from an A/B range: media, block, and a timeline range across two sources.
+    char ids[8][ID_LEN];
+    CHECK(Source_CreateBlocks(&project, ESource_Media, "cam001", 1000, 2500, "From media", 1, ids, 8) == 1, "block from a media range");
+    Block *made = Block_Find(&project, ids[0]);
+    CHECK(made != NULL && made->start_ms == 1000 && made->end_ms == 2500 && strcmp(made->name, "From media") == 0, "media range block is exact");
+    CHECK(Source_CreateBlocks(&project, ESource_Block, "one", 500, 1500, NULL, 1, ids, 8) == 1 &&
+          Block_Find(&project, ids[0])->start_ms == 10500, "block from a block range uses media time");
+    int created = Source_CreateBlocks(&project, ESource_Timeline, "main", 3000, 5000, "Across", 1, ids, 8);
+    Block *first = created == 2 ? Block_Find(&project, ids[0]) : NULL;
+    Block *second = created == 2 ? Block_Find(&project, ids[1]) : NULL;
+    CHECK(first != NULL && second != NULL && strcmp(first->media_id, "cam001") == 0 && first->start_ms == 13000 && first->end_ms == 14000 &&
+          strcmp(second->media_id, "cam002") == 0 && second->start_ms == 20000 && second->end_ms == 21000,
+          "timeline range across two sources makes one block per source fragment");
+    CHECK(Source_CreateBlocks(&project, ESource_Timeline, "main", 5000, 3000, NULL, 1, ids, 8) == 0, "inverted range is refused");
+    CHECK(main_tl->entry_count == 2, "creating blocks does not change the timeline");
+
+    // Workspace round trip
+    char dir[PATH_LEN], layouts[PATH_LEN];
+    Workspace_Dir(&project, dir, sizeof(dir));
+    Workspace_LayoutsDir(&project, layouts, sizeof(layouts));
+    Workspace ws;
+    CHECK(Workspace_Load(&ws, dir, layouts) && ws.window_count == 0 && ws.layout_count == Layout_BuiltinCount(), "missing workspace loads empty");
+    Ws_Window *a = Workspace_Add(&ws, EWs_Player, NULL);
+    a->player.source_type = ESource_Timeline;
+    Util_CopyString(a->player.source, sizeof(a->player.source), "main");
+    a->player.position_ms = 4321;
+    a->player.playing = true;
+    a->player.volume = 0.35f;
+    a->player.repeat = true;
+    a->player.a_ms = 1000;
+    a->player.b_ms = 2000;
+    a->player.edit_mode = true;
+    a->player.view.zoom = 2.0f;
+    a->player.view.crop_enabled = true;
+    a->player.view.crop = (View_Rect){ 0.25f, 0.2f, 0.5f, 0.6f };
+    Util_CopyString(a->monitor, sizeof(a->monitor), "monitor02");
+    a->docked = true;
+    Util_CopyString(a->slot, sizeof(a->slot), "top_left");
+    Ws_Window *b = Workspace_Add(&ws, EWs_Player, NULL);
+    b->player.source_type = ESource_Block;
+    Util_CopyString(b->player.source, sizeof(b->player.source), "one");
+    b->player.muted = true;
+    b->order = 1;
+    Ws_Window *t = Workspace_Add(&ws, EWs_Timeline, NULL);
+    t->timeline.px_per_second = 120;
+    t->timeline.scroll_ms = 5000;
+    t->timeline.playhead_ms = 12500;
+    t->order = 2;
+    ws.monitors[0] = MakeMonitor("DP-3", 0, 1920, 0, 1920, 1080);
+    Util_CopyString(ws.monitors[0].id, sizeof(ws.monitors[0].id), "monitor02");
+    Util_CopyString(ws.monitors[0].layout, sizeof(ws.monitors[0].layout), "grid_2x2");
+    ws.monitor_count = 1;
+    ws.desktop_mode = true;
+    CHECK(strcmp(a->id, "player001") == 0 && strcmp(b->id, "player002") == 0 && strcmp(t->id, "timeline001") == 0, "window ids are stable and readable");
+    CHECK(Workspace_Save(&ws, dir), "workspace saves");
+
+    char player_path[PATH_LEN];
+    Util_JoinPath(player_path, sizeof(player_path), dir, "players/player001.ini");
+    char *text = Util_ReadFile(player_path, NULL);
+    CHECK(text != NULL && strstr(text, "volume=0.3500") && strstr(text, "a_ms=1000") && strstr(text, "[crop]\nenabled=true"), "player file is plain readable INI");
+    char edited[8192];
+    snprintf(edited, sizeof(edited), "; my note\n%s\n[custom]\nkeep=me\n", text != NULL ? text : "");
+    WriteText(player_path, edited);
+    free(text);
+
+    Workspace again;
+    Workspace_Load(&again, dir, layouts);
+    Ws_Window *ra = Workspace_Find(&again, "player001");
+    Ws_Window *rt = Workspace_Find(&again, "timeline001");
+    CHECK(again.window_count == 3 && ra != NULL && rt != NULL, "all windows restored");
+    CHECK(ra != NULL && ra->player.position_ms == 4321 && ra->player.playing && Near(ra->player.volume, 0.35f) && ra->player.repeat &&
+          ra->player.a_ms == 1000 && ra->player.b_ms == 2000 && ra->player.edit_mode && Near(ra->player.view.zoom, 2) &&
+          ra->player.view.crop_enabled && Near(ra->player.view.crop.height, 0.6f) && ra->docked && strcmp(ra->slot, "top_left") == 0,
+          "player state round trip (position, playing, volume, A/B, mode, zoom, crop, docking)");
+    CHECK(Workspace_Find(&again, "player002")->player.muted, "mute round trip");
+    CHECK(rt != NULL && Near(rt->timeline.px_per_second, 120) && rt->timeline.scroll_ms == 5000 && rt->timeline.playhead_ms == 12500,
+          "timeline zoom, scroll and playhead round trip");
+    CHECK(again.desktop_mode && again.monitor_count == 1 && strcmp(again.monitors[0].layout, "grid_2x2") == 0, "monitor layout round trip");
+    CHECK(strcmp(again.windows[0].id, "player001") == 0 && strcmp(again.windows[2].id, "timeline001") == 0, "window order restored");
+
+    // Saving again keeps hand edits; closing a window removes only its file.
+    Workspace_Remove(&again, "player002");
+    Workspace_Find(&again, "player001")->player.position_ms = 999;
+    CHECK(Workspace_Save(&again, dir), "workspace saves again");
+    text = Util_ReadFile(player_path, NULL);
+    CHECK(text != NULL && strstr(text, "; my note") && strstr(text, "keep=me") && strstr(text, "position_ms=999"), "unknown keys and comments survive autosave");
+    free(text);
+    char closed[PATH_LEN];
+    Util_JoinPath(closed, sizeof(closed), dir, "players/player002.ini");
+    CHECK(!Util_FileExists(closed), "closed player's file is removed");
+
+    // Presets are independent snapshots.
+    CHECK(Workspace_SavePreset(&project, &again, "editing"), "save preset");
+    Workspace_Find(&again, "player001")->player.position_ms = 1;
+    Workspace_Save(&again, dir);
+    Workspace preset;
+    CHECK(Workspace_LoadPreset(&project, "editing", &preset) && Workspace_Find(&preset, "player001")->player.position_ms == 999,
+          "autosave does not change the preset");
+    char **names = NULL;
+    int count = Workspace_ListPresets(&project, &names);
+    CHECK(count == 1 && strcmp(names[0], "editing") == 0, "preset list");
+    Util_FreeList(names, count);
+    CHECK(!Workspace_SavePreset(&project, &again, "../escape"), "preset names must be ids");
+    Workspace_Free(&preset);
+
+    // External edit changes the signature; validation reports missing media and bad ranges.
+    int64_t signature = Workspace_Signature(dir);
+    Util_SleepMs(1100);
+    WriteText(closed, "[player]\nid=player002\nsource_type=media\nsource=ghost\n[repeat]\na_ms=5\nb_ms=1\n");
+    CHECK(Workspace_Signature(dir) != signature, "external workspace edit changes the signature");
+    Workspace edited_ws;
+    Workspace_Load(&edited_ws, dir, layouts);
+    Project_Issues issues;
+    int problems = Workspace_Validate(&project, &edited_ws, &issues);
+    bool saw_ghost = false, saw_missing = false;
+    for (int i = 0; i < issues.count; i++) {
+        if (strstr(issues.items[i], "ghost")) saw_ghost = true;
+        if (strstr(issues.items[i], "missing")) saw_missing = true;
+    }
+    CHECK(problems >= 2 && saw_ghost && saw_missing, "validation reports unknown sources and missing media (%d issues)", problems);
+    CHECK(Workspace_Find(&edited_ws, "player002") != NULL, "players with missing sources are kept");
+    Project_FreeIssues(&issues);
+    Workspace_Free(&edited_ws);
+    Workspace_Free(&again);
+    Workspace_Free(&ws);
+    Project_Free(&project);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) {
@@ -268,6 +553,9 @@ int main(int argc, char **argv)
     TestIni();
     TestUtil();
     TestProject(argv[1]);
+    TestViewport();
+    TestLayout(argv[1]);
+    TestSourcesAndWorkspace(argv[1]);
     printf("%s: %d failure(s)\n", FAILURES ? "FAILED" : "passed", FAILURES);
     return FAILURES ? 1 : 0;
 }

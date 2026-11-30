@@ -1,0 +1,116 @@
+#pragma once
+// Workspace: the presentation state of the GUI, kept apart from media, blocks and timelines.
+//
+//   workspace/active.ini           [workspace] settings and [monitor.<id>] sections
+//   workspace/players/<id>.ini     one file per player window (source, playback, A/B, viewport, window)
+//   workspace/windows/<id>.ini     library, inspector, timeline and workspace panel windows
+//   workspace/layouts/<id>.ini     custom layouts (built-in layouts need no file)
+//   workspace/presets/<name>/      named snapshots with the same active.ini, players/, windows/
+//
+// Every file is plain INI written with the project's INI layer: unknown keys and comments
+// survive saves, and files can be written by hand or by scripts (see docs/workspace-format.md).
+// The active workspace is autosaved; presets are only written on explicit request.
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "layout.h"
+#include "project.h"
+#include "source.h"
+#include "viewport.h"
+
+#define WORKSPACE_DIR       "workspace"
+#define WORKSPACE_FILE      "active.ini"
+
+typedef enum {
+    EWs_Player,
+    EWs_Library,
+    EWs_Inspector,
+    EWs_Timeline,
+    EWs_Panel,          // Workspace configuration: monitors, layouts, windows, presets
+    EWs_Count
+} EWs_Type;
+
+typedef struct {
+    ESource     source_type;
+    char        source[ID_LEN];
+    bool        edit_mode;          // false = compact
+    int64_t     position_ms;
+    bool        playing;
+    double      speed;
+    float       volume;
+    bool        muted;
+    bool        repeat;
+    int64_t     a_ms;               // -1 when unset
+    int64_t     b_ms;
+    View_State  view;
+} Ws_Player;
+
+typedef struct {
+    char        timeline[ID_LEN];   // Empty: the project's default timeline
+    float       px_per_second;      // 0: fit the whole timeline
+    int64_t     scroll_ms;
+    int64_t     playhead_ms;
+    char        player[ID_LEN];     // Player window the playhead drives
+} Ws_Timeline;
+
+typedef struct {
+    char        id[ID_LEN];
+    EWs_Type    type;
+    char        monitor[ID_LEN];    // Assigned monitor (kept while that monitor is away)
+    bool        docked;
+    char        slot[ID_LEN];
+    View_Rect   rect;               // Normalized to the monitor region
+    bool        maximized;
+    int         order;              // 0 = front
+    Ws_Player   player;
+    Ws_Timeline timeline;
+} Ws_Window;
+
+typedef struct {
+    char            name[NAME_LEN];
+    bool            desktop_mode;
+    bool            restore_playback;   // Resume players that were playing when saved
+    View_Rect       normal_window;      // Desktop geometry of the normal window (0 size: default)
+
+    Layout_Monitor  monitors[LAYOUT_MAX_MONITORS];
+    int             monitor_count;
+
+    Ws_Window       *windows;
+    int             window_count;
+    int             window_cap;
+
+    Layout          *layouts;           // Built-in layouts followed by workspace/layouts/*.ini
+    int             layout_count;
+    int             layout_cap;
+
+    Project_Issues  issues;             // Problems found while loading (files are left untouched)
+} Workspace;
+
+const char *Ws_TypeName(EWs_Type type);
+bool        Ws_ParseType(const char *text, EWs_Type *out);
+Ws_Window   Ws_DefaultWindow(EWs_Type type);
+
+void        Workspace_Init(Workspace *ws);
+void        Workspace_Free(Workspace *ws);
+// Reads `dir` (missing files give an empty workspace) and the layouts in `layouts_dir`.
+bool        Workspace_Load(Workspace *ws, const char *dir, const char *layouts_dir);
+// Writes active.ini and one file per window (atomic replacement, unknown keys kept). Files of
+// windows that no longer exist are removed from players/ and windows/.
+bool        Workspace_Save(const Workspace *ws, const char *dir);
+int64_t     Workspace_Signature(const char *dir);
+
+void        Workspace_Dir(const Project *project, char *out, size_t size);
+void        Workspace_LayoutsDir(const Project *project, char *out, size_t size);
+bool        Workspace_PresetDir(const Project *project, const char *name, char *out, size_t size);
+int         Workspace_ListPresets(const Project *project, char ***out_names);
+bool        Workspace_SavePreset(const Project *project, const Workspace *ws, const char *name);
+bool        Workspace_LoadPreset(const Project *project, const char *name, Workspace *out);
+
+Ws_Window  *Workspace_Find(Workspace *ws, const char *id);
+Ws_Window  *Workspace_Add(Workspace *ws, EWs_Type type, const char *wanted_id);
+bool        Workspace_Remove(Workspace *ws, const char *id);
+const Layout *Workspace_FindLayout(const Workspace *ws, const char *id);
+Layout_Monitor *Workspace_FindMonitor(Workspace *ws, const char *id);
+
+// Reports missing sources and media, invalid A/B ranges, unknown monitors, layouts and slots.
+int         Workspace_Validate(Project *project, Workspace *ws, Project_Issues *issues);

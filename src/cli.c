@@ -1,5 +1,7 @@
 #include "cli.h"
+#include "frames.h"
 #include "project.h"
+#include "workspace.h"
 
 #include <signal.h>
 #include <stdio.h>
@@ -32,6 +34,9 @@ static const char *USAGE =
     "block trim ID START END              change the block (affects all its uses)\n"
     "block split ID AT [FIRST SECOND]     make two new blocks; AT is source time\n"
     "block delete ID [--force]            --force also removes its timeline entries\n"
+    "block from-range TYPE ID A B [--name NAME]\n"
+    "                                     blocks for [A, B) of a media, block or timeline\n"
+    "                                     (one per source fragment)\n"
     "\n"
     "timeline create ID [--name NAME]\n"
     "timeline list | inspect ID | delete ID\n"
@@ -48,6 +53,17 @@ static const char *USAGE =
     "\n"
     "export TIMELINE [OUTPUT] [--width W] [--height H] [--fps F] [--crf N]\n"
     "       [--preset P] [--dry-run]      default OUTPUT: export/TIMELINE.mp4\n"
+    "\n"
+    "frame TYPE ID TIME                   exact frame info at TIME of a media, block or timeline\n"
+    "\n"
+    "workspace show | validate | layouts  the GUI workspace (workspace/active.ini ...)\n"
+    "workspace add-player TYPE ID [--id ID] [--at TIME] [--mode compact|edit]\n"
+    "          [--monitor ID] [--slot SLOT] [--volume V] [--a TIME --b TIME [--repeat]]\n"
+    "workspace remove WINDOW_ID\n"
+    "workspace set KEY VALUE              name, desktop_mode, restore_playback\n"
+    "workspace monitor ID KEY VALUE       name, layout, enabled, x, y, width, height\n"
+    "workspace preset list | save NAME | load NAME\n"
+    "    (--preset NAME on show/validate/add-player/remove/set/monitor edits that preset)\n"
     "\n"
     "gui [PROJECT_DIR]                    open the graphical editor\n"
     "help                                 this text\n";
@@ -294,6 +310,23 @@ static int CmdBlock(Project *project, Args *args)
         printf("id=%s\nname=%s\nmedia=%s\nstart_ms=%lld\nend_ms=%lld\nduration_ms=%lld\nuses=%d\nfile=%s\n",
             block->id, block->name, block->media_id, (long long)block->start_ms, (long long)block->end_ms,
             (long long)Block_Duration(block), Block_ReferenceCount(project, block->id), block->ini_path);
+        return CLI_OK;
+    }
+    if (strcmp(sub, "from-range") == 0) {
+        const char *name = TakeOption(&rest, "--name", true);
+        if (HasUnknownOption(&rest)) return CLI_USAGE;
+        if (rest.count != 4) return Usage("block from-range media|block|timeline ID A B [--name NAME]");
+        ESource type;
+        int64_t a = 0, b = 0;
+        if (!Source_Parse(rest.items[0], &type)) return FailEngine();
+        if (!ParseTime(rest.items[2], &a) || !ParseTime(rest.items[3], &b)) return CLI_USAGE;
+        char ids[64][ID_LEN];
+        int created = Source_CreateBlocks(project, type, rest.items[1], a, b, name, 1, ids, 64);
+        if (created == 0) return FailEngine();
+        for (int i = 0; i < created && i < 64; i++) {
+            Block *block = Block_Find(project, ids[i]);
+            if (block != NULL) PrintBlock(project, block);
+        }
         return CLI_OK;
     }
     if (strcmp(sub, "create") == 0) {
@@ -638,6 +671,231 @@ static int CmdExport(Project *project, Args *args)
 }
 // < EXPORT
 
+// > FRAME
+static int CmdFrame(Project *project, Args *args)
+{
+    if (args->count != 3) return Usage("frame media|block|timeline ID TIME");
+    ESource type;
+    int64_t time_ms = 0;
+    if (!Source_Parse(args->items[0], &type)) return FailEngine();
+    if (!ParseTime(args->items[2], &time_ms)) return CLI_USAGE;
+    Frame_Info info;
+    if (!Frame_Describe(project, type, args->items[1], time_ms, NULL, &info)) return FailEngine();
+    // Build the exact index for the media under that time, then describe again with it.
+    Media *media = Media_Find(project, info.media_id);
+    Frame_Index index = { 0 };
+    bool indexed = media != NULL && !media->missing && Frame_BuildIndex(media->path, &index);
+    Frame_Describe(project, type, args->items[1], time_ms, indexed ? &index : NULL, &info);
+    char *text = Frame_FormatInfo(&info);
+    fputs(text, stdout);
+    free(text);
+    Frame_FreeIndex(&index);
+    return CLI_OK;
+}
+// < FRAME
+
+// > WORKSPACE
+static void PrintIssues(const Project_Issues *issues)
+{
+    for (int i = 0; i < issues->count; i++) printf("error: %s\n", issues->items[i]);
+}
+
+static void PrintWorkspace(const Workspace *ws)
+{
+    printf("name=%s\ndesktop_mode=%s\nrestore_playback=%s\n", ws->name, ws->desktop_mode ? "true" : "false",
+        ws->restore_playback ? "true" : "false");
+    for (int i = 0; i < ws->monitor_count; i++) {
+        const Layout_Monitor *m = &ws->monitors[i];
+        printf("monitor %-10s %-12s %s layout=%s at %.0f,%.0f %.0fx%.0f\n", m->id, m->name, m->enabled ? "enabled " : "disabled",
+            m->layout, m->desktop.x, m->desktop.y, m->desktop.width, m->desktop.height);
+    }
+    for (int i = 0; i < ws->window_count; i++) {
+        const Ws_Window *w = &ws->windows[i];
+        printf("window  %-12s %-9s monitor=%s %s%s", w->id, Ws_TypeName(w->type), w->monitor[0] ? w->monitor : "-",
+            w->docked ? "slot=" : "floating", w->docked ? w->slot : "");
+        if (w->type == EWs_Player) {
+            const Ws_Player *p = &w->player;
+            printf(" source=%s:%s at=%lld %s speed=%.2f volume=%.2f%s", Source_Name(p->source_type), p->source,
+                (long long)p->position_ms, p->edit_mode ? "edit" : "compact", p->speed, p->volume, p->muted ? " muted" : "");
+            if (p->a_ms >= 0 || p->b_ms >= 0) printf(" ab=%lld..%lld%s", (long long)p->a_ms, (long long)p->b_ms, p->repeat ? " repeat" : "");
+            if (p->view.crop_enabled) printf(" crop=%.2f,%.2f,%.2f,%.2f", p->view.crop.x, p->view.crop.y, p->view.crop.width, p->view.crop.height);
+            if (p->view.zoom != 1.0f) printf(" zoom=%.2f", p->view.zoom);
+        }
+        if (w->type == EWs_Timeline) {
+            printf(" timeline=%s zoom=%.1fpx/s scroll=%lld playhead=%lld", w->timeline.timeline[0] ? w->timeline.timeline : "(default)",
+                w->timeline.px_per_second, (long long)w->timeline.scroll_ms, (long long)w->timeline.playhead_ms);
+        }
+        printf("\n");
+    }
+}
+
+static bool ParseBoolArg(const char *text, bool *out)
+{
+    if (strcmp(text, "true") == 0 || strcmp(text, "1") == 0)  { *out = true;  return true; }
+    if (strcmp(text, "false") == 0 || strcmp(text, "0") == 0) { *out = false; return true; }
+    Error_Set("expected true or false, got '%s'", text);
+    return false;
+}
+
+static int CmdWorkspaceAddPlayer(Project *project, Workspace *ws, Args *rest)
+{
+    const char *id      = TakeOption(rest, "--id", true);
+    const char *at      = TakeOption(rest, "--at", true);
+    const char *mode    = TakeOption(rest, "--mode", true);
+    const char *monitor = TakeOption(rest, "--monitor", true);
+    const char *slot    = TakeOption(rest, "--slot", true);
+    const char *volume  = TakeOption(rest, "--volume", true);
+    const char *mark_a  = TakeOption(rest, "--a", true);
+    const char *mark_b  = TakeOption(rest, "--b", true);
+    bool repeat         = TakeOption(rest, "--repeat", false) != NULL;
+    if (HasUnknownOption(rest)) return CLI_USAGE;
+    if (rest->count != 2 || (mark_a == NULL) != (mark_b == NULL) || (repeat && mark_a == NULL)) {
+        return Usage("workspace add-player media|block|timeline ID [--id ID] [--at TIME] [--mode compact|edit] [--monitor ID] [--slot SLOT] [--volume V] [--a TIME --b TIME [--repeat]]");
+    }
+    ESource type;
+    if (!Source_Parse(rest->items[0], &type)) return FailEngine();
+    Source_Info info;
+    if (!Source_Build(project, type, rest->items[1], &info)) return FailEngine();
+    int64_t duration = info.duration_ms;
+    Source_Free(&info);
+
+    if (id != NULL && !Util_IsValidId(id)) { Error_Set("invalid window id '%s'", id); return FailEngine(); }
+    Ws_Window *window = Workspace_Add(ws, EWs_Player, id);
+    if (window == NULL) return FailEngine();
+    window->player.source_type = type;
+    Util_CopyString(window->player.source, sizeof(window->player.source), rest->items[1]);
+    if (at != NULL && !ParseTime(at, &window->player.position_ms)) return CLI_USAGE;
+    if (mode != NULL) window->player.edit_mode = strcmp(mode, "edit") == 0;
+    if (volume != NULL) window->player.volume = (float)atof(volume);
+    if (mark_a != NULL) {
+        if (!ParseTime(mark_a, &window->player.a_ms) || !ParseTime(mark_b, &window->player.b_ms)) return CLI_USAGE;
+        if (window->player.a_ms < 0 || window->player.b_ms <= window->player.a_ms || window->player.b_ms > duration) {
+            Error_Set("invalid A/B range: A must be before B, inside 0..%lld ms", (long long)duration);
+            return FailEngine();
+        }
+        window->player.repeat = repeat;
+    }
+    if (monitor != NULL) Util_CopyString(window->monitor, sizeof(window->monitor), monitor);
+    if (slot != NULL) {
+        Util_CopyString(window->slot, sizeof(window->slot), slot);
+        window->docked = true;
+    }
+    window->order = -1;     // In front of the existing windows
+    printf("added %s\n", window->id);
+    return CLI_OK;
+}
+
+static int CmdWorkspaceMonitor(Workspace *ws, Args *rest)
+{
+    if (rest->count != 3) return Usage("workspace monitor ID KEY VALUE");
+    Layout_Monitor *monitor = Workspace_FindMonitor(ws, rest->items[0]);
+    if (monitor == NULL) {
+        if (!Util_IsValidId(rest->items[0]) || ws->monitor_count >= LAYOUT_MAX_MONITORS) { Error_Set("invalid monitor id '%s'", rest->items[0]); return FailEngine(); }
+        monitor = &ws->monitors[ws->monitor_count++];
+        *monitor = (Layout_Monitor){ .enabled = true, .index = -1 };
+        Util_CopyString(monitor->id, sizeof(monitor->id), rest->items[0]);
+        Util_CopyString(monitor->layout, sizeof(monitor->layout), "free");
+    }
+    const char *key = rest->items[1], *value = rest->items[2];
+    if (strcmp(key, "layout") == 0) {
+        if (Workspace_FindLayout(ws, value) == NULL) { Error_Set("unknown layout '%s' (see 'workspace layouts')", value); return FailEngine(); }
+        Util_CopyString(monitor->layout, sizeof(monitor->layout), value);
+    }
+    else if (strcmp(key, "name") == 0)    Util_CopyString(monitor->name, sizeof(monitor->name), value);
+    else if (strcmp(key, "enabled") == 0) { if (!ParseBoolArg(value, &monitor->enabled)) return FailEngine(); }
+    else if (strcmp(key, "x") == 0)       monitor->desktop.x = (float)atof(value);
+    else if (strcmp(key, "y") == 0)       monitor->desktop.y = (float)atof(value);
+    else if (strcmp(key, "width") == 0)   monitor->desktop.width = (float)atof(value);
+    else if (strcmp(key, "height") == 0)  monitor->desktop.height = (float)atof(value);
+    else return Usage("workspace monitor ID name|layout|enabled|x|y|width|height VALUE");
+    return CLI_OK;
+}
+
+static int CmdWorkspace(Project *project, Args *args)
+{
+    if (args->count < 1) return Usage("workspace show|validate|layouts|add-player|remove|set|monitor|preset ...");
+    const char *sub = args->items[0];
+    Args rest = { args->count - 1, args->items + 1 };
+    const char *preset = TakeOption(&rest, "--preset", true);
+
+    if (strcmp(sub, "preset") == 0) {
+        if (rest.count < 1) return Usage("workspace preset list | save NAME | load NAME");
+        if (strcmp(rest.items[0], "list") == 0) {
+            char **names = NULL;
+            int count = Workspace_ListPresets(project, &names);
+            for (int i = 0; i < count; i++) printf("%s\n", names[i]);
+            Util_FreeList(names, count);
+            return CLI_OK;
+        }
+        if (rest.count != 2) return Usage("workspace preset save NAME | load NAME");
+        char dir[PATH_LEN], layouts[PATH_LEN];
+        Workspace_Dir(project, dir, sizeof(dir));
+        Workspace_LayoutsDir(project, layouts, sizeof(layouts));
+        Workspace ws;
+        bool ok = false;
+        if (strcmp(rest.items[0], "save") == 0) {
+            ok = Workspace_Load(&ws, dir, layouts) && Workspace_SavePreset(project, &ws, rest.items[1]);
+            if (ok) printf("saved preset %s\n", rest.items[1]);
+        } else if (strcmp(rest.items[0], "load") == 0) {
+            ok = Workspace_LoadPreset(project, rest.items[1], &ws) && Workspace_Save(&ws, dir);
+            if (ok) printf("loaded preset %s into the active workspace\n", rest.items[1]);
+        } else {
+            return Usage("workspace preset list | save NAME | load NAME");
+        }
+        Workspace_Free(&ws);
+        return ok ? CLI_OK : FailEngine();
+    }
+
+    char dir[PATH_LEN], layouts[PATH_LEN];
+    Workspace_LayoutsDir(project, layouts, sizeof(layouts));
+    if (preset != NULL) { if (!Workspace_PresetDir(project, preset, dir, sizeof(dir))) return FailEngine(); }
+    else Workspace_Dir(project, dir, sizeof(dir));
+    Workspace ws;
+    Workspace_Load(&ws, dir, layouts);
+
+    int code = CLI_OK;
+    bool save = false;
+    if (strcmp(sub, "show") == 0) {
+        PrintWorkspace(&ws);
+    } else if (strcmp(sub, "validate") == 0) {
+        Project_Issues issues;
+        int count = Workspace_Validate(project, &ws, &issues);
+        PrintIssues(&issues);
+        Project_FreeIssues(&issues);
+        if (count > 0) { printf("%d problem(s) found\n", count); code = CLI_INVALID; }
+        else printf("ok: %d window(s), %d monitor(s)\n", ws.window_count, ws.monitor_count);
+    } else if (strcmp(sub, "layouts") == 0) {
+        for (int i = 0; i < ws.layout_count; i++) {
+            const Layout *layout = &ws.layouts[i];
+            printf("%-14s %-24s %d slot(s)%s:", layout->id, layout->name, layout->slot_count, layout->builtin ? "" : " (custom)");
+            for (int j = 0; j < layout->slot_count; j++) printf(" %s", layout->slots[j].id);
+            printf("\n");
+        }
+    } else if (strcmp(sub, "add-player") == 0) {
+        code = CmdWorkspaceAddPlayer(project, &ws, &rest);
+        save = code == CLI_OK;
+    } else if (strcmp(sub, "remove") == 0) {
+        if (rest.count != 1) code = Usage("workspace remove WINDOW_ID");
+        else if (!Workspace_Remove(&ws, rest.items[0])) code = FailEngine();
+        else save = true;
+    } else if (strcmp(sub, "set") == 0) {
+        if (rest.count != 2) code = Usage("workspace set name|desktop_mode|restore_playback VALUE");
+        else if (strcmp(rest.items[0], "name") == 0) { Util_CopyString(ws.name, sizeof(ws.name), rest.items[1]); save = true; }
+        else if (strcmp(rest.items[0], "desktop_mode") == 0)     { save = ParseBoolArg(rest.items[1], &ws.desktop_mode); if (!save) code = FailEngine(); }
+        else if (strcmp(rest.items[0], "restore_playback") == 0) { save = ParseBoolArg(rest.items[1], &ws.restore_playback); if (!save) code = FailEngine(); }
+        else code = Usage("workspace set name|desktop_mode|restore_playback VALUE");
+    } else if (strcmp(sub, "monitor") == 0) {
+        code = CmdWorkspaceMonitor(&ws, &rest);
+        save = code == CLI_OK;
+    } else {
+        code = Usage("workspace show|validate|layouts|add-player|remove|set|monitor|preset ...");
+    }
+    if (save && !Workspace_Save(&ws, dir)) code = FailEngine();
+    Workspace_Free(&ws);
+    return code;
+}
+// < WORKSPACE
+
 // > ENTRY
 int Cli_Run(int argc, char **argv)
 {
@@ -676,7 +934,8 @@ int Cli_Run(int argc, char **argv)
     }
 
     bool known = is_project || strcmp(command, "import") == 0 || strcmp(command, "media") == 0 ||
-                 strcmp(command, "block") == 0 || strcmp(command, "timeline") == 0 || strcmp(command, "export") == 0;
+                 strcmp(command, "block") == 0 || strcmp(command, "timeline") == 0 || strcmp(command, "export") == 0 ||
+                 strcmp(command, "frame") == 0 || strcmp(command, "workspace") == 0;
     if (!known) {
         fprintf(stderr, "video: unknown command '%s' (try 'video help')\n", command);
         return CLI_USAGE;
@@ -697,6 +956,8 @@ int Cli_Run(int argc, char **argv)
     else if (strcmp(command, "block") == 0)     code = CmdBlock(&project, &rest);
     else if (strcmp(command, "timeline") == 0)  code = CmdTimeline(&project, &rest);
     else if (strcmp(command, "export") == 0)    code = CmdExport(&project, &rest);
+    else if (strcmp(command, "frame") == 0)     code = CmdFrame(&project, &rest);
+    else if (strcmp(command, "workspace") == 0) code = CmdWorkspace(&project, &rest);
 
     Project_Free(&project);
     return code;

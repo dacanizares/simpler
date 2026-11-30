@@ -59,6 +59,9 @@ gen -f lavfi -i "smptebars=size=360x640:rate=24" -t 4 -c:v libx264 -pix_fmt yuv4
 gen -f lavfi -i "color=c=red:s=320x180:r=30" -f lavfi -i "sine=frequency=300:sample_rate=48000" \
     -t 2 -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest "$FX/red.mp4"
 gen -f lavfi -i "color=c=blue:s=640x360:r=24" -t 2 -c:v libx264 -pix_fmt yuv420p "$FX/blue.mp4"
+# Variable frame rate: 10 frames 100 ms apart, then frames 20 ms apart (nominal rate 50/1)
+gen -f lavfi -i "testsrc=size=320x240:rate=50" -t 2 -vf "setpts='if(lt(N,10),N*0.1/TB,(1+(N-10)*0.02)/TB)'" \
+    -fps_mode vfr -c:v libx264 -pix_fmt yuv420p "$FX/vfr.mp4"
 ok "fixtures generated"
 
 echo "# engine unit tests"
@@ -223,6 +226,106 @@ expect_code 3 "validate detects a missing block" "$V" project validate
 expect_code 1 "export refuses a missing block" "$V" export agent "$WORK/never.mp4"
 sed -i '/^0003=ghost$/d' timelines/agent.ini
 
+echo "# frames, blocks from A/B ranges"
+"$V" import "$FX/vfr.mp4" >/dev/null
+FI=$("$V" frame media cam_one 1000)
+check "frame info: 30 fps media at 1000 ms is frame 30" sh -c "echo '$FI' | grep -q '^frame_index=30$' && echo '$FI' | grep -q '^frame_index_exact=true$'"
+check "frame info: has media, fps and size" sh -c "echo '$FI' | grep -q '^media=cam_one$' && echo '$FI' | grep -q '^fps=30/1$' && echo '$FI' | grep -q '^width=640$'"
+FV=$("$V" frame media vfr 1050)
+check "frame info: VFR frame index from real timestamps (12, not 52)" sh -c "echo '$FV' | grep -q '^frame_index=12$' && echo '$FV' | grep -q '^timestamp_ms=1040$'"
+FV2=$("$V" frame media vfr 550)
+check "frame info: VFR slow part (frame 5 at 500 ms)" sh -c "echo '$FV2' | grep -q '^frame_index=5$' && echo '$FV2' | grep -q '^timestamp_ms=500$'"
+FT=$("$V" frame timeline colors 1100)
+check "frame info: timeline time resolves to the source media" sh -c "echo '$FT' | grep -q '^media=blue$' && echo '$FT' | grep -q '^requested_ms=600$' && echo '$FT' | grep -q '^timeline_ms=1100$' && echo '$FT' | grep -q '^entry=2$'"
+BEFORE=$(ls blocks | wc -l)
+expect_code 0 "block from-range on a media" "$V" block from-range media red 250 1250 --name "Red AB"
+check "media A/B block is exact" grep -q "^end_ms=1250$" blocks/red_ab.ini
+expect_code 0 "block from-range across timeline sources" "$V" block from-range timeline colors 500 1700
+check "timeline A/B made one block per source fragment" sh -c "[ \$(( \$(ls blocks | wc -l) - $BEFORE )) -eq 3 ]"
+check "timeline fragment 1: red 500..1000" sh -c "grep -q '^media=red$' blocks/red_a_ab.ini && grep -q '^start_ms=500$' blocks/red_a_ab.ini && grep -q '^end_ms=1000$' blocks/red_a_ab.ini"
+check "timeline fragment 2: blue 500..1200" sh -c "grep -q '^media=blue$' blocks/blue_a_ab.ini && grep -q '^start_ms=500$' blocks/blue_a_ab.ini && grep -q '^end_ms=1200$' blocks/blue_a_ab.ini"
+expect_code 1 "inverted A/B range refused" "$V" block from-range timeline colors 1700 500
+check "blocks from ranges made no video files" sh -c '[ "$(find . -name "*.mp4" | wc -l)" -eq 1 ]'
+"$V" timeline create ab >/dev/null
+"$V" timeline append ab red_ab red_a_ab blue_a_ab >/dev/null
+expect_code 0 "A/B blocks export" "$V" export ab "$WORK/ab.mp4"
+# red_ab 1.0 s + red_a_ab 0.5 s + blue_a_ab 0.7 s
+check "A/B export is 2.2 s [$(format_duration "$WORK/ab.mp4")]" near "$(format_duration "$WORK/ab.mp4")" 2.2 0.05
+
+echo "# workspace"
+expect_code 0 "workspace show (empty)" "$V" workspace show
+expect_code 0 "add a looping player" "$V" workspace add-player media cam_one --at 1200 --a 1000 --b 2000 --repeat --monitor monitor02 --slot top_left --mode edit
+expect_code 0 "add a timeline player" "$V" workspace add-player timeline main --volume 0.35
+expect_code 1 "invalid A/B range refused" "$V" workspace add-player media cam_one --a 2000 --b 1000
+expect_code 1 "unknown source refused" "$V" workspace add-player media nothing
+expect_code 0 "set monitor layout" "$V" workspace monitor monitor02 layout grid_2x2
+expect_code 1 "unknown layout refused" "$V" workspace monitor monitor02 layout nope
+check "player file written" grep -q "^a_ms=1000$" workspace/players/player001.ini
+check "player mode and slot" sh -c "grep -q '^mode=edit$' workspace/players/player001.ini && grep -q '^slot=top_left$' workspace/players/player001.ini"
+check "per-player volume" grep -q "^volume=0.3500$" workspace/players/player002.ini
+check "monitor layout in active.ini" sh -c "sed -n '/\[monitor.monitor02\]/,/^\[/p' workspace/active.ini | grep -q '^layout=grid_2x2$'"
+expect_code 0 "workspace validates" "$V" workspace validate
+mkdir -p workspace/layouts
+cat > workspace/layouts/wide.ini <<'LAYOUT'
+[layout]
+id=wide
+name=Wide and narrow
+
+[slot.wide]
+x=0
+y=0
+width=0.8
+height=1
+
+[slot.narrow]
+x=0.8
+y=0
+width=0.2
+height=1
+LAYOUT
+check "hand-written layout is listed" sh -c "'$V' workspace layouts | grep -q '^wide .*2 slot(s) (custom): wide narrow'"
+expect_code 0 "use the custom layout" "$V" workspace monitor monitor01 layout wide
+cat > workspace/players/agent.ini <<'PLAYER'
+; written by a script
+[player]
+source_type=block
+source=intro
+mode=compact
+
+[playback]
+position_ms=500
+volume=0.5
+
+[crop]
+enabled=true
+x=0.25
+y=0.25
+width=0.5
+height=0.5
+
+[window]
+monitor=monitor01
+docked=true
+slot=narrow
+PLAYER
+check "hand-written player is loaded" sh -c "'$V' workspace show | grep -q 'agent .*source=block:intro.*crop=0.25,0.25,0.50,0.50'"
+expect_code 0 "workspace with hand-written files validates" "$V" workspace validate
+expect_code 0 "save preset" "$V" workspace preset save analysis
+"$V" workspace remove player001 >/dev/null
+check "removing a window removes its file" test ! -e workspace/players/player001.ini
+check "preset keeps its snapshot" test -f workspace/presets/analysis/players/player001.ini
+check "script comment survives saves" grep -q "; written by a script" workspace/players/agent.ini
+expect_code 0 "load preset" "$V" workspace preset load analysis
+check "preset restored the player" sh -c "'$V' workspace show | grep -q 'player001 .*ab=1000..2000 repeat'"
+check "preset list" sh -c "'$V' workspace preset list | grep -q '^analysis$'"
+expect_code 1 "preset name must be an id" "$V" workspace preset save "../x"
+printf '[player]\nsource_type=media\nsource=ghost\n' > workspace/players/ghost.ini
+expect_code 3 "validate reports a player with an unknown source" "$V" workspace validate
+check "invalid player is kept, not dropped" sh -c "'$V' workspace show | grep -q 'ghost'"
+rm workspace/players/ghost.ini
+check "workspace is plain text" sh -c '! grep -rIL . workspace | grep -q .'
+check "workspace operations never touched media" sh -c '[ "$(find . -name "*.mp4" | wc -l)" -eq 1 ]'
+
 echo "# cancellation"
 "$V" timeline create long >/dev/null
 for i in 1 2 3 4 5 6 7 8; do "$V" timeline append long intro scene01 scene02 >/dev/null; done
@@ -235,6 +338,16 @@ wait "$PID"
 CODE=$?
 check "cancelled export exits 4 [$CODE]" test "$CODE" -eq 4
 check "cancelled export leaves no output" test ! -e "$WORK/long.mp4" -a ! -e "$WORK/long.mp4.part"
+"$V" export long "$WORK/orphan.mp4" >/dev/null 2>&1 &
+PID=$!
+sleep 1
+kill -KILL "$PID"
+wait "$PID" 2>/dev/null
+sleep 0.5
+orphans() { ps -C ffmpeg -o pid=,args= | grep -F "$WORK/orphan.mp4" | awk '{print $1}'; }
+check "ffmpeg does not outlive a killed editor" test -z "$(orphans)"
+for pid in $(orphans); do kill -KILL "$pid"; done
+rm -f "$WORK/orphan.mp4" "$WORK/orphan.mp4.part"
 
 echo "# project is plain text"
 check "no binary files in project definitions" sh -c '! grep -rIL . project.ini media/*.ini blocks timelines | grep -q .'

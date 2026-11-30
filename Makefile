@@ -24,7 +24,7 @@ RAYLIB_LIBS   = $(shell pkg-config --libs raylib) -Wl,-rpath,$(shell pkg-config 
 endif
 LIBS = $(RAYLIB_LIBS) -lm -lpthread -ldl
 
-ENGINE  = util ini media block timeline project ffmpeg cli
+ENGINE  = util ini media block timeline project ffmpeg source frames viewport layout workspace cli
 APP     = player gui main
 ENGINE_OBJ = $(ENGINE:%=bin/obj/%.o)
 APP_OBJ    = $(APP:%=bin/obj/%.o)
