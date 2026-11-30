@@ -37,10 +37,10 @@ at 1080p (24 entries 2.0–2.5 GB, 72 entries 3.4 GB).
       (SetClipboardText + Frame_FormatInfo); A/B set/clear/repeat; create blocks from A/B;
       duplicate player; per-player mix headroom.
 - [x] G2 Viewport UI: zoom at cursor, pan drag, fit modes, crop edit, reset.
-- [ ] G3 Timeline: zoom and scroll persisted in the workspace, adaptive ruler steps.
-- [~] G4 Workspace persistence in the GUI: load on start, debounced autosave, external change
-      detection (Workspace_Signature), presets save/load UI (Window menu, Workspace panel) are
-      done. Pending: a GUI toggle for `restore_playback` (the key works when set by hand).
+- [x] G3 Timeline: zoom and scroll persisted in the workspace, adaptive ruler steps (10 ms .. 1 h, minor ticks).
+- [x] G4 Workspace persistence in the GUI: load on start, debounced autosave, external change
+      detection (Workspace_Signature), presets save/load UI (Window menu, Workspace panel),
+      restore playback toggle in the Workspace panel.
 - [ ] G5 Desktop mode: one window spanning the enabled monitors, normal mode restore, monitor
       change recovery (MatchMonitors, keep windows of disconnected monitors).
 - [ ] G6 Docking: per-monitor layouts, dock to slot by drag, swap, maximize within monitor,

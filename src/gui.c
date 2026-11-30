@@ -164,6 +164,8 @@ typedef struct {
 
     // Timeline view
     Rectangle   timeline_area;
+    float       saved_px_per_ms;        // Timeline view as last marked for saving
+    float       saved_scroll_ms;
     double      last_scrub_seek;
     int64_t     playhead_ms;
     float       px_per_ms;
@@ -856,6 +858,8 @@ static void LoadWorkspace(void)
         ED.scroll_ms   = (float)timeline_state->timeline.scroll_ms;
         ED.fit_pending = ED.px_per_ms <= 0;
         ED.playhead_ms = timeline_state->timeline.playhead_ms;
+        ED.saved_px_per_ms = ED.px_per_ms;
+        ED.saved_scroll_ms = ED.scroll_ms;
         UpdateTitle(timeline_win);
     }
     if (ED.ws.window_count == 0) CreateDefaultWindows();
@@ -928,6 +932,13 @@ static void UpdateWorkspace(void)
 
     Editor_Win *front = Win_ByBroky(GUI_CTX.state->z_index[0]);
     if (front != NULL && front->type == EWs_Player && strcmp(front->id, ED.active_player) != 0) SetActivePlayer(front->id);
+
+    // Timeline zoom and scroll are part of the workspace.
+    if (ED.px_per_ms != ED.saved_px_per_ms || ED.scroll_ms != ED.saved_scroll_ms) {
+        ED.saved_px_per_ms = ED.px_per_ms;
+        ED.saved_scroll_ms = ED.scroll_ms;
+        if (Win_OfType(EWs_Timeline) != NULL) MarkWorkspaceDirty();
+    }
 
     double now = GetTime();
     bool mouse_busy = IsMouseButtonDown(MOUSE_BUTTON_LEFT) || IsMouseButtonDown(MOUSE_BUTTON_RIGHT);
@@ -1317,7 +1328,7 @@ static void ValidateProject(void)
 static void ZoomAround(float factor, float anchor_x, Rectangle area)
 {
     float anchor_ms = ED.scroll_ms + (anchor_x - area.x) / ED.px_per_ms;
-    ED.px_per_ms    = ClampFloat(ED.px_per_ms * factor, 0.0005f, 2.0f);
+    ED.px_per_ms    = ClampFloat(ED.px_per_ms * factor, 0.00002f, 10.0f);
     ED.scroll_ms    = anchor_ms - (anchor_x - area.x) / ED.px_per_ms;
     if (ED.scroll_ms < 0) ED.scroll_ms = 0;
 }
@@ -2207,11 +2218,22 @@ static void DrawRuler(Rectangle ruler)
 {
     GUI_ThemeColors colors = Colors();
     DrawRectangleRec(ruler, colors.bg_color_2);
-    static const int64_t steps[] = { 100, 250, 500, 1000, 2000, 5000, 10000, 15000, 30000, 60000, 120000, 300000, 600000, 1800000 };
+    // The label step adapts to the zoom: from 10 ms (frame level) to an hour, about 90 px apart.
+    static const int64_t steps[] = { 10, 20, 50, 100, 250, 500, 1000, 2000, 5000, 10000, 15000, 30000,
+                                     60000, 120000, 300000, 600000, 1800000, 3600000 };
     int64_t step = steps[0];
     for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
         step = steps[i];
         if ((float)step * ED.px_per_ms >= 90 * Scale()) break;
+    }
+    // Minor ticks between labels
+    float minor_px = (float)step * ED.px_per_ms / 5.0f;
+    if (minor_px >= 6) {
+        int64_t minor = step / 5 > 0 ? step / 5 : 1;
+        for (int64_t t = ((int64_t)ED.scroll_ms / minor) * minor; t <= (int64_t)(ED.scroll_ms + ruler.width / ED.px_per_ms); t += minor) {
+            float x = TimeToX(ruler, t);
+            if (x >= ruler.x) DrawLine((int)x, (int)(ruler.y + ruler.height * 0.75f), (int)x, (int)(ruler.y + ruler.height), ColorAlpha(colors.tx_color_1, 0.5f));
+        }
     }
     int64_t first = ((int64_t)ED.scroll_ms / step) * step;
     int64_t last  = (int64_t)(ED.scroll_ms + ruler.width / ED.px_per_ms);
@@ -2219,7 +2241,9 @@ static void DrawRuler(Rectangle ruler)
         float x = TimeToX(ruler, t);
         if (x < ruler.x) continue;
         DrawLine((int)x, (int)(ruler.y + ruler.height * 0.5f), (int)x, (int)(ruler.y + ruler.height), colors.tx_color_1);
-        const char *text = step < 1000 ? TextFormat("%.2fs", (double)t / 1000.0) :
+        const char *text = step < 100  ? TextFormat("%.3fs", (double)t / 1000.0) :
+                           step < 1000 ? TextFormat("%.2fs", (double)t / 1000.0) :
+                           t >= 3600000 ? TextFormat("%lld:%02lld:%02lld", (long long)(t / 3600000), (long long)((t / 60000) % 60), (long long)((t / 1000) % 60)) :
                            t >= 60000 ? TextFormat("%lld:%02lld", (long long)(t / 60000), (long long)((t / 1000) % 60)) :
                                         TextFormat("%llds", (long long)(t / 1000));
         Label(text, (Vector2){ x + 2, ruler.y - 5 * Scale() }, colors.tx_color_1, 0.6f);
@@ -2504,6 +2528,12 @@ static void DrawWorkspacePanel(Rectangle area)
     if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "New player", NULL))  ED.action = EAction_NewPlayer;
     if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Save preset", NULL)) ED.action = EAction_SavePreset;
     if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Reload", NULL))      ED.action = EAction_ReloadWorkspace;
+    Rectangle options = TakeTop(&area, row);
+    const char *restore = ED.ws.restore_playback ? "Resume playing players on open: ON" : "Resume playing players on open: OFF";
+    if (GUI_Button(GUI_MakeBoxColor(options, ED.ws.restore_playback ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray), restore, NULL)) {
+        ED.ws.restore_playback = !ED.ws.restore_playback;
+        MarkWorkspaceDirty();
+    }
     BeginScissorModeRect(area);
 
     Label("PRESETS", (Vector2){ area.x + 4, area.y }, colors.tx_color_1, 0.7f);
