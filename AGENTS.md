@@ -10,6 +10,8 @@ make test       # must pass before committing (needs ffmpeg/ffprobe)
 make test-gui   # optional, needs a display
 ```
 
+Commit and push every completed change (after `make test` passes), in small focused commits.
+
 ## Layout
 
 - `src/` engine (`util ini media block timeline project ffmpeg`), `player.c`, `cli.c`, `gui.c`, `main.c`
