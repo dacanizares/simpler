@@ -1,0 +1,61 @@
+# Progress: Multi-Player Video Workspace upgrade
+
+Working notes so the work can resume at any point. Update this file in the same commit as each
+step. Branch: `flat-video-editor`. Rule: `make test` passes before every commit, then push.
+
+Legend: `[x]` done and pushed, `[~]` in progress, `[ ]` pending.
+
+## Done
+
+- [x] Independent players: per-player audio stream, volume, mute, speed, A/B repeat (f8d9d75)
+- [x] Kill ffmpeg children when the editor dies, orphan test (92b312d)
+- [x] Workspace engine: sources, exact frame info, viewport, monitors, layouts, presets,
+      CLI `frame`, `block from-range`, `workspace ...` (ab72c5e)
+- [x] AGENTS.md: commit and push rule (1e07ef3)
+
+## Export safety (user request: "no quiero que fallen cosas")
+
+Measured: the single concat export decodes every timeline entry at once, about 30 MB per entry
+at 1080p (24 entries 2.0–2.5 GB, 72 entries 3.4 GB).
+
+- [x] Memory watchdog: poll the ffmpeg RSS from `/proc/<pid>/statm` while exporting; stop with a
+      clear error above `memory_limit_mb` (default: half of the physical RAM). Test with a tiny limit.
+- [x] Chunked export: more than `max_inputs` entries (default 16) are rendered in parts of that
+      many entries (video in the final codec, PCM audio, NUT container, beside the output as
+      `<output>.part-NNN.nut`), then joined with the concat demuxer (`-c:v copy`, audio encoded
+      once). Parts are always deleted. Test: chunked and single exports have the same frame
+      count, duration, colours and audio sync.
+- [x] Docs: ffmpeg.md, project-format.md (`[export] max_inputs`, `memory_limit_mb`), architecture.md
+      (intermediate parts exception).
+- Results: parts match a single run (frames, durations, colours, sync; no timestamp gaps; audio
+  differs only by AAC coding noise). 240 entries at 1080p: 16 runs, peak 1.9 GB, 65 s.
+
+## GUI phases (spec sections)
+
+- [ ] G1 Player windows in gui.c: N Broky player windows using the new Player API; close releases
+      the player; Compact/Edit mode; volume, mute, speed; frame step; copy frame info
+      (SetClipboardText + Frame_FormatInfo); A/B set/clear/repeat; create blocks from A/B;
+      duplicate player; per-player mix headroom.
+- [ ] G2 Viewport UI: zoom at cursor, pan drag, fit modes, crop edit, reset.
+- [ ] G3 Timeline: zoom and scroll persisted in the workspace, adaptive ruler steps.
+- [ ] G4 Workspace persistence in the GUI: load on start, debounced autosave, external change
+      detection (Workspace_Signature), presets save/load UI, restore playback option.
+- [ ] G5 Desktop mode: one window spanning the enabled monitors, normal mode restore, monitor
+      change recovery (MatchMonitors, keep windows of disconnected monitors).
+- [ ] G6 Docking: per-monitor layouts, dock to slot by drag, swap, maximize within monitor,
+      workspace control bar (layout picker, desktop mode, presets, status).
+- [ ] G7 Performance safeguards: decode at display size, pause hidden players, limit players.
+
+## Docs and acceptance
+
+- [ ] docs/player.md, workspace.md, workspace-format.md, monitor-layouts.md
+- [ ] Update playback.md, testing.md, cli.md, architecture.md, AGENTS.md layout list
+- [ ] Known limits: KDE/XWayland clamps a spanning window to the work area; multi-monitor
+      scenarios not verified on real hardware here.
+- [ ] Walk through the 26-step acceptance scenario, note results here.
+
+## Notes
+
+- Cap memory in experiments with `systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0`,
+  not `ulimit -v` (x264 reserves large virtual areas).
+- Never `pkill -f` a pattern that matches the tool shell; filter `ps -C ffmpeg`.

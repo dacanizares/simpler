@@ -76,13 +76,14 @@ Media IDs are derived from file names (`My Camera 01.MP4` → `my_camera_01`) an
 | `timeline split ID POS OFFSET` | Split one entry; `OFFSET` is relative to the entry start. If the block is used elsewhere, two new blocks are created; if this is its only use, it is cut in place plus one new block |
 | `timeline trim ID POS START END` | Set one entry's source range. A block used elsewhere is forked into a new block (`ID_t`), so other occurrences do not change |
 | `timeline resolve ID TIME` | Which entry, block, media file and source time play at `TIME` |
-| `timeline set ID KEY VALUE` | `name` or an export setting: `width height fps codec crf preset audio_codec audio_bitrate sample_rate` |
+| `timeline set ID KEY VALUE` | `name` or an export setting: `width height fps codec crf preset audio_codec audio_bitrate sample_rate max_inputs memory_limit_mb` |
 | `timeline delete ID` | Delete the timeline file (blocks remain) |
 
 ## Export
 
 ```text
-video export TIMELINE [OUTPUT] [--width W] [--height H] [--fps F] [--crf N] [--preset P] [--dry-run]
+video export TIMELINE [OUTPUT] [--width W] [--height H] [--fps F] [--crf N] [--preset P]
+             [--max-inputs N] [--memory-limit MB] [--dry-run]
 ```
 
 - Default output: `export/TIMELINE.mp4`. Options override the timeline's `[export]` section for
@@ -90,7 +91,13 @@ video export TIMELINE [OUTPUT] [--width W] [--height H] [--fps F] [--crf N] [--p
 - Progress is printed to stderr. Ctrl+C cancels: ffmpeg is stopped and no output file is left.
 - The result is written to `OUTPUT.part` and renamed when ffmpeg succeeds, then checked with
   ffprobe before success is reported.
-- `--dry-run` prints the ffmpeg arguments, one per line, without running them.
+- Timelines with more than `--max-inputs` entries (default 16) are exported in parts that are
+  joined at the end, so memory stays bounded (see [ffmpeg.md](ffmpeg.md#long-timelines-parts)).
+- `--memory-limit MB` stops ffmpeg cleanly if its resident memory goes over MB (default: half of
+  the physical memory). The export then fails with exit code 4 and a message; nothing is left.
+- The success line reports how many ffmpeg runs were used and their peak memory.
+- `--dry-run` prints the ffmpeg arguments, one per line, without running them. An export in parts
+  prints `# step K of N` before each command.
 - The ffmpeg log is kept in `cache/export.log`.
 
 ## GUI

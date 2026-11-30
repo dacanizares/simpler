@@ -2,6 +2,8 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <signal.h>
@@ -281,7 +283,9 @@ Ffmpeg_ExportSettings Ffmpeg_DefaultExportSettings(void)
         .preset             = "medium",
         .audio_codec        = "aac",
         .audio_bitrate_k    = 192,
-        .sample_rate        = 48000
+        .sample_rate        = 48000,
+        .max_inputs         = FFMPEG_DEFAULT_MAX_INPUTS,
+        .memory_limit_mb    = 0
     };
     return settings;
 }
@@ -305,8 +309,46 @@ bool Ffmpeg_ValidateExportSettings(const Ffmpeg_ExportSettings *settings)
         Error_Set("invalid sample rate %d", settings->sample_rate);
         return false;
     }
+    if (settings->max_inputs < 1 || settings->max_inputs > FFMPEG_MAX_INPUTS_LIMIT) {
+        Error_Set("invalid max_inputs %d (expected 1..%d)", settings->max_inputs, FFMPEG_MAX_INPUTS_LIMIT);
+        return false;
+    }
+    if (settings->memory_limit_mb < 0) {
+        Error_Set("invalid memory_limit_mb %d (0 means half of the physical memory)", settings->memory_limit_mb);
+        return false;
+    }
     return true;
 }
+
+// > MEMORY
+int64_t Ffmpeg_ProcessMemoryMb(pid_t pid)
+{
+#ifdef __linux__
+    char path[64];
+    snprintf(path, sizeof(path), "/proc/%d/statm", (int)pid);
+    FILE *file = fopen(path, "r");
+    if (file == NULL) return -1;
+    long long size_pages = 0, resident_pages = 0;
+    int read_count = fscanf(file, "%lld %lld", &size_pages, &resident_pages);
+    fclose(file);
+    if (read_count != 2) return -1;
+    long page = sysconf(_SC_PAGESIZE);
+    return resident_pages * (page > 0 ? page : 4096) / (1024 * 1024);
+#else
+    (void)pid;
+    return -1;
+#endif
+}
+
+int64_t Ffmpeg_MemoryLimitMb(const Ffmpeg_ExportSettings *settings)
+{
+    if (settings->memory_limit_mb > 0) return settings->memory_limit_mb;
+    long pages = sysconf(_SC_PHYS_PAGES);
+    long page  = sysconf(_SC_PAGESIZE);
+    if (pages <= 0 || page <= 0) return 4096;
+    return (int64_t)pages * page / (1024 * 1024) / 2;
+}
+// < MEMORY
 
 typedef struct {
     char    **items;
@@ -347,19 +389,66 @@ static void SecondsText(char *out, size_t size, int64_t ms)
     snprintf(out, size, "%lld.%03lld", (long long)(ms / 1000), (long long)(ms % 1000));
 }
 
-// Builds the full ffmpeg argv. Each timeline segment becomes its own input with
-// an accurate input seek (-ss before -i), then a normalizing filter chain, and
-// all chains meet in a single concat filter. Returns argc; argv is NULL-terminated.
-int Ffmpeg_BuildExportArgs(const Ffmpeg_Export *job, const char *output_arg, char ***out_argv)
+static void PushHead(ArgList *args)
 {
-    const Ffmpeg_ExportSettings *s = &job->settings;
-    ArgList args = { 0 };
-    ArgPush(&args, Ffmpeg_Binary());
+    ArgPush(args, Ffmpeg_Binary());
     const char *head[] = { "-nostdin", "-hide_banner", "-v", "error", "-y", "-progress", "pipe:1", "-nostats" };
-    for (size_t i = 0; i < sizeof(head) / sizeof(head[0]); i++) ArgPush(&args, head[i]);
+    for (size_t i = 0; i < sizeof(head) / sizeof(head[0]); i++) ArgPush(args, head[i]);
+}
 
-    for (int i = 0; i < job->segment_count; i++) {
-        const Ffmpeg_Segment *segment = &job->segments[i];
+static void PushVideoCodec(ArgList *args, const Ffmpeg_ExportSettings *s)
+{
+    char crf[16];
+    snprintf(crf, sizeof(crf), "%d", s->crf);
+    ArgPush(args, "-c:v"); ArgPush(args, s->video_codec);
+    bool is_x26x = strcmp(s->video_codec, "libx264") == 0 || strcmp(s->video_codec, "libx265") == 0;
+    if (is_x26x) {
+        ArgPush(args, "-preset"); ArgPush(args, s->preset);
+        ArgPush(args, "-crf");    ArgPush(args, crf);
+    }
+    ArgPush(args, "-pix_fmt"); ArgPush(args, "yuv420p");
+}
+
+static void PushAudioCodec(ArgList *args, const Ffmpeg_ExportSettings *s)
+{
+    char bitrate[16], sample_rate[16];
+    snprintf(bitrate, sizeof(bitrate), "%dk", s->audio_bitrate_k);
+    snprintf(sample_rate, sizeof(sample_rate), "%d", s->sample_rate);
+    ArgPush(args, "-c:a"); ArgPush(args, s->audio_codec);
+    ArgPush(args, "-b:a"); ArgPush(args, bitrate);
+    ArgPush(args, "-ar");  ArgPush(args, sample_rate);
+}
+
+static int FinishArgs(ArgList *args, char ***out_argv)
+{
+    int argc = args->count;
+    ArgPush(args, NULL);
+    *out_argv = args->items;
+    return argc;
+}
+
+// Video length of a clip after `fps` + `trim=duration=D`: frames start at k/fps and are kept
+// while k/fps < D, so the clip has ceil(D * fps) frames.
+static double ClipVideoSeconds(int64_t duration_ms, double fps)
+{
+    double frames = ceil((double)duration_ms / 1000.0 * fps - 1e-9);
+    return frames / fps;
+}
+
+// Each segment becomes its own input with an accurate input seek (-ss before -i), then a
+// normalizing filter chain, and all chains meet in a single concat filter.
+//
+// part=true writes an intermediate part of a chunked export: same video encoder, PCM audio in
+// NUT (exact timestamps, no audio priming), and the audio of the last segment is padded to the
+// video length so the next part starts exactly where this one's video ends.
+static int BuildGraphArgs(const Ffmpeg_ExportSettings *s, const Ffmpeg_Segment *segments, int count,
+                          bool part, const char *output_arg, char ***out_argv)
+{
+    ArgList args = { 0 };
+    PushHead(&args);
+
+    for (int i = 0; i < count; i++) {
+        const Ffmpeg_Segment *segment = &segments[i];
         char start[32], duration[32], input[PATH_LEN + 8];
         SecondsText(start, sizeof(start), segment->start_ms);
         SecondsText(duration, sizeof(duration), segment->end_ms - segment->start_ms);
@@ -369,16 +458,20 @@ int Ffmpeg_BuildExportArgs(const Ffmpeg_Export *job, const char *output_arg, cha
         ArgPush(&args, "-i");  ArgPush(&args, input);
     }
 
+    double fps = Ffmpeg_ParseRational(s->fps);
     TextBuilder graph = { 0 };
-    for (int i = 0; i < job->segment_count; i++) {
-        const Ffmpeg_Segment *segment = &job->segments[i];
-        char duration[32];
-        SecondsText(duration, sizeof(duration), segment->end_ms - segment->start_ms);
+    for (int i = 0; i < count; i++) {
+        const Ffmpeg_Segment *segment = &segments[i];
+        int64_t length_ms = segment->end_ms - segment->start_ms;
+        char duration[32], audio_duration[32];
+        SecondsText(duration, sizeof(duration), length_ms);
+        Util_CopyString(audio_duration, sizeof(audio_duration), duration);
+        if (part && i == count - 1) snprintf(audio_duration, sizeof(audio_duration), "%.6f", ClipVideoSeconds(length_ms, fps));
 
         // Video: cut, restart timestamps, constant frame rate, letterbox to the output size.
         if (segment->has_video) {
             // trim after fps (and pad with the last frame) so each clip is exactly
-            // round(duration * fps) frames, whatever the source frame rate is.
+            // ceil(duration * fps) frames, whatever the source frame rate is.
             TextAppend(&graph, "[%d:v:0]setpts=PTS-STARTPTS,fps=%s,tpad=stop_mode=clone:stop_duration=%s,trim=duration=%s,setpts=PTS-STARTPTS,",
                 i, s->fps, duration, duration);
         } else {
@@ -398,38 +491,150 @@ int Ffmpeg_BuildExportArgs(const Ffmpeg_Export *job, const char *output_arg, cha
         }
         TextAppend(&graph,
             "aformat=sample_fmts=fltp:sample_rates=%d:channel_layouts=stereo,apad=whole_dur=%s,atrim=duration=%s[a%d];",
-            s->sample_rate, duration, duration, i);
+            s->sample_rate, audio_duration, audio_duration, i);
     }
-    for (int i = 0; i < job->segment_count; i++) TextAppend(&graph, "[v%d][a%d]", i, i);
-    TextAppend(&graph, "concat=n=%d:v=1:a=1[vout][aout]", job->segment_count);
-
-    char crf[16], bitrate[16], sample_rate[16];
-    snprintf(crf, sizeof(crf), "%d", s->crf);
-    snprintf(bitrate, sizeof(bitrate), "%dk", s->audio_bitrate_k);
-    snprintf(sample_rate, sizeof(sample_rate), "%d", s->sample_rate);
+    for (int i = 0; i < count; i++) TextAppend(&graph, "[v%d][a%d]", i, i);
+    TextAppend(&graph, "concat=n=%d:v=1:a=1[vout][aout]", count);
 
     ArgPush(&args, "-filter_complex"); ArgPush(&args, graph.text);
     free(graph.text);
     ArgPush(&args, "-map"); ArgPush(&args, "[vout]");
     ArgPush(&args, "-map"); ArgPush(&args, "[aout]");
-    ArgPush(&args, "-c:v"); ArgPush(&args, s->video_codec);
-    bool is_x26x = strcmp(s->video_codec, "libx264") == 0 || strcmp(s->video_codec, "libx265") == 0;
-    if (is_x26x) {
-        ArgPush(&args, "-preset"); ArgPush(&args, s->preset);
-        ArgPush(&args, "-crf");    ArgPush(&args, crf);
+    PushVideoCodec(&args, s);
+    if (part) {
+        char sample_rate[16];
+        snprintf(sample_rate, sizeof(sample_rate), "%d", s->sample_rate);
+        ArgPush(&args, "-c:a"); ArgPush(&args, "pcm_s16le");
+        ArgPush(&args, "-ar");  ArgPush(&args, sample_rate);
+        ArgPush(&args, "-f");   ArgPush(&args, "nut");
+    } else {
+        PushAudioCodec(&args, s);
+        ArgPush(&args, "-movflags"); ArgPush(&args, "+faststart");
+        ArgPush(&args, "-f");        ArgPush(&args, "mp4");
     }
-    ArgPush(&args, "-pix_fmt");  ArgPush(&args, "yuv420p");
-    ArgPush(&args, "-c:a");      ArgPush(&args, s->audio_codec);
-    ArgPush(&args, "-b:a");      ArgPush(&args, bitrate);
-    ArgPush(&args, "-ar");       ArgPush(&args, sample_rate);
+    ArgPush(&args, output_arg);
+    return FinishArgs(&args, out_argv);
+}
+
+// > CHUNKS
+static int ChunkCount(const Ffmpeg_Export *job)
+{
+    int size = job->settings.max_inputs > 0 ? job->settings.max_inputs : FFMPEG_DEFAULT_MAX_INPUTS;
+    return (job->segment_count + size - 1) / size;
+}
+
+static void ChunkRange(const Ffmpeg_Export *job, int chunk, int *first, int *count)
+{
+    int size = job->settings.max_inputs > 0 ? job->settings.max_inputs : FFMPEG_DEFAULT_MAX_INPUTS;
+    *first = chunk * size;
+    *count = job->segment_count - *first < size ? job->segment_count - *first : size;
+}
+
+static void PartPath(const Ffmpeg_Export *job, int chunk, char *out, size_t size)
+{
+    snprintf(out, size, "%s.part-%03d.nut", job->output_path, chunk + 1);
+}
+
+static void ListPath(const Ffmpeg_Export *job, char *out, size_t size)
+{
+    snprintf(out, size, "%s.part-list.txt", job->output_path);
+}
+
+static int64_t ChunkDurationMs(const Ffmpeg_Export *job, int chunk)
+{
+    int first = 0, count = 0;
+    ChunkRange(job, chunk, &first, &count);
+    int64_t total = 0;
+    for (int i = first; i < first + count; i++) total += job->segments[i].end_ms - job->segments[i].start_ms;
+    return total;
+}
+
+// Exact video length of a part: the sum of its clips' frame-rounded lengths. The join needs it
+// because NUT shifts timestamps by the encoder delay and only estimates the file duration.
+static double ChunkVideoSeconds(const Ffmpeg_Export *job, int chunk)
+{
+    int first = 0, count = 0;
+    ChunkRange(job, chunk, &first, &count);
+    double fps = Ffmpeg_ParseRational(job->settings.fps);
+    double total = 0;
+    for (int i = first; i < first + count; i++) total += ClipVideoSeconds(job->segments[i].end_ms - job->segments[i].start_ms, fps);
+    return total;
+}
+
+// One step for a short timeline; otherwise one step per chunk plus the final join.
+int Ffmpeg_ExportStepCount(const Ffmpeg_Export *job)
+{
+    int chunks = ChunkCount(job);
+    return chunks <= 1 ? 1 : chunks + 1;
+}
+
+// The concat demuxer list: one `file '<url>'` line per part (quotes escaped as '\'') followed
+// by its exact `duration`, so each part starts exactly where the previous one's video ends.
+static char *BuildPartList(const Ffmpeg_Export *job)
+{
+    TextBuilder list = { 0 };
+    TextAppend(&list, "ffconcat version 1.0\n");
+    for (int chunk = 0; chunk < ChunkCount(job); chunk++) {
+        char path[PATH_LEN + 32];
+        PartPath(job, chunk, path, sizeof(path));
+        TextAppend(&list, "file 'file:");
+        for (const char *c = path; *c != '\0'; c++) {
+            if (*c == '\'') TextAppend(&list, "'\\''");
+            else            TextAppend(&list, "%c", *c);
+        }
+        TextAppend(&list, "'\nduration %.6f\n", ChunkVideoSeconds(job, chunk));
+    }
+    return list.text;
+}
+
+int Ffmpeg_BuildExportStepArgs(const Ffmpeg_Export *job, int step, char ***out_argv)
+{
+    char final_part[PATH_LEN + 8], final_arg[PATH_LEN + 16];
+    snprintf(final_part, sizeof(final_part), "%s.part", job->output_path);
+    Ffmpeg_InputArg(final_arg, sizeof(final_arg), final_part);
+
+    int chunks = ChunkCount(job);
+    if (chunks <= 1) return BuildGraphArgs(&job->settings, job->segments, job->segment_count, false, final_arg, out_argv);
+
+    if (step < chunks) {
+        int first = 0, count = 0;
+        ChunkRange(job, step, &first, &count);
+        char part[PATH_LEN + 32], part_arg[PATH_LEN + 40];
+        PartPath(job, step, part, sizeof(part));
+        Ffmpeg_InputArg(part_arg, sizeof(part_arg), part);
+        return BuildGraphArgs(&job->settings, job->segments + first, count, true, part_arg, out_argv);
+    }
+
+    // Join: video parts are copied (same encoder and settings), PCM audio is encoded once.
+    char list[PATH_LEN + 32], list_arg[PATH_LEN + 40];
+    ListPath(job, list, sizeof(list));
+    Ffmpeg_InputArg(list_arg, sizeof(list_arg), list);
+    ArgList args = { 0 };
+    PushHead(&args);
+    ArgPush(&args, "-f");    ArgPush(&args, "concat");
+    ArgPush(&args, "-safe"); ArgPush(&args, "0");
+    ArgPush(&args, "-i");    ArgPush(&args, list_arg);
+    ArgPush(&args, "-map");  ArgPush(&args, "0:v:0");
+    ArgPush(&args, "-map");  ArgPush(&args, "0:a:0");
+    ArgPush(&args, "-c:v");  ArgPush(&args, "copy");
+    PushAudioCodec(&args, &job->settings);
     ArgPush(&args, "-movflags"); ArgPush(&args, "+faststart");
     ArgPush(&args, "-f");        ArgPush(&args, "mp4");
-    ArgPush(&args, output_arg);
-    int argc = args.count;
-    ArgPush(&args, NULL);
-    *out_argv = args.items;
-    return argc;
+    ArgPush(&args, final_arg);
+    return FinishArgs(&args, out_argv);
 }
+
+static void RemoveParts(const Ffmpeg_Export *job)
+{
+    char path[PATH_LEN + 32];
+    for (int chunk = 0; chunk < ChunkCount(job); chunk++) {
+        PartPath(job, chunk, path, sizeof(path));
+        unlink(path);
+    }
+    ListPath(job, path, sizeof(path));
+    unlink(path);
+}
+// < CHUNKS
 
 void Ffmpeg_FreeArgs(char **argv, int argc)
 {
@@ -449,14 +654,93 @@ static void ReadLogTail(const char *path, char *out, size_t size)
     free(text);
 }
 
-// Blocking export. Writes to "<output>.part" and renames on success, so a failed
-// or cancelled export never leaves a broken file under the requested name.
-bool Ffmpeg_RunExport(Ffmpeg_Export *job, void (*on_progress)(const Ffmpeg_Export *job, void *user), void *user)
+typedef void (*Progress_Callback)(const Ffmpeg_Export *job, void *user);
+
+// Runs one ffmpeg command of the export. While it runs, the sentinel checks every 250 ms that
+// ffmpeg's resident memory stays under the limit, and stops it cleanly if not, before the
+// system runs out of memory and kills processes at random.
+static bool RunStep(Ffmpeg_Export *job, char **argv, int64_t offset_ms, bool report, Progress_Callback on_progress, void *user)
 {
-    job->state   = EFfmpeg_Export_Running;
-    job->done_ms = 0;
-    job->error[0] = '\0';
-    job->total_ms = 0;
+    Ffmpeg_Process process;
+    const char *log_path = job->log_path[0] != '\0' ? job->log_path : NULL;
+    if (!Ffmpeg_Spawn(&process, (const char *const *)argv, true, log_path)) {
+        Util_CopyString(job->error, sizeof(job->error), Error_Get());
+        job->state = EFfmpeg_Export_Failed;
+        return false;
+    }
+
+    // -progress writes key=value lines; out_time_us is the encoded position.
+    char line[512];
+    size_t line_used = 0;
+    char chunk[1024];
+    int64_t over_limit_mb = 0;
+    for (;;) {
+        if (job->cancel) {
+            kill(process.pid, SIGTERM);
+            break;
+        }
+        int64_t memory_mb = Ffmpeg_ProcessMemoryMb(process.pid);
+        if (memory_mb > job->peak_memory_mb) job->peak_memory_mb = memory_mb;
+        if (memory_mb > job->memory_limit_mb) {
+            over_limit_mb = memory_mb;
+            kill(process.pid, SIGKILL);
+            break;
+        }
+        struct pollfd poll_fd = { .fd = process.out_fd, .events = POLLIN };
+        int ready = poll(&poll_fd, 1, 250);
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready < 0) break;
+        if (ready == 0) continue;
+        ssize_t got = read(process.out_fd, chunk, sizeof(chunk));
+        if (got < 0 && errno == EINTR) continue;
+        if (got <= 0) break;
+        for (ssize_t i = 0; i < got; i++) {
+            char c = chunk[i];
+            if (c != '\n' && line_used + 1 < sizeof(line)) { line[line_used++] = c; continue; }
+            line[line_used] = '\0';
+            line_used = 0;
+            long long us = 0;
+            if (report && sscanf(line, "out_time_us=%lld", &us) == 1 && us >= 0) {
+                job->done_ms = offset_ms + us / 1000;
+                if (on_progress != NULL) on_progress(job, user);
+            }
+        }
+    }
+    int exit_code = Ffmpeg_Wait(&process);
+
+    if (job->cancel) {
+        Util_CopyString(job->error, sizeof(job->error), "export cancelled");
+        job->state = EFfmpeg_Export_Cancelled;
+        return false;
+    }
+    if (over_limit_mb > 0) {
+        snprintf(job->error, sizeof(job->error),
+            "export stopped: ffmpeg used %lld MB, over the %lld MB memory limit. "
+            "Lower [export] max_inputs (now %d) or raise memory_limit_mb",
+            (long long)over_limit_mb, (long long)job->memory_limit_mb, job->settings.max_inputs);
+        job->state = EFfmpeg_Export_Failed;
+        return false;
+    }
+    if (exit_code != 0) {
+        char tail[512] = "";
+        if (log_path != NULL) ReadLogTail(log_path, tail, sizeof(tail));
+        snprintf(job->error, sizeof(job->error), "ffmpeg failed (exit %d)%s%s", exit_code, tail[0] ? ": " : "", tail);
+        job->state = EFfmpeg_Export_Failed;
+        return false;
+    }
+    return true;
+}
+
+// Blocking export. Writes to "<output>.part" and renames on success, so a failed or cancelled
+// export never leaves a broken file under the requested name. Timelines with more entries than
+// `max_inputs` are rendered in parts that are joined at the end, so memory stays bounded.
+bool Ffmpeg_RunExport(Ffmpeg_Export *job, Progress_Callback on_progress, void *user)
+{
+    job->state          = EFfmpeg_Export_Running;
+    job->done_ms        = 0;
+    job->error[0]       = '\0';
+    job->total_ms       = 0;
+    job->peak_memory_mb = 0;
     for (int i = 0; i < job->segment_count; i++) job->total_ms += job->segments[i].end_ms - job->segments[i].start_ms;
 
     if (job->segment_count == 0) {
@@ -469,65 +753,47 @@ bool Ffmpeg_RunExport(Ffmpeg_Export *job, void (*on_progress)(const Ffmpeg_Expor
         job->state = EFfmpeg_Export_Failed;
         return false;
     }
+    job->memory_limit_mb = Ffmpeg_MemoryLimitMb(&job->settings);
 
-    char part_path[PATH_LEN + 8], output_arg[PATH_LEN + 16];
+    char part_path[PATH_LEN + 8];
     snprintf(part_path, sizeof(part_path), "%s.part", job->output_path);
-    Ffmpeg_InputArg(output_arg, sizeof(output_arg), part_path);
-
-    char **argv = NULL;
-    int argc = Ffmpeg_BuildExportArgs(job, output_arg, &argv);
-    Ffmpeg_Process process;
-    const char *log_path = job->log_path[0] != '\0' ? job->log_path : NULL;
-    bool started = Ffmpeg_Spawn(&process, (const char *const *)argv, true, log_path);
-    Ffmpeg_FreeArgs(argv, argc);
-    if (!started) {
-        Util_CopyString(job->error, sizeof(job->error), Error_Get());
-        job->state = EFfmpeg_Export_Failed;
-        return false;
-    }
-
-    // -progress writes key=value lines; out_time_us is the encoded position.
-    char line[512];
-    size_t line_used = 0;
-    char chunk[1024];
-    for (;;) {
-        if (job->cancel) {
-            kill(process.pid, SIGTERM);
-            break;
-        }
-        ssize_t got = read(process.out_fd, chunk, sizeof(chunk));
-        if (got < 0 && errno == EINTR) continue;
-        if (got <= 0) break;
-        for (ssize_t i = 0; i < got; i++) {
-            char c = chunk[i];
-            if (c != '\n' && line_used + 1 < sizeof(line)) { line[line_used++] = c; continue; }
-            line[line_used] = '\0';
-            line_used = 0;
-            long long us = 0;
-            if (sscanf(line, "out_time_us=%lld", &us) == 1 && us >= 0) {
-                job->done_ms = us / 1000;
-                if (on_progress != NULL) on_progress(job, user);
-            }
+    int chunks = ChunkCount(job);
+    int steps  = Ffmpeg_ExportStepCount(job);
+    if (chunks > 1) RemoveParts(job);   // Left behind by an export that was killed
+    if (chunks > 1) {
+        char *list = BuildPartList(job);
+        char list_path[PATH_LEN + 32];
+        ListPath(job, list_path, sizeof(list_path));
+        bool written = Util_WriteFileAtomic(list_path, list, strlen(list));
+        free(list);
+        if (!written) {
+            Util_CopyString(job->error, sizeof(job->error), Error_Get());
+            job->state = EFfmpeg_Export_Failed;
+            return false;
         }
     }
-    int exit_code = Ffmpeg_Wait(&process);
 
-    if (job->cancel) {
+    bool ok = true;
+    int64_t offset_ms = 0;
+    for (int step = 0; step < steps && ok; step++) {
+        job->step       = step + 1;
+        job->step_count = steps;
+        char **argv = NULL;
+        int argc = Ffmpeg_BuildExportStepArgs(job, step, &argv);
+        bool is_join = chunks > 1 && step == chunks;
+        ok = RunStep(job, argv, offset_ms, !is_join, on_progress, user);
+        Ffmpeg_FreeArgs(argv, argc);
+        if (chunks > 1 && step < chunks) offset_ms += ChunkDurationMs(job, step);
+    }
+    if (chunks > 1) RemoveParts(job);
+    if (!ok) {
         unlink(part_path);
-        Util_CopyString(job->error, sizeof(job->error), "export cancelled");
-        job->state = EFfmpeg_Export_Cancelled;
         return false;
     }
-    if (exit_code != 0) {
-        char tail[512] = "";
-        if (log_path != NULL) ReadLogTail(log_path, tail, sizeof(tail));
-        snprintf(job->error, sizeof(job->error), "ffmpeg failed (exit %d)%s%s", exit_code, tail[0] ? ": " : "", tail);
-        unlink(part_path);
-        job->state = EFfmpeg_Export_Failed;
-        return false;
-    }
+
     if (rename(part_path, job->output_path) != 0) {
         snprintf(job->error, sizeof(job->error), "cannot rename '%s': %s", part_path, strerror(errno));
+        unlink(part_path);
         job->state = EFfmpeg_Export_Failed;
         return false;
     }

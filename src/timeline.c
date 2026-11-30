@@ -30,6 +30,8 @@ static void LoadExportSettings(const Ini *ini, Ffmpeg_ExportSettings *settings)
     if (Ini_GetInt64(ini, "export", "crf", &number))           settings->crf = (int)number;
     if (Ini_GetInt64(ini, "export", "audio_bitrate", &number)) settings->audio_bitrate_k = (int)number;
     if (Ini_GetInt64(ini, "export", "sample_rate", &number))   settings->sample_rate = (int)number;
+    if (Ini_GetInt64(ini, "export", "max_inputs", &number))    settings->max_inputs = (int)number;
+    if (Ini_GetInt64(ini, "export", "memory_limit_mb", &number)) settings->memory_limit_mb = (int)number;
     Util_CopyString(settings->fps,         sizeof(settings->fps),         Ini_GetOr(ini, "export", "fps", settings->fps));
     Util_CopyString(settings->video_codec, sizeof(settings->video_codec), Ini_GetOr(ini, "export", "codec", settings->video_codec));
     Util_CopyString(settings->preset,      sizeof(settings->preset),      Ini_GetOr(ini, "export", "preset", settings->preset));
@@ -110,6 +112,13 @@ bool Timeline_Save(Project *project, Timeline *timeline)
     Ini_Set(&ini, "export", "audio_codec", settings->audio_codec);
     Ini_SetInt64(&ini, "export", "audio_bitrate", settings->audio_bitrate_k);
     Ini_SetInt64(&ini, "export", "sample_rate", settings->sample_rate);
+    // Safety settings are written only when they differ from the default or are already there.
+    if (settings->max_inputs != FFMPEG_DEFAULT_MAX_INPUTS || Ini_Get(&ini, "export", "max_inputs") != NULL) {
+        Ini_SetInt64(&ini, "export", "max_inputs", settings->max_inputs);
+    }
+    if (settings->memory_limit_mb != 0 || Ini_Get(&ini, "export", "memory_limit_mb") != NULL) {
+        Ini_SetInt64(&ini, "export", "memory_limit_mb", settings->memory_limit_mb);
+    }
 
     bool ok = Ini_Save(&ini, timeline->ini_path);
     Ini_Free(&ini);

@@ -176,6 +176,41 @@ check "audio tone under red [$V_RED dB]" near "$V_RED" -10 15
 check "silence under blue (no audio) [$V_BLUE dB]" sh -c "[ '$V_BLUE' = '-inf' ] || awk 'BEGIN{exit !($V_BLUE < -60)}'"
 check "tone back after blue [$V_RED2 dB]" near "$V_RED2" -10 15
 
+echo "# export safety: parts and memory sentinel"
+expect_code 0 "export colors in parts (1 entry per ffmpeg run)" "$V" export colors "$WORK/colors parts.mp4" --width 320 --height 240 --fps 25 --crf 23 --preset veryfast --max-inputs 1
+CP="$WORK/colors parts.mp4"
+check "parts export has 75 frames like the single run" test "$(frame_count "$CP")" = "75"
+CPV=$(probe "$CP" v:0 stream=duration); CPA=$(probe "$CP" a:0 stream=duration)
+check "parts export video 3 s [$CPV]" near "$CPV" 3 0.01
+check "parts export audio matches video [$CPA]" near "$CPA" "$CPV" 0.01
+check "parts export is H.264 + AAC" test "$(probe "$CP" v:0 stream=codec_name)/$(probe "$CP" a:0 stream=codec_name)" = "h264/aac"
+P1=$(center_rgb "$CP" 0.5); P2=$(center_rgb "$CP" 1.5); P3=$(center_rgb "$CP" 2.5)
+check "parts: 0.5 s is red [$P1]"  sh -c "echo '$P1' | awk '{exit !(\$1 > 180 && \$3 < 80)}'"
+check "parts: 1.5 s is blue [$P2]" sh -c "echo '$P2' | awk '{exit !(\$3 > 180 && \$1 < 80)}'"
+check "parts: 2.5 s is red [$P3]"  sh -c "echo '$P3' | awk '{exit !(\$1 > 180 && \$3 < 80)}'"
+PV1=$(max_volume "$CP" 0.1 0.8); PV2=$(max_volume "$CP" 1.1 0.8); PV3=$(max_volume "$CP" 2.1 0.8)
+check "parts: tone under red [$PV1 dB]" near "$PV1" -10 15
+check "parts: silence under blue [$PV2 dB]" sh -c "[ '$PV2' = '-inf' ] || awk 'BEGIN{exit !($PV2 < -60)}'"
+check "parts: tone back after blue [$PV3 dB]" near "$PV3" -10 15
+# Frame timestamps stay regular across the joins (no gaps or overlaps)
+GAPS=$(ffprobe -v error -select_streams v:0 -show_entries frame=pts_time -of csv=p=0 "$CP" | awk 'NR>1{d=$1-p; if (d>0.041||d<0.039) n++} {p=$1} END{print n+0}')
+check "parts: no timestamp gaps at the joins [$GAPS]" test "$GAPS" = "0"
+check "parts: temporary parts removed" sh -c "! ls '$WORK' | grep -q '\.part'"
+expect_code 0 "export main in parts of 2 entries" "$V" export main "$WORK/main parts.mp4" --max-inputs 2
+MP="$WORK/main parts.mp4"
+check "main in parts has the same frames as the single run [$(frame_count "$MP")]" test "$(frame_count "$MP")" = "$FRAMES"
+MPV=$(probe "$MP" v:0 stream=duration); MPA=$(probe "$MP" a:0 stream=duration)
+check "main in parts: audio matches video [$MPV/$MPA]" near "$MPA" "$MPV" 0.01
+"$V" export main --max-inputs 2 --dry-run > "$WORK/dry.txt"
+check "dry run lists every part and the join" sh -c "grep -q '^# step 4 of 4$' '$WORK/dry.txt' && grep -q '^concat$' '$WORK/dry.txt'"
+expect_code 4 "memory sentinel stops a run over the limit" "$V" export main "$WORK/never.mp4" --memory-limit 1
+check "memory error says what to change" sh -c "'$V' export main '$WORK/never.mp4' --memory-limit 1 2>&1 | grep -q 'memory limit'"
+check "stopped export leaves no output or parts" sh -c "! ls '$WORK' | grep -q 'never'"
+expect_code 1 "max_inputs 0 refused" "$V" timeline set colors max_inputs 0
+expect_code 0 "max_inputs stored per timeline" "$V" timeline set colors max_inputs 4
+check "max_inputs written to the timeline" grep -q "^max_inputs=4$" timelines/colors.ini
+check "default safety keys are not written" sh -c "! grep -q 'max_inputs\|memory_limit_mb' timelines/main.ini"
+
 echo "# missing media and relink"
 mv "$FX/cam2.mp4" "$FX/cam2 moved.mp4"
 expect_code 3 "validate detects missing media" "$V" project validate

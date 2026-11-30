@@ -57,7 +57,9 @@ linked on its own into `bin/test_engine`.
 - **Blocks are shared; edits on one use fork.** `block trim` changes the definition (and so every
   use). Timeline-entry trims and splits fork a new block when the block is used elsewhere, so
   other occurrences never change. A split of a single-use entry cuts in place (no orphan blocks).
-- **No intermediate media.** Blocks are text; export reads the original files directly.
+- **No intermediate media.** Blocks are text; export reads the original files directly. The only
+  exception is the export of long timelines in parts: temporary `OUTPUT.part-NNN.nut` files next
+  to the output, always deleted, to keep ffmpeg's memory bounded (see [ffmpeg.md](ffmpeg.md)).
 - **Integer milliseconds** everywhere in the model. Frame rates stay rational strings.
 - **No shell.** All subprocesses are argv arrays (see [ffmpeg.md](ffmpeg.md)).
 - **Errors** are returned as `false` plus a message in a per-thread buffer (`Error_Get()`), so

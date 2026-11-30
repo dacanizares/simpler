@@ -57,7 +57,12 @@ typedef struct {
     char    audio_codec[32];
     int     audio_bitrate_k;
     int     sample_rate;
+    int     max_inputs;         // Entries per ffmpeg run; longer timelines are exported in parts
+    int     memory_limit_mb;    // Stop ffmpeg above this resident memory; 0 = half of the RAM
 } Ffmpeg_ExportSettings;
+
+#define FFMPEG_DEFAULT_MAX_INPUTS   16
+#define FFMPEG_MAX_INPUTS_LIMIT     200     // Keeps -filter_complex under the 128 KiB argument limit
 
 // One contiguous piece of source media, already resolved to an absolute path.
 typedef struct {
@@ -88,12 +93,20 @@ typedef struct {
     int64_t                 total_ms;
     volatile int            state;      // EFfmpeg_ExportState
     volatile bool           cancel;
+    volatile int            step;           // 1-based ffmpeg run, of step_count
+    volatile int            step_count;
+    int64_t                 memory_limit_mb;    // Effective limit of this run
+    volatile int64_t        peak_memory_mb;     // Largest ffmpeg resident memory seen
     char                    error[1024];
 } Ffmpeg_Export;
 
 Ffmpeg_ExportSettings   Ffmpeg_DefaultExportSettings(void);
 bool    Ffmpeg_ValidateExportSettings(const Ffmpeg_ExportSettings *settings);
-int     Ffmpeg_BuildExportArgs(const Ffmpeg_Export *job, const char *output_arg, char ***out_argv);
+// An export is one ffmpeg run, or one run per `max_inputs` entries plus a final join.
+int     Ffmpeg_ExportStepCount(const Ffmpeg_Export *job);
+int     Ffmpeg_BuildExportStepArgs(const Ffmpeg_Export *job, int step, char ***out_argv);
+int64_t Ffmpeg_ProcessMemoryMb(pid_t pid);
+int64_t Ffmpeg_MemoryLimitMb(const Ffmpeg_ExportSettings *settings);
 void    Ffmpeg_FreeArgs(char **argv, int argc);
 bool    Ffmpeg_RunExport(Ffmpeg_Export *job, void (*on_progress)(const Ffmpeg_Export *job, void *user), void *user);
 bool    Ffmpeg_StartExportThread(Ffmpeg_Export *job);

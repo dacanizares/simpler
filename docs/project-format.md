@@ -171,8 +171,11 @@ the block durations, and each block plays its video and audio together.
 | `audio_codec` | aac | FFmpeg audio encoder |
 | `audio_bitrate` | 192 | Audio bitrate in kbit/s |
 | `sample_rate` | 48000 | Output sample rate; output audio is always stereo |
+| `max_inputs` | 16 | Entries per ffmpeg run (1–200). Longer timelines are exported in parts and joined |
+| `memory_limit_mb` | 0 | Stop the export if ffmpeg uses more memory; 0 = half of the physical memory |
 
-All `[export]` keys are optional.
+All `[export]` keys are optional. `max_inputs` and `memory_limit_mb` are only written when they
+differ from the default (or were already in the file).
 
 ## Validation
 

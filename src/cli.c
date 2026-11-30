@@ -49,10 +49,12 @@ static const char *USAGE =
     "timeline trim ID POS START END       START/END are source times\n"
     "timeline resolve ID TIME             which media/time plays at TIME\n"
     "timeline set ID KEY VALUE            name, width, height, fps, codec, crf, preset,\n"
-    "                                     audio_codec, audio_bitrate, sample_rate\n"
+    "                                     audio_codec, audio_bitrate, sample_rate,\n"
+    "                                     max_inputs, memory_limit_mb\n"
     "\n"
     "export TIMELINE [OUTPUT] [--width W] [--height H] [--fps F] [--crf N]\n"
-    "       [--preset P] [--dry-run]      default OUTPUT: export/TIMELINE.mp4\n"
+    "       [--preset P] [--max-inputs N] [--memory-limit MB] [--dry-run]\n"
+    "                                     default OUTPUT: export/TIMELINE.mp4\n"
     "\n"
     "frame TYPE ID TIME                   exact frame info at TIME of a media, block or timeline\n"
     "\n"
@@ -405,8 +407,9 @@ static void InspectTimeline(Project *project, const Timeline *timeline)
     FormatTime(total, sizeof(total), Timeline_Duration(project, timeline));
     printf("timeline %s \"%s\": %d entries, %s\n", timeline->id, timeline->name, timeline->entry_count, total);
     const Ffmpeg_ExportSettings *s = &timeline->export;
-    printf("export   %dx%d @ %s fps, %s crf=%d preset=%s, %s %dk %dHz\n",
-        s->width, s->height, s->fps, s->video_codec, s->crf, s->preset, s->audio_codec, s->audio_bitrate_k, s->sample_rate);
+    printf("export   %dx%d @ %s fps, %s crf=%d preset=%s, %s %dk %dHz, max_inputs=%d memory_limit=%lld MB\n",
+        s->width, s->height, s->fps, s->video_codec, s->crf, s->preset, s->audio_codec, s->audio_bitrate_k, s->sample_rate,
+        s->max_inputs, (long long)Ffmpeg_MemoryLimitMb(s));
     int64_t at = 0;
     for (int i = 0; i < timeline->entry_count; i++) {
         Block *block = Block_Find(project, timeline->entries[i]);
@@ -443,6 +446,8 @@ static bool SetTimelineValue(Timeline *timeline, const char *key, const char *va
     if (strcmp(key, "crf") == 0)           { s->crf = number; return true; }
     if (strcmp(key, "audio_bitrate") == 0) { s->audio_bitrate_k = number; return true; }
     if (strcmp(key, "sample_rate") == 0)   { s->sample_rate = number; return true; }
+    if (strcmp(key, "max_inputs") == 0)    { s->max_inputs = number; return true; }
+    if (strcmp(key, "memory_limit_mb") == 0) { s->memory_limit_mb = number; return true; }
     Error_Set("unknown timeline key '%s'", key);
     return false;
 }
@@ -586,7 +591,9 @@ static void PrintProgress(const Ffmpeg_Export *job, void *user)
     char done[32], total[32];
     FormatTime(done, sizeof(done), job->done_ms);
     FormatTime(total, sizeof(total), job->total_ms);
-    fprintf(stderr, "\rexporting %3d%%  %s / %s", (int)(ratio * 100.0), done, total);
+    char step[32] = "";
+    if (job->step_count > 1) snprintf(step, sizeof(step), "  part %d/%d", job->step, job->step_count);
+    fprintf(stderr, "\rexporting %3d%%  %s / %s%s  ", (int)(ratio * 100.0), done, total, step);
     fflush(stderr);
 }
 
@@ -597,9 +604,11 @@ static int CmdExport(Project *project, Args *args)
     const char *fps     = TakeOption(args, "--fps", true);
     const char *crf     = TakeOption(args, "--crf", true);
     const char *preset  = TakeOption(args, "--preset", true);
+    const char *inputs  = TakeOption(args, "--max-inputs", true);
+    const char *memory  = TakeOption(args, "--memory-limit", true);
     bool dry_run        = TakeOption(args, "--dry-run", false) != NULL;
     if (HasUnknownOption(args)) return CLI_USAGE;
-    if (args->count < 1 || args->count > 2) return Usage("export TIMELINE [OUTPUT] [--width W] [--height H] [--fps F] [--crf N] [--preset P] [--dry-run]");
+    if (args->count < 1 || args->count > 2) return Usage("export TIMELINE [OUTPUT] [--width W] [--height H] [--fps F] [--crf N] [--preset P] [--max-inputs N] [--memory-limit MB] [--dry-run]");
 
     Timeline *timeline = FindTimelineOrFail(project, args->items[0]);
     if (timeline == NULL) return CLI_FAILED;
@@ -609,6 +618,8 @@ static int CmdExport(Project *project, Args *args)
     if (width  != NULL && !Util_ParseInt(width,  &job.settings.width))  return Fail(CLI_USAGE, "invalid --width");
     if (height != NULL && !Util_ParseInt(height, &job.settings.height)) return Fail(CLI_USAGE, "invalid --height");
     if (crf    != NULL && !Util_ParseInt(crf,    &job.settings.crf))    return Fail(CLI_USAGE, "invalid --crf");
+    if (inputs != NULL && !Util_ParseInt(inputs, &job.settings.max_inputs)) return Fail(CLI_USAGE, "invalid --max-inputs");
+    if (memory != NULL && !Util_ParseInt(memory, &job.settings.memory_limit_mb)) return Fail(CLI_USAGE, "invalid --memory-limit");
     if (fps    != NULL) Util_CopyString(job.settings.fps, sizeof(job.settings.fps), fps);
     if (preset != NULL) Util_CopyString(job.settings.preset, sizeof(job.settings.preset), preset);
     if (!Ffmpeg_ValidateExportSettings(&job.settings)) return FailEngine();
@@ -633,10 +644,14 @@ static int CmdExport(Project *project, Args *args)
     Project_Path(project, "cache/export.log", job.log_path, sizeof(job.log_path));
 
     if (dry_run) {
-        char **argv = NULL;
-        int argc = Ffmpeg_BuildExportArgs(&job, job.output_path, &argv);
-        for (int i = 0; i < argc; i++) printf("%s\n", argv[i]);
-        Ffmpeg_FreeArgs(argv, argc);
+        int steps = Ffmpeg_ExportStepCount(&job);
+        for (int step = 0; step < steps; step++) {
+            char **argv = NULL;
+            int argc = Ffmpeg_BuildExportStepArgs(&job, step, &argv);
+            if (steps > 1) printf("%s# step %d of %d\n", step > 0 ? "\n" : "", step + 1, steps);
+            for (int i = 0; i < argc; i++) printf("%s\n", argv[i]);
+            Ffmpeg_FreeArgs(argv, argc);
+        }
         Ffmpeg_FreeExport(&job);
         return CLI_OK;
     }
@@ -665,7 +680,8 @@ static int CmdExport(Project *project, Args *args)
     }
     char duration[32];
     FormatTime(duration, sizeof(duration), info.duration_ms);
-    printf("exported %s (%dx%d, %s, %s)\n", job.output_path, info.width, info.height, duration, info.has_audio ? "with audio" : "no audio");
+    printf("exported %s (%dx%d, %s, %s; %d ffmpeg run(s), peak %lld MB)\n", job.output_path, info.width, info.height, duration,
+        info.has_audio ? "with audio" : "no audio", job.step_count, (long long)job.peak_memory_mb);
     Ffmpeg_FreeExport(&job);
     return CLI_OK;
 }

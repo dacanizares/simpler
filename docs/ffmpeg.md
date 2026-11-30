@@ -66,15 +66,45 @@ How the requirements are met:
 | Non-keyframe cuts | input `-ss` before `-i` decodes from the previous keyframe and drops frames up to the exact start; everything is re-encoded |
 | Repeated blocks | each entry is an independent input, so the same block can appear any number of times |
 
-Each entry opens its own decoder. This keeps the graph simple and exact; very long timelines (hundreds of entries)
-use more memory and a long `-filter_complex` argument (Linux limits one argument to 128 KiB,
-roughly 250 entries). A stream-copy fast path is not implemented: correctness over speed.
+Each entry opens its own decoder, and ffmpeg keeps every decoder open for the whole run: memory
+grows with the number of entries (measured about 30 MB per entry at 1080p, 72 entries 3.4 GB).
+The `-filter_complex` argument also grows (Linux limits one argument to 128 KiB). Long timelines
+are therefore exported in parts. A stream-copy fast path is not implemented: correctness over speed.
+
+### Long timelines: parts
+
+When a timeline has more than `max_inputs` entries (`[export]`, default 16), the export runs in
+steps (`video export ... --dry-run` prints them):
+
+1. Every group of `max_inputs` entries is compiled with the graph above into
+   `OUTPUT.part-NNN.nut`: video with the final encoder and settings, audio as `pcm_s16le`.
+   The last clip's audio of each part is padded to that clip's frame-rounded video length, as
+   `concat` does for every clip but the last.
+2. `OUTPUT.part-list.txt` lists the parts for the concat demuxer, each with its exact
+   `duration` (the sum of its clips' `ceil(D × fps) / fps`). NUT shifts timestamps by the
+   encoder delay and only estimates durations, so without it every join would leave a gap.
+3. `ffmpeg -f concat -safe 0 -i file:OUTPUT.part-list.txt -c:v copy -c:a aac ...` joins them
+   into `OUTPUT.part`: video is copied (encoded once), audio is encoded once, so there are no
+   AAC priming gaps at the joins.
+
+Parts and the list are temporary: they are deleted when the export ends (success, failure or
+cancellation) and before an export to the same output starts (after a hard kill). The result has
+the same frame count, durations, picture and sync as a single run; tests compare both. Memory is
+bounded by `max_inputs` (240 entries at 1080p: 16 runs, peak 1.9 GB).
+
+### Memory sentinel
+
+While any export step runs, `Ffmpeg_RunExport` polls ffmpeg's resident memory
+(`/proc/<pid>/statm`) every 250 ms. Above `memory_limit_mb` (default: half of the physical RAM)
+ffmpeg is stopped and the export fails with a message naming the usage, the limit and what to
+change, instead of the system running out of memory and killing processes at random.
+`RLIMIT_AS` is not used because x264 reserves much more virtual memory than it touches.
 
 ## Progress, cancellation, errors
 
 - `-progress pipe:1 -nostats` makes ffmpeg print `out_time_us=...` lines; progress is
   `out_time / timeline duration`.
-- Output goes to `OUTPUT.part` and is renamed only when ffmpeg exits with 0. Cancellation sends
+- Output goes to `OUTPUT.part` and is renamed only when every step exits with 0. Cancellation sends
   `SIGTERM`, waits for ffmpeg, and deletes the partial file.
 - stderr is written to `cache/export.log`; on failure its last lines are included in the error.
 - The CLI checks the final file with ffprobe before reporting success.
