@@ -95,6 +95,8 @@ video gui my-video
 - **Export**: Export > Export (`Ctrl+E`); progress and Cancel are in the status bar.
 - **Zoom**: `Ctrl`+wheel or `+`/`-`; wheel scrolls; **Fit** shows the whole timeline.
 - `F5` reloads from disk; `F7`/`F8` change the GUI scale.
+- `video gui` without a directory opens the project in the current directory, or else the last
+  opened one (stored in `~/.config/flat-video-editor/last_project`).
 
 Edits are saved immediately. Trimming or splitting a timeline entry whose block is used elsewhere
 creates a new block, so other uses do not change; editing a block in the inspector with

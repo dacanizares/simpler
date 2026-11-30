@@ -558,6 +558,49 @@ static void AfterEdit(void)
     ED.loaded_timeline[0] = '\0';
 }
 
+// > RECENT PROJECT
+// The last opened project is kept in $XDG_CONFIG_HOME/flat-video-editor/last_project
+// (default ~/.config/...), so the editor reopens it when started without a directory.
+
+static bool LastProjectFile(char *out, size_t size)
+{
+    const char *config_home = getenv("XDG_CONFIG_HOME");
+    const char *home        = getenv("HOME");
+    char config_dir[PATH_LEN];
+    if (config_home != NULL && config_home[0] != '\0') Util_CopyString(config_dir, sizeof(config_dir), config_home);
+    else if (home != NULL && home[0] != '\0')          Util_JoinPath(config_dir, sizeof(config_dir), home, ".config");
+    else return false;
+    Util_JoinPath(out, size, config_dir, "flat-video-editor/last_project");
+    return true;
+}
+
+static void RememberProject(const char *root)
+{
+    // The GUI smoke test must not replace the user's last project.
+    const char *autotest = getenv("VIDEO_GUI_AUTOTEST");
+    if (autotest != NULL && autotest[0] != '\0') return;
+
+    char path[PATH_LEN], dir[PATH_LEN];
+    if (!LastProjectFile(path, sizeof(path))) return;
+    Util_DirName(dir, sizeof(dir), path);
+    if (!Util_MakeDirs(dir)) return;
+    Util_WriteFileAtomic(path, root, strlen(root));
+}
+
+static bool RecallProject(char *out, size_t size)
+{
+    char path[PATH_LEN];
+    if (!LastProjectFile(path, sizeof(path))) return false;
+    char *data = Util_ReadFile(path, NULL);
+    if (data == NULL) return false;
+    char *root = Util_Trim(data);
+    bool found = root[0] != '\0' && Project_Locate(root, out, size);
+    free(data);
+    return found;
+}
+
+// < RECENT PROJECT
+
 static bool OpenProject(const char *dir)
 {
     char root[PATH_LEN];
@@ -587,6 +630,7 @@ static bool OpenProject(const char *dir)
     AfterEdit();
     PreviewTimeline(0);
     SetWindowTitle(TextFormat("%s - Flat Video Editor", ED.project.name));
+    RememberProject(ED.project.root);
     if (ED.project.load_issue_count > 0) SetStatus(true, "Opened %s with %d unreadable file(s): run Validate", ED.project.name, ED.project.load_issue_count);
     else if (!ED.status[0]) SetStatus(false, "Opened %s", ED.project.root);
     return true;
@@ -1870,6 +1914,7 @@ int Editor_Run(const char *project_dir)
     char found[PATH_LEN];
     if (project_dir != NULL)                       OpenProject(project_dir);
     else if (Project_Locate(".", found, sizeof(found))) OpenProject(found);
+    else if (RecallProject(found, sizeof(found)))       OpenProject(found);
     if (!ED.has_project) {
         RunAction(EAction_OpenProject, (Rectangle){ 0 });
         if (!ED.status[0]) SetStatus(false, "Type a project directory (it is created if needed), or drop a folder on the window");

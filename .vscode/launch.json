@@ -1,0 +1,34 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Editor",
+            "type": "lldb",
+            "request": "launch",
+            "program": "${workspaceFolder}/bin/video",
+            "args": ["gui"],
+            "cwd": "${workspaceFolder}",
+            "preLaunchTask": "build"
+        },
+        {
+            "name": "Editor (test project)",
+            "type": "lldb",
+            "request": "launch",
+            "program": "${workspaceFolder}/bin/video",
+            "args": ["gui", "${workspaceFolder}/tst/work/my video's [project]"],
+            "cwd": "${workspaceFolder}",
+            "preLaunchTask": "build"
+        },
+        {
+            "name": "Editor (gdb)",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/bin/video",
+            "args": ["gui"],
+            "cwd": "${workspaceFolder}",
+            "MIMode": "gdb",
+            "miDebuggerPath": "/usr/bin/gdb",
+            "preLaunchTask": "build"
+        }
+    ]
+}
