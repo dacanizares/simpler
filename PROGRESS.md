@@ -47,7 +47,8 @@ at 1080p (24 entries 2.0–2.5 GB, 72 entries 3.4 GB).
 - [x] G6 Docking: per-monitor layouts, dock by dragging onto a slot centre (Shift = no dock),
       swap with the occupant, Max title button, Workspace panel (desktop mode, monitors: used,
       layout cycle, Dock windows; presets). make test-gui docks into grid_2x2.
-- [ ] G7 Performance safeguards: decode at display size, pause hidden players, limit players.
+- [x] G7 Performance safeguards: max 10 players, 640x360 decode above 4 players, upload only new
+      frames, one shared background frame-index cache. (Pausing hidden players: not done.)
 
 GUI notes: every panel is a Broky window (`Editor_Win` runtime + `Ws_Window` saved state, looked
 up by id). `make test-gui` drives a scripted session (second player, A/B repeat) and checks the
@@ -56,10 +57,10 @@ I/O = A/B, R repeat, M mute, [ ] speed, Ctrl+C copy frame info, 0 reset view, Ct
 
 ## Docs and acceptance
 
-- [ ] docs/player.md, workspace.md, workspace-format.md, monitor-layouts.md
-- [ ] Update playback.md, testing.md, cli.md, architecture.md, AGENTS.md layout list
-- [ ] Known limits: KDE/XWayland clamps a spanning window to the work area; multi-monitor
-      scenarios not verified on real hardware here.
+- [x] docs/player.md, workspace.md, workspace-format.md, monitor-layouts.md
+- [x] Update playback.md, testing.md, cli.md, architecture.md, AGENTS.md layout list, README
+- [x] Known limits documented in workspace.md (KDE work-area clamp, multi-monitor not verified
+      on real hardware).
 - [ ] Walk through the 26-step acceptance scenario, note results here.
 
 ## Notes

@@ -40,6 +40,32 @@ Requirements: `ffmpeg` and `ffprobe` in `PATH`. Everything is generated under `t
 7. **External edits**: hand-edited block range is used; hand-added sequence entry is used; hand
    comments survive application saves; a block and timeline written from scratch validate and
    export; a reference to an unknown block is detected.
-8. **Cancellation**: SIGINT during export exits 4 and leaves no output or `.part` file.
+8. **Cancellation**: SIGINT during export exits 4 and leaves no output or `.part` file; ffmpeg
+   does not outlive a killed editor (`PR_SET_PDEATHSIG`).
+9. **Export safety**: a timeline exported in parts (`--max-inputs 1` and `2`) has the same frame
+   count, durations, colours, audio placement and A/V sync as a single run, regular frame
+   timestamps across the joins, and no leftover parts; the memory sentinel (`--memory-limit 1`)
+   stops the export with exit 4 and a message.
+10. **Frames and A/B blocks**: exact frame numbers for constant and variable frame rate files
+    (`vfr.mp4`), timeline times resolved to their media, `block from-range` on media and across
+    timeline entries, and the export of those blocks.
+11. **Workspace CLI**: players, monitors, layouts (built-in and hand-written), presets, validation
+    of a player with an unknown source (kept, not dropped), comments in hand-written files
+    surviving saves.
+
+`bin/test_engine` also covers the viewport math (fit modes, crop, zoom at a point, pan),
+monitor geometry (negative coordinates, stacked monitors, a window smaller than requested,
+matching and recovery of monitors), layouts and slots, sources, blocks from ranges, and the
+workspace round trip with presets and validation. `bin/test_player` covers independent players,
+volume and mute, A/B loops at 1× and 2×, duplication and resource release.
+
+## GUI smoke test
+
+`make test-gui` opens the editor on the test project with an empty workspace and runs a scripted
+session: the default windows are created, the timeline plays, a second player opens on the
+selected block, A/B is marked with repeat, and the main monitor gets the `grid_2x2` layout with
+the windows docked. It saves a screenshot (`tst/work/gui.png`) and checks the workspace files:
+the default player shows the timeline, the second player has its A/B repeat, the timeline window
+is linked to its player, and the front player is docked in the first slot.
 
 `make test` fails if any check fails; output lists every check as `ok` or `FAIL`.

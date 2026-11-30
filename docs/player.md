@@ -1,0 +1,128 @@
+# Players
+
+The editor can show up to 10 players at once. Each one is an independent window that shows a
+**source**: a media file, a block, or a timeline. Players share nothing except the read-only
+source files: each has its own decoders, buffers, clock, audio stream, volume, speed and A/B
+range (see [playback.md](playback.md#several-players)).
+
+## Opening players
+
+- **Window > New player** (`Ctrl+N`): a new player with the selected block, else the selected
+  media, else the current timeline.
+- **Dup** on a player's title bar: a copy with the same source, position, A/B, viewport and mode.
+- Clicking a media or block in the library loads it into the **active player**. The active player
+  is the last player window you clicked; its title starts with `*`. Keyboard shortcuts act on it.
+- The timeline window drives one player (`[timeline] player` in its window file). Clicking the
+  ruler or an entry switches that player to the timeline if it shows something else.
+- Closing a player window (its `x`) stops its decoders, frees its audio stream and removes its
+  file from `workspace/players/`.
+
+## Modes
+
+The title-bar button switches between:
+
+- **Compact**: picture, play/pause, position bar and time. For watching.
+- **Edit**: adds the A/B line, exact frame number, and two rows of controls:
+
+| Row 1 | |
+|---|---|
+| `\|<` `<` Play `>` `>\|` | Start (A when repeating), frame back, play/pause, frame forward, end |
+| A, B | Mark A at the shown frame; mark B at the end of the shown frame |
+| Repeat | Loop A..B (A inclusive, B exclusive). With only A or B set, the other end is the start/end of the source |
+| Clear | Forget A and B |
+| Blocks | Create blocks from A..B (below) |
+
+| Row 2 | |
+|---|---|
+| Vol -, Vol + | Volume 0–200 % in steps of 10 % |
+| Mute | Silence this player only |
+| Slower, Faster | Halve/double the speed (0.25×–4×, pitch kept) |
+| Copy info | Copy the exact frame description to the clipboard |
+| Fit | Cycle `contain` (whole picture), `cover` (fill, edges cut), `original` (1:1 pixels) |
+| Crop / Uncrop | Arm crop drawing, or remove the crop |
+| Reset view | Zoom 100 %, centred, `contain` |
+| Timeline | Show the current timeline in this player |
+
+## A/B and blocks
+
+A and B are times of the player's source: media time, time inside the block, or timeline time.
+Marking the same frame as A and B selects exactly that frame. **Blocks** (`B`) creates:
+
+- one block for a media or block source, a new range of the same media;
+- one block per timeline entry the range crosses for a timeline source, each a range of that
+  entry's media. Fragments shorter than 40 ms are skipped.
+
+The source is never changed. New blocks are named `<block or media>_ab` (made unique).
+The CLI does the same: `video block from-range TYPE ID A B`.
+
+## Frame information
+
+**Copy info** (`Ctrl+C`) puts an INI text on the clipboard:
+
+```ini
+[frame]
+media=cam_one
+file=footage/cam one.mp4
+timestamp_ms=1000
+pts_time=1.000000
+frame_index=30
+frame_index_exact=true
+requested_ms=1000
+fps=30/1
+width=640
+height=360
+
+[source]
+type=timeline
+id=main
+timeline_ms=3500
+block=intro
+entry=2
+```
+
+Frame numbers come from the media's real packet timestamps (read once with ffprobe in the
+background and shared by all players), so they are exact for variable frame rate files. While the
+index is being built, `frame_index=unknown` and `frame_index_exact=false`. `[source]` appears
+for blocks and timelines; `entry` is 1-based. The CLI prints the same text:
+`video frame TYPE ID TIME`.
+
+## Viewport
+
+| Action | Effect |
+|---|---|
+| Mouse wheel over the picture | Zoom at the cursor (10 %–3200 %) |
+| Right or middle drag | Pan |
+| Double click | Reset zoom and pan |
+| Crop, then drag a rectangle | Show only that part of the picture (stored normalized to the source picture) |
+
+The viewport only changes what the player shows. Media, blocks and exports never change.
+
+## Shortcuts (active player)
+
+| Key | |
+|---|---|
+| `Space` | Play/pause |
+| `←` `→` | Frame step; with `Shift`, one second |
+| `Home` `End` | Start, end |
+| `I` `O` | Mark A, B |
+| `R` | Repeat A..B |
+| `B` | Blocks from A..B |
+| `M` | Mute |
+| `[` `]` | Half/double speed |
+| `0` | Reset view |
+| `Ctrl+C` | Copy frame info |
+| `Ctrl+N` | New player |
+
+## Audio mix
+
+Every player has its own audio stream and its own volume and mute. When several players are
+audible, each is multiplied by `1/sqrt(n)` (n = audible players) so the mix does not clip; the
+Workspace panel shows the current factor.
+
+## Performance
+
+- At most 10 players (Broky has 16 windows; library, inspector, timeline and the workspace panel
+  use the rest).
+- Pictures are decoded at most at 960×540, or 640×360 when more than 4 players are open.
+- A frame is uploaded to the GPU only when a new one is ready.
+- Frame indexes are built once per file on one background thread and kept for the session.

@@ -22,7 +22,7 @@ else the nearest directory containing `project.ini`, searching upward from the c
 | 0 | Success |
 | 1 | Operation failed: not found, invalid value, refused operation, I/O error |
 | 2 | Usage error: unknown command or option, wrong arguments |
-| 3 | `project validate` found problems |
+| 3 | `project validate` or `workspace validate` found problems |
 | 4 | Export failed or was cancelled (Ctrl+C) |
 
 Errors go to stderr as `video: <message>`.
@@ -59,6 +59,7 @@ Media IDs are derived from file names (`My Camera 01.MP4` → `my_camera_01`) an
 | `block duplicate ID NEW_ID` | Independent copy |
 | `block trim ID START END` | Change the range. Affects **every** timeline entry using the block |
 | `block split ID AT [FIRST SECOND]` | Create two new blocks `[start, AT)` and `[AT, end)`. `AT` is a source time. The original block is not changed. Default IDs: `ID_a`, `ID_b` |
+| `block from-range TYPE ID A B [--name NAME]` | Blocks from the range `[A, B)` of a `media`, `block` or `timeline` (times of that source): one block, or one per timeline entry crossed. The source does not change. IDs `<base>_ab` |
 | `block delete ID [--force]` | Delete the definition. Refused while timelines use it; `--force` also removes those entries |
 
 ## Timelines
@@ -100,10 +101,39 @@ video export TIMELINE [OUTPUT] [--width W] [--height H] [--fps F] [--crf N] [--p
   prints `# step K of N` before each command.
 - The ffmpeg log is kept in `cache/export.log`.
 
+## Frames
+
+```text
+video frame TYPE ID TIME
+```
+
+Prints the exact frame at `TIME` of a `media`, `block` or `timeline` as INI text, the same text
+the GUI copies with **Copy info** (format in [player.md](player.md#frame-information)). The frame
+number comes from the media's real timestamps, so it is exact for variable frame rates.
+
+## Workspace
+
+The GUI's windows, players, monitors and layouts ([workspace-format.md](workspace-format.md)).
+These commands edit the files; an open editor reloads them within a second.
+
+| Command | Description |
+|---|---|
+| `workspace show` | One line per monitor and window |
+| `workspace validate` | Unknown sources, invalid A/B, unknown monitors/layouts/slots; exit 3 when problems are found |
+| `workspace layouts` | Built-in and custom layouts with their slots |
+| `workspace add-player TYPE ID [--id ID] [--at TIME] [--mode compact\|edit] [--monitor ID] [--slot SLOT] [--volume V] [--a TIME --b TIME [--repeat]]` | New player window showing a media, block or timeline |
+| `workspace remove WINDOW_ID` | Remove a window (its file is deleted) |
+| `workspace set KEY VALUE` | `name`, `desktop_mode`, `restore_playback` |
+| `workspace monitor ID KEY VALUE` | `name`, `layout`, `enabled`, `x`, `y`, `width`, `height` |
+| `workspace preset list` / `save NAME` / `load NAME` | Named snapshots in `workspace/presets/NAME/`; `load` replaces the active workspace |
+
+`--preset NAME` on `show`, `validate`, `add-player`, `remove`, `set` and `monitor` works on that
+preset instead of the active workspace.
+
 ## GUI
 
-`video gui [PROJECT_DIR]` opens the graphical editor. See the [README](../README.md#gui) for its
-controls.
+`video gui [PROJECT_DIR]` opens the graphical editor. See the [README](../README.md#gui),
+[player.md](player.md) and [workspace.md](workspace.md).
 
 ## Example session
 

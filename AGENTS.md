@@ -14,10 +14,13 @@ Commit and push every completed change (after `make test` passes), in small focu
 
 ## Layout
 
-- `src/` engine (`util ini media block timeline project ffmpeg`), `player.c`, `cli.c`, `gui.c`, `main.c`
+- `src/` engine (`util ini media block timeline project ffmpeg source frames viewport layout workspace`),
+  `player.c`, `cli.c`, `gui.c`, `main.c`
 - `tst/` `test_engine.c`, `test_player.c`, `run_tests.sh` (functional, verifies exports with ffprobe)
 - `lib/broky/` vendored Broky, unchanged. Only `src/gui.c` includes it
-- `docs/` details: architecture, project-format, ffmpeg, playback, cli, testing
+- `docs/` details: architecture, project-format, ffmpeg, playback, player, workspace,
+  workspace-format, monitor-layouts, cli, testing
+- `PROGRESS.md` status of the multi-player workspace work; update it with each step
 
 ## Rules
 
@@ -31,4 +34,5 @@ Commit and push every completed change (after `make test` passes), in small focu
 - Style follows Broky: `Module_Function`, `lower_snake_case` variables, brace on its own line for
   functions, `// > SECTION` / `// < SECTION` markers, readable step-by-step code.
 - Do not invent Broky APIs: read `lib/broky/gui/*.h`. Do not modify Broky.
-- Update `docs/project-format.md` and `docs/cli.md` when the format or commands change.
+- Update `docs/project-format.md` and `docs/cli.md` when the format or commands change, and
+  `docs/workspace-format.md` when workspace files change.

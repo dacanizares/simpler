@@ -10,9 +10,12 @@ a small engine that edits those files, a CLI and a GUI that call the engine, and
                |               |   \
                v               v    v
         +-----------------------------+   +-----------+
-        | engine                      |   | player.c  |  threads + ffmpeg pipes
-        | project.c  media.c  block.c |   +-----+-----+
+        | engine                      |   | player.c  |  threads + ffmpeg pipes,
+        | project.c  media.c  block.c |   +-----+-----+  one instance per player
         | timeline.c  ini.c  util.c   |         |
+        | source.c  frames.c          |         |
+        | viewport.c layout.c         |         |
+        | workspace.c                 |         |
         +--------------+--------------+         |
                        |                        |
                        v                        v
@@ -21,7 +24,7 @@ a small engine that edits those files, a CLI and a GUI that call the engine, and
                  +-----------+          +---------------+
                        |
                        v
-               project directory (INI files)
+               project directory (INI files, workspace/ for the GUI layout)
 ```
 
 ## Modules
@@ -34,14 +37,21 @@ a small engine that edits those files, a CLI and a GUI that call the engine, and
 | `block.c` | Block INIs and operations: create, rename, duplicate, trim, split, delete, reference counts |
 | `timeline.c` | Timeline INIs, entry operations, duration, timestamp resolution, segment list for export |
 | `project.c` | Create/open/reload a project directory, validation, change signature |
-| `ffmpeg.c` | Subprocess spawning, ffprobe parsing, frame extraction, export compiler and runner |
-| `player.c` | Threaded playback of a segment list (see [playback.md](playback.md)) |
+| `ffmpeg.c` | Subprocess spawning, ffprobe parsing, frame extraction, export compiler and runner (parts, memory sentinel) |
+| `source.c` | What a player shows (media, block, timeline): segments, time resolution, blocks from A/B ranges |
+| `frames.c` | Exact frame index from packet timestamps, shared background cache, frame info text |
+| `viewport.c` | Player picture placement: fit, zoom, pan, crop (pure math) |
+| `layout.c` | Monitors, desktop/canvas coordinates, monitor matching, layouts and slots (pure geometry) |
+| `workspace.c` | Workspace files: windows, players, monitors, layouts, presets, validation |
+| `player.c` | Threaded playback of a segment list; independent instances (see [playback.md](playback.md)) |
 | `cli.c` | Argument parsing and output for every engine operation |
-| `gui.c` | Editor window: panels, timeline view, drag and drop, dialogs |
+| `gui.c` | Broky windows (library, inspector, timeline, players, workspace panel), docking, desktop mode, dialogs |
 | `main.c` | `video gui ...` opens the GUI, anything else is the CLI |
 
-The engine (`util ini media block timeline project ffmpeg`) does not depend on raylib and is
-linked on its own into `bin/test_engine`.
+The engine (`util ini media block timeline project ffmpeg source frames viewport layout
+workspace`) does not depend on raylib and is linked on its own into `bin/test_engine`. The GUI
+feeds monitor geometry and mouse positions into `layout.c` and `viewport.c`, so all of that math
+is tested without a display.
 
 ## Decisions
 
@@ -64,6 +74,10 @@ linked on its own into `bin/test_engine`.
 - **No shell.** All subprocesses are argv arrays (see [ffmpeg.md](ffmpeg.md)).
 - **Errors** are returned as `false` plus a message in a per-thread buffer (`Error_Get()`), so
   background threads cannot overwrite the GUI's message.
+- **Workspace apart from the project.** Window placement, players and layouts live in
+  `workspace/` ([workspace.md](workspace.md)), never in media, block or timeline files, so
+  arranging the screen never changes the video. The GUI keeps saved state in `Workspace` and
+  runtime state (Broky window, player, texture) in its own table, matched by window id.
 - **Broky usage.** Standard controls (buttons, inputs, menus/overlays, grid layout) are Broky's,
   unchanged and vendored in `lib/broky`. The video image, scrub bar and timeline are drawn with
   raylib directly. Dialogs disable the controls behind them by setting Broky's "window action in

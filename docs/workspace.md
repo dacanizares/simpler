@@ -1,0 +1,71 @@
+# Workspace
+
+The workspace is how the editor looks: which windows are open, where, what each player shows,
+the timeline zoom, the monitors and their layouts. It is stored next to the project in
+`workspace/`, separate from media, blocks and timelines, as plain INI files
+([workspace-format.md](workspace-format.md)).
+
+## Windows
+
+Every panel is a window inside the editor: **Library**, **Inspector**, **Timeline** (with the
+toolbar), the **Workspace panel**, and any number of **players** ([player.md](player.md)).
+Windows are moved by their title bar and resized from their bottom edge. **Window** in the menu
+bar opens players and toggles the panels. The first time a project is opened the editor creates
+library, player, inspector and timeline in the classic arrangement.
+
+Title-bar buttons:
+
+- **Max** fills the window's monitor area; again (or moving the window) restores it.
+- **Compact/Edit** and **Dup** on players.
+- `x` closes the window; its file is removed from the workspace.
+
+## Saving
+
+- Changes are saved automatically about 0.8 s after the last change, never while a mouse button
+  is down, and when the editor closes. Files are written atomically; unknown keys and comments
+  survive.
+- Player positions and play state are saved with every save. With **Resume playing players on
+  open** (Workspace panel, `restore_playback=true`), players that were playing start again.
+- The editor checks the workspace files every second. When they change on disk (a script, an
+  agent, `video workspace ...`, git), it reloads them. If you had changed something in the last
+  second, that change is not saved and the status bar says so.
+- Files that cannot be read, or that name unknown sources, monitors, layouts or slots, are
+  reported and left untouched (`video workspace validate`).
+
+## Presets
+
+A preset is a named snapshot of the workspace in `workspace/presets/<name>/`, with the same
+files. **Save preset** (Window menu or Workspace panel) writes one; **Load** in the Workspace
+panel replaces the active workspace with it. Presets change only when saved explicitly; the
+autosave never touches them.
+
+## Desktop mode
+
+**Desktop mode** (Window menu or Workspace panel) turns the editor into one borderless window
+that covers every monitor marked **Used**. Each monitor is then a region: windows belong to the
+monitor they overlap most and are stored relative to it, so they keep their place when monitors
+are rearranged. The menu bar and status bar stay on the monitor the editor was on.
+Leaving desktop mode restores the normal window's position and size.
+
+Monitors are checked every 2 seconds. When one disappears, its windows are shown on the main
+monitor but keep their assignment and go back when it returns. A new monitor gets a new id
+(see [monitor-layouts.md](monitor-layouts.md)).
+
+## Layouts and docking
+
+Each monitor has a layout: a set of named slots. Drag a window by its title onto the small target
+in the middle of a slot to dock it there (the targets appear while dragging; hold `Shift` to move
+without docking). Dropping on a slot that is taken swaps the two windows. Moving or resizing a
+docked window undocks it. **Dock windows** docks the floating windows of a monitor into its free
+slots, front window first. **Layout** cycles the monitor's layouts; windows in slots the new
+layout lacks stay where they are, floating.
+
+## Limitations
+
+- Desktop mode depends on the window manager accepting a window larger than one monitor. KDE
+  Plasma (X11 and XWayland) keeps windows inside the work area, so the span may be smaller than
+  requested (panels excluded); the editor uses the size it actually gets.
+- Multi-monitor behaviour was tested with synthetic monitor configurations
+  (`tst/test_engine.c`) and on a single real display; it has not been verified on a real
+  multi-monitor desk.
+- A window can be shown on one monitor at a time; there are no separate OS windows.

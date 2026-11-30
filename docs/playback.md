@@ -40,9 +40,33 @@ GUI thread    Player_Update(): presents the newest frame whose time <= clock,
   frame is shown even while paused (scrubbing). Stepping forward takes the next decoded frame.
   Stepping back seeks one frame earlier. After stepping, Play re-seeks so audio matches.
 
+## Several players
+
+Any number of `Player` instances run at the same time (the GUI allows 10), each completely
+independent:
+
+- **Audio.** raylib's audio stream callback has no user pointer, so a table of 16 slots with one
+  trampoline callback each maps every stream to its player (`PLAYER_MAX_AUDIO`). Each player has
+  its own stream; raylib mixes them. Volume (0–2), mute and the GUI's mix headroom are applied in
+  software to that player's samples, with clamping.
+- **Speed.** 0.25×–4×: the audio decoder uses an `atempo` chain (pitch kept) and video frames are
+  timed by the scaled clock. Changing speed re-seeks at the current position.
+- **A/B repeat** over `[A, B)`. The decoder threads run in passes: pass 0 from the seek point to B
+  (to the end if the point is at or after B), then passes over `[A, B)`. Stream time keeps
+  growing across passes and audio counts samples per pass with cumulative targets, so there is
+  no drift however many times it loops. A frame belongs to the loop when it starts before B.
+  `Player_SetLoop` refuses ranges shorter than a frame or outside the source.
+- **Clock.** Stream time: audio frames played, or wall time while playing without audio. Play
+  after Pause continues the same clock.
+
+`tst/test_player.c` checks independence (two players on the same file at different positions,
+pausing one), volume ratio and mute, loop frames and wrap count at 1× and 2×, duplication, and
+that 12 create/destroy cycles leave no file descriptors open.
+
 ## Preview settings
 
-- Size: the source (or timeline export) aspect ratio fitted into 960×540, never upscaled.
+- Size: the source (or timeline export) aspect ratio fitted into 960×540 (640×360 when more
+  than 4 players are open), never upscaled.
 - Frame rate: the media's rate for source/block previews, the timeline's export rate for timeline
   preview (capped at 60).
 

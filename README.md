@@ -68,34 +68,48 @@ video gui my-video
 ```
 
 ```text
-+--------------------------------------------------------+
-| File   Edit   Media   Timeline   Export                 |
-+------------+----------------------------+--------------+
-| Media      |       Video preview        | Inspector    |
-| Blocks     |       transport, IN/OUT    | Block/Media/ |
-|            |                            | Timeline     |
-+------------+----------------------------+--------------+
-| Split  Remove  Duplicate  Add Block  Zoom              |
-| ruler / timeline entries / playhead                     |
-+--------------------------------------------------------+
-| status                                       position  |
-+--------------------------------------------------------+
++----------------------------------------------------------------+
+| File  Edit  Media  Timeline  Export  Window          project    |
++-----------+-------------------------------+--------------------+
+| Library   | * player001 - timeline main   | Inspector          |
+| media     |   picture, A/B, frame number  | Block/Media/       |
+| blocks    |   transport, volume, speed    | Timeline           |
++-----------+-------------------------------+--------------------+
+| Timeline - main: Split Remove Duplicate Add Block Zoom          |
+| ruler / entries / playhead / A-B of its player                  |
++----------------------------------------------------------------+
+| status                                              position    |
++----------------------------------------------------------------+
 ```
 
+Every panel is a window: move it by its title bar, resize it from its bottom edge, **Max** fills
+the monitor. **Window** opens more players and toggles panels and the Workspace panel
+(monitors, layouts, desktop mode, presets). The arrangement is saved in `workspace/` and restored
+next time ([docs/workspace.md](docs/workspace.md)).
+
 - **Import**: Media > Import, or drop files on the window. Drop a folder to open it as a project.
-- **Make a block**: click a media to preview it, mark **In** (`I`) and **Out** (`O`), press
-  **Add Block** (`B`). In the timeline view, In/Out mark timeline time instead (shown in gold on
-  the ruler) and **Add Block** makes one block per entry the range crosses; the timeline itself
-  does not change.
+- **Players**: up to 10, each with its own source, volume, mute, speed and A/B repeat. Clicking a
+  media or block in the library loads it into the active player (title marked `*`). Players
+  switch between **Compact** and **Edit** mode on their title bar; **Dup** copies one
+  ([docs/player.md](docs/player.md)).
+- **Make blocks**: in a player mark **A** (`I`) and **B** (`O`), press **Blocks** (`B`). For a
+  timeline player it makes one block per entry the range crosses; the source does not change.
+- **Exact frames**: the player shows the real frame number; **Copy info** (`Ctrl+C`) copies the
+  frame's media, timestamp and index as text.
+- **View**: wheel zooms at the cursor, right/middle drag pans, double click resets, **Crop** shows
+  part of the picture. Only the view changes.
 - **Assemble**: drag a block from the library into the timeline, or select it and press
   **Append**. Drag entries to reorder. Drag an entry's left/right edge to trim it.
-- **Edit**: click the ruler or an entry to move the playhead; **Split** (`S`) cuts the entry under
-  the playhead; **Remove** (`Del`) removes the selected entry (the block stays); `Ctrl+D`
-  duplicates it. The inspector edits names, In/Out and export settings.
-- **Preview**: the red **View** button (`Tab`) switches between the assembled timeline and the
-  selected media/block; the red badge above the video shows which one is active. `Space` play/pause, `←`/`→` frame step, `Shift+←/→` one second, `Home`/`End`.
+- **Edit**: click the ruler or an entry to move the playhead (it drives the timeline's player);
+  **Split** (`S`) cuts the entry under the playhead; **Remove** (`Del`) removes the selected entry
+  (the block stays); `Ctrl+D` duplicates it. The inspector edits names, ranges and export settings.
+- **Keys** (active player): `Space` play/pause, `←`/`→` frame step, `Shift+←/→` one second,
+  `Home`/`End`, `R` repeat, `M` mute, `[`/`]` speed, `0` reset view, `Ctrl+N` new player.
+- **Docking**: drag a window onto the centre of a slot of its monitor's layout to dock it; a
+  taken slot swaps. **Desktop mode** spans the editor over all used monitors.
 - **Export**: Export > Export (`Ctrl+E`); progress and Cancel are in the status bar.
-- **Zoom**: `Ctrl`+wheel or `+`/`-`; wheel scrolls; **Fit** shows the whole timeline.
+- **Zoom**: `Ctrl`+wheel or `+`/`-`; wheel scrolls; **Fit** shows the whole timeline. Zoom and
+  scroll are saved.
 - `F5` reloads from disk; `F7`/`F8` change the GUI scale.
 - `video gui` without a directory opens the project in the current directory, or else the last
   opened one (stored in `~/.config/flat-video-editor/last_project`).
@@ -110,7 +124,11 @@ creates a new block, so other uses do not change; editing a block in the inspect
 - [docs/cli.md](docs/cli.md): every command, arguments and exit codes
 - [docs/architecture.md](docs/architecture.md): modules and design decisions
 - [docs/ffmpeg.md](docs/ffmpeg.md): subprocess safety and the export filter graph
-- [docs/playback.md](docs/playback.md): the player and its limitations
+- [docs/playback.md](docs/playback.md): the player engine and its limitations
+- [docs/player.md](docs/player.md): player windows, A/B, frame info, viewport, shortcuts
+- [docs/workspace.md](docs/workspace.md): windows, autosave, presets, desktop mode, docking
+- [docs/workspace-format.md](docs/workspace-format.md): workspace files, for scripts and agents
+- [docs/monitor-layouts.md](docs/monitor-layouts.md): monitors, layouts and slots
 - [docs/testing.md](docs/testing.md): what the tests cover
 
 ## Scope
