@@ -32,19 +32,25 @@ at 1080p (24 entries 2.0–2.5 GB, 72 entries 3.4 GB).
 
 ## GUI phases (spec sections)
 
-- [ ] G1 Player windows in gui.c: N Broky player windows using the new Player API; close releases
+- [x] G1 Player windows in gui.c: N Broky player windows using the new Player API; close releases
       the player; Compact/Edit mode; volume, mute, speed; frame step; copy frame info
       (SetClipboardText + Frame_FormatInfo); A/B set/clear/repeat; create blocks from A/B;
       duplicate player; per-player mix headroom.
-- [ ] G2 Viewport UI: zoom at cursor, pan drag, fit modes, crop edit, reset.
+- [x] G2 Viewport UI: zoom at cursor, pan drag, fit modes, crop edit, reset.
 - [ ] G3 Timeline: zoom and scroll persisted in the workspace, adaptive ruler steps.
-- [ ] G4 Workspace persistence in the GUI: load on start, debounced autosave, external change
-      detection (Workspace_Signature), presets save/load UI, restore playback option.
+- [~] G4 Workspace persistence in the GUI: load on start, debounced autosave, external change
+      detection (Workspace_Signature), presets save/load UI (Window menu, Workspace panel) are
+      done. Pending: a GUI toggle for `restore_playback` (the key works when set by hand).
 - [ ] G5 Desktop mode: one window spanning the enabled monitors, normal mode restore, monitor
       change recovery (MatchMonitors, keep windows of disconnected monitors).
 - [ ] G6 Docking: per-monitor layouts, dock to slot by drag, swap, maximize within monitor,
       workspace control bar (layout picker, desktop mode, presets, status).
 - [ ] G7 Performance safeguards: decode at display size, pause hidden players, limit players.
+
+GUI notes: every panel is a Broky window (`Editor_Win` runtime + `Ws_Window` saved state, looked
+up by id). `make test-gui` drives a scripted session (second player, A/B repeat) and checks the
+saved workspace files. Shortcuts act on the active player (title marked `*`): Space, arrows,
+I/O = A/B, R repeat, M mute, [ ] speed, Ctrl+C copy frame info, 0 reset view, Ctrl+N new player.
 
 ## Docs and acceptance
 

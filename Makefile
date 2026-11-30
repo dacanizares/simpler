@@ -58,8 +58,12 @@ test: bin/video bin/test_engine bin/test_player
 # Opens a window: plays the test project's timeline, saves a screenshot, quits.
 test-gui: bin/video
 	@test -d "tst/work/my video's [project]" || { echo "run 'make test' first"; exit 1; }
+	rm -rf "tst/work/my video's [project]/workspace"
 	VIDEO_GUI_AUTOTEST=$(abspath tst/work/gui.png) ./bin/video gui "tst/work/my video's [project]"
 	@test -s tst/work/gui.png && echo "ok   gui screenshot: tst/work/gui.png"
+	@grep -q "^source_type=timeline$$" "tst/work/my video's [project]/workspace/players/player001.ini" && echo "ok   gui default player shows the timeline"
+	@grep -q "^enabled=true$$" "tst/work/my video's [project]/workspace/players/player002.ini" && echo "ok   gui second player saved with A/B repeat"
+	@grep -q "^player=player001$$" "tst/work/my video's [project]/workspace/windows/timeline001.ini" && echo "ok   gui timeline window linked to its player"
 
 run: bin/video
 	./bin/video gui $(PROJECT)

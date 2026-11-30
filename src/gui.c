@@ -15,9 +15,12 @@
 #include <pthread.h>
 #include <stdarg.h>
 #include <unistd.h>
+#include "frames.h"
 #include "gui.h"
 #include "player.h"
 #include "project.h"
+#include "source.h"
+#include "workspace.h"
 
 #define EDITOR_THUMB_WIDTH      160
 #define EDITOR_THUMB_MAX        512
@@ -27,15 +30,11 @@
 #define EDITOR_TRIM_HANDLE      6.0f
 #define EDITOR_MIN_BLOCK_MS     40
 #define EDITOR_FONT             EGUI_Font_ShareTech     // Smooth TTF atlas shipped with Broky
+#define EDITOR_MAX_PLAYERS      10                      // Broky has 16 windows; 4 are panels
+#define EDITOR_SAVE_DELAY       0.8                     // Seconds of quiet before the workspace autosave
+#define EDITOR_MAX_NEW_BLOCKS   64
 
 // > TYPES
-typedef enum {
-    EPreview_None,
-    EPreview_Media,         // Player time == media time
-    EPreview_Block,         // Player time == offset inside the block
-    EPreview_Timeline       // Player time == timeline time
-} EPreview;
-
 typedef enum {
     EInspector_Block,
     EInspector_Media,
@@ -48,7 +47,8 @@ typedef enum {
     EPrompt_Import,
     EPrompt_Relink,
     EPrompt_NewTimeline,
-    EPrompt_Export
+    EPrompt_Export,
+    EPrompt_SavePreset
 } EPrompt;
 
 typedef enum {
@@ -59,8 +59,7 @@ typedef enum {
     EDrag_TrimEnd,
     EDrag_LibraryPending,
     EDrag_LibraryBlock,     // Dragging a block from the library into the timeline
-    EDrag_Playhead,
-    EDrag_Scrub
+    EDrag_Playhead
 } EDrag;
 
 typedef enum {
@@ -86,7 +85,12 @@ typedef enum {
     EAction_ZoomIn,
     EAction_ZoomOut,
     EAction_ZoomFit,
-    EAction_TogglePreview
+    EAction_NewPlayer,
+    EAction_DuplicatePlayer,
+    EAction_ToggleWindow,       // action_arg: library, inspector, timeline, panel
+    EAction_SavePreset,
+    EAction_LoadPreset,         // action_arg: preset name
+    EAction_ReloadWorkspace
 } EAction;
 
 typedef enum {
@@ -105,6 +109,31 @@ typedef struct {
     Texture2D   texture;
 } Editor_Thumb;
 
+// Runtime side of a workspace window. Everything that is saved lives in the Ws_Window of
+// ED.ws (found by id every time, since the workspace array can move); this holds what
+// cannot be saved: the Broky window, the player, its texture and mouse interactions.
+typedef struct {
+    bool        used;
+    char        id[ID_LEN];
+    EWs_Type    type;
+    int         win_id;             // Broky window id (slot + 1)
+    char        title[128];         // Broky keeps the pointer
+    Rectangle   last_shape;         // Detects moves and resizes
+    // Player windows
+    Player      *player;
+    Texture2D   texture;
+    int         image_w;            // Source picture size (1:1 zoom, crop)
+    int         image_h;
+    bool        source_dirty;       // Rebuild the segments after project edits
+    bool        scrubbing;
+    double      last_seek;
+    bool        panning;
+    bool        crop_mode;          // A left drag on the picture draws the crop
+    bool        crop_dragging;
+    Vector2     drag_from;
+    double      last_click;
+} Editor_Win;
+
 typedef struct {
     // Project
     Project     project;
@@ -118,19 +147,24 @@ typedef struct {
     char        selected_block[ID_LEN];
     int         selected_entry;         // Index in the current timeline, -1 for none
 
-    // Preview
-    Player      *player;
-    EPreview    preview;
-    char        preview_target[ID_LEN];
-    bool        preview_dirty;
-    Texture2D   frame_texture;
-    int64_t     mark_in_ms;             // Source-media times, -1 when unset
-    int64_t     mark_out_ms;
-    int64_t     tl_mark_in_ms;          // Timeline times, -1 when unset
-    int64_t     tl_mark_out_ms;
-    double      last_scrub_seek;
+    // Workspace: windows, players, layouts (saved in <project>/workspace)
+    Workspace   ws;
+    bool        has_ws;
+    char        ws_dir[PATH_LEN];
+    char        ws_layouts[PATH_LEN];
+    int64_t     ws_signature;
+    bool        ws_dirty;
+    double      ws_dirty_at;
+    double      ws_last_check;
+    Editor_Win  wins[GUI_MAX_OPEN_WINS];
+    char        active_player[ID_LEN];  // Keyboard, library clicks and Add Block act on it
+    Rectangle   region;                 // Canvas area for windows (between the bars)
+    char        monitor_id[ID_LEN];     // Monitor the editor window is on
+    float       mix_gain;
 
     // Timeline view
+    Rectangle   timeline_area;
+    double      last_scrub_seek;
     int64_t     playhead_ms;
     float       px_per_ms;
     float       scroll_ms;
@@ -400,179 +434,592 @@ static Color MediaColor(const char *media_id)
 }
 // < HELPERS
 
-// > PREVIEW
+// > WINDOWS
+static View_Rect ToView(Rectangle r)   { return (View_Rect){ r.x, r.y, r.width, r.height }; }
+static Rectangle FromView(View_Rect r) { return (Rectangle){ r.x, r.y, r.width, r.height }; }
+
+static void MarkWorkspaceDirty(void)
+{
+    ED.ws_dirty    = true;
+    ED.ws_dirty_at = GetTime();
+}
+
+static Editor_Win *Win_Find(const char *id)
+{
+    for (int i = 0; i < GUI_MAX_OPEN_WINS; i++) {
+        if (ED.wins[i].used && strcmp(ED.wins[i].id, id) == 0) return &ED.wins[i];
+    }
+    return NULL;
+}
+
+static Editor_Win *Win_ByBroky(int win_id)
+{
+    int slot = win_id - 1;
+    if (slot < 0 || slot >= GUI_MAX_OPEN_WINS || !ED.wins[slot].used) return NULL;
+    return &ED.wins[slot];
+}
+
+static Editor_Win *Win_OfType(EWs_Type type)
+{
+    for (int i = 0; i < GUI_MAX_OPEN_WINS; i++) {
+        if (ED.wins[i].used && ED.wins[i].type == type) return &ED.wins[i];
+    }
+    return NULL;
+}
+
+static Ws_Window *Win_State(const Editor_Win *win)
+{
+    return win != NULL ? Workspace_Find(&ED.ws, win->id) : NULL;
+}
+
+static int PlayerCount(void)
+{
+    int count = 0;
+    for (int i = 0; i < GUI_MAX_OPEN_WINS; i++) count += ED.wins[i].used && ED.wins[i].type == EWs_Player;
+    return count;
+}
+
+// The current window is the one under the mouse and no window is being moved or resized.
+static bool WindowPointer(Rectangle shape)
+{
+    int current = GUI_CTX.temp->window_current_id;
+    bool in_window_order = current == GUI_NO_WIN || GUI_IsCurrentWindowTarget(current);
+    return CheckCollisionPointRec(GetMousePosition(), shape) && MouseFree() && in_window_order &&
+           GUI_CTX.temp->window_current_action == EGUI_WindowAction_None;
+}
+
+static Editor_Win *ActivePlayer(void)
+{
+    Editor_Win *win = Win_Find(ED.active_player);
+    if (win != NULL && win->type == EWs_Player) return win;
+    return Win_OfType(EWs_Player);
+}
+
+static void UpdateTitle(Editor_Win *win);
+
+// The active player is marked "*" in its title.
+static void SetActivePlayer(const char *id)
+{
+    char previous[ID_LEN];
+    Util_CopyString(previous, sizeof(previous), ED.active_player);
+    Util_CopyString(ED.active_player, sizeof(ED.active_player), id);
+    Editor_Win *old_win = Win_Find(previous);
+    Editor_Win *new_win = Win_Find(id);
+    if (old_win != NULL) UpdateTitle(old_win);
+    if (new_win != NULL) UpdateTitle(new_win);
+}
+
+static void UpdateTitle(Editor_Win *win)
+{
+    Ws_Window *state = Win_State(win);
+    if (state == NULL) return;
+    if (win->type != EWs_Player) {
+        const char *names[] = { "Player", "Library", "Inspector", "Timeline", "Workspace" };
+        Util_CopyString(win->title, sizeof(win->title), names[win->type]);
+        if (win->type == EWs_Timeline && ED.timeline_id[0]) snprintf(win->title, sizeof(win->title), "Timeline - %s", ED.timeline_id);
+        return;
+    }
+    const Ws_Player *p = &state->player;
+    bool active = strcmp(ED.active_player, win->id) == 0;
+    if (p->source_type == ESource_None) snprintf(win->title, sizeof(win->title), "%s%s - empty", active ? "* " : "", win->id);
+    else snprintf(win->title, sizeof(win->title), "%s%s - %s %s", active ? "* " : "", win->id, Source_Name(p->source_type), p->source);
+}
+// < WINDOWS
+
+// > PLAYERS
 static void FitPreviewSize(int source_w, int source_h, int *out_w, int *out_h)
 {
+    // Performance safeguard: with many players each one decodes a smaller picture.
+    int max_w = PlayerCount() > 4 ? EDITOR_PREVIEW_MAX_W * 2 / 3 : EDITOR_PREVIEW_MAX_W;
+    int max_h = PlayerCount() > 4 ? EDITOR_PREVIEW_MAX_H * 2 / 3 : EDITOR_PREVIEW_MAX_H;
     if (source_w <= 0 || source_h <= 0) { source_w = 16; source_h = 9; }
     double ratio = (double)source_w / (double)source_h;
-    int w = EDITOR_PREVIEW_MAX_W, h = (int)(EDITOR_PREVIEW_MAX_W / ratio);
-    if (h > EDITOR_PREVIEW_MAX_H) { h = EDITOR_PREVIEW_MAX_H; w = (int)(EDITOR_PREVIEW_MAX_H * ratio); }
+    int w = max_w, h = (int)(max_w / ratio);
+    if (h > max_h) { h = max_h; w = (int)(max_h * ratio); }
     if (source_w < w && source_h < h) { w = source_w; h = source_h; }
     *out_w = w & ~1;
     *out_h = h & ~1;
 }
 
-static Ffmpeg_Segment SegmentFor(const Media *media, int64_t start_ms, int64_t end_ms)
+// Rebuilds the player from its saved source: segments, speed, volume, A/B repeat, position.
+static void PlayerWin_Apply(Editor_Win *win, int64_t seek_ms, bool play)
 {
-    Ffmpeg_Segment segment = { 0 };
-    Util_CopyString(segment.path, sizeof(segment.path), media->path);
-    segment.start_ms  = start_ms;
-    segment.end_ms    = end_ms;
-    segment.has_video = media->has_video && !media->missing;
-    segment.has_audio = media->has_audio && !media->missing;
-    return segment;
+    Ws_Window *state = Win_State(win);
+    if (state == NULL || win->player == NULL) return;
+    Ws_Player *p = &state->player;
+    win->source_dirty = false;
+    Source_Info info;
+    if (p->source_type == ESource_None || !Source_Build(&ED.project, p->source_type, p->source, &info)) {
+        Player_Clear(win->player);
+        UpdateTitle(win);
+        return;
+    }
+    Player_Config config = { .fps = Ffmpeg_ParseRational(info.fps), .audio_output = true };
+    FitPreviewSize(info.width, info.height, &config.width, &config.height);
+    if (config.fps <= 0 || config.fps > 60) config.fps = 30;
+    Player_SetSource(win->player, info.segments, info.count, config);
+    win->image_w = info.width > 0 ? info.width : config.width;
+    win->image_h = info.height > 0 ? info.height : config.height;
+    Source_Free(&info);
+
+    Player_SetSpeed(win->player, p->speed > 0 ? p->speed : 1.0);
+    Player_SetVolume(win->player, p->volume);
+    Player_SetMuted(win->player, p->muted);
+    if (p->a_ms >= 0 && p->b_ms > p->a_ms && !Player_SetLoop(win->player, p->a_ms, p->b_ms, p->repeat)) p->repeat = false;
+    if (seek_ms > 0) Player_Seek(win->player, seek_ms);
+    if (play) Player_Play(win->player);
+    UpdateTitle(win);
 }
 
-// Missing media plays as black + silence so the rest of the timeline can still be previewed.
-static int BuildTimelineSegments(Timeline *timeline, Ffmpeg_Segment **out)
+static void PlayerWin_SetSource(Editor_Win *win, ESource type, const char *id, int64_t seek_ms)
 {
-    *out = calloc((size_t)(timeline->entry_count > 0 ? timeline->entry_count : 1), sizeof(Ffmpeg_Segment));
-    int count = 0;
-    for (int i = 0; i < timeline->entry_count; i++) {
-        Block *block = Block_Find(&ED.project, timeline->entries[i]);
-        if (block == NULL || Block_Duration(block) <= 0) continue;
-        Media *media = Media_Find(&ED.project, block->media_id);
-        if (media == NULL) {
-            (*out)[count++] = (Ffmpeg_Segment){ .start_ms = block->start_ms, .end_ms = block->end_ms };
-            continue;
-        }
-        (*out)[count++] = SegmentFor(media, block->start_ms, block->end_ms);
+    Ws_Window *state = Win_State(win);
+    if (state == NULL) return;
+    Ws_Player *p = &state->player;
+    bool same = p->source_type == type && strcmp(p->source, id) == 0;
+    if (!same) {
+        // A/B are times of the old source: they mean nothing for the new one.
+        p->a_ms = p->b_ms = -1;
+        p->repeat = false;
+    }
+    p->source_type = type;
+    Util_CopyString(p->source, sizeof(p->source), id);
+    PlayerWin_Apply(win, seek_ms, false);
+    MarkWorkspaceDirty();
+}
+
+static void UploadFrame(Editor_Win *win)
+{
+    int width = 0, height = 0;
+    const unsigned char *pixels = Player_Frame(win->player, &width, &height, NULL);
+    if (pixels == NULL) return;
+    bool size_changed = win->texture.id == 0 || win->texture.width != width || win->texture.height != height;
+    if (size_changed) {
+        if (win->texture.id != 0) UnloadTexture(win->texture);
+        Image image = { .data = (void *)pixels, .width = width, .height = height, .mipmaps = 1, .format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 };
+        win->texture = LoadTextureFromImage(image);
+        SetTextureFilter(win->texture, TEXTURE_FILTER_BILINEAR);
+    } else {
+        UpdateTexture(win->texture, pixels);
+    }
+}
+
+// A/B: A is the shown frame's start, B the end of the shown frame (B is exclusive), so marking
+// the same frame twice selects exactly that frame.
+static void PlayerWin_Mark(Editor_Win *win, bool is_a)
+{
+    Ws_Window *state = Win_State(win);
+    if (state == NULL || !Player_HasSource(win->player)) return;
+    Ws_Player *p = &state->player;
+    int64_t position = Player_Position(win->player);
+    int64_t frame    = (int64_t)llround(Player_FrameMs(win->player));
+    int64_t duration = Player_Duration(win->player);
+    if (is_a) p->a_ms = position;
+    else      p->b_ms = position + frame < duration ? position + frame : duration;
+    if (p->a_ms >= 0 && p->b_ms >= 0 && p->b_ms <= p->a_ms) {
+        // Marking B before A (or A after B) starts a new range at this point.
+        if (is_a) p->b_ms = -1; else p->a_ms = -1;
+    }
+    if (p->repeat) {
+        bool ok = p->a_ms >= 0 && p->b_ms > p->a_ms && Player_SetLoop(win->player, p->a_ms, p->b_ms, true);
+        if (!ok) { p->repeat = false; Player_SetLoop(win->player, 0, 1, false); }
+    }
+    char text[32];
+    FormatShort(text, sizeof(text), is_a ? p->a_ms : p->b_ms);
+    SetStatus(false, "%s: %s = %s. Press Make Blocks (B) to create blocks from A..B.", win->id, is_a ? "A" : "B", text);
+    MarkWorkspaceDirty();
+}
+
+static void PlayerWin_ToggleRepeat(Editor_Win *win)
+{
+    Ws_Window *state = Win_State(win);
+    if (state == NULL) return;
+    Ws_Player *p = &state->player;
+    int64_t duration = Player_Duration(win->player);
+    int64_t a = p->a_ms >= 0 ? p->a_ms : 0;
+    int64_t b = p->b_ms >= 0 ? p->b_ms : duration;
+    if (!p->repeat && !Player_SetLoop(win->player, a, b, true)) {
+        SetStatus(true, "Repeat: %s", Error_Get());
+        return;
+    }
+    if (p->repeat) Player_SetLoop(win->player, a, b, false);
+    p->repeat = !p->repeat;
+    if (p->repeat) { p->a_ms = a; p->b_ms = b; }
+    MarkWorkspaceDirty();
+}
+
+static void PlayerWin_ClearMarks(Editor_Win *win)
+{
+    Ws_Window *state = Win_State(win);
+    if (state == NULL) return;
+    state->player.a_ms = state->player.b_ms = -1;
+    state->player.repeat = false;
+    Player_SetLoop(win->player, 0, 1, false);
+    MarkWorkspaceDirty();
+}
+
+// Copies the exact frame description (INI text, see docs/player.md) to the clipboard.
+static void PlayerWin_CopyFrameInfo(Editor_Win *win)
+{
+    Ws_Window *state = Win_State(win);
+    if (state == NULL || !Player_HasSource(win->player)) { SetStatus(true, "Copy frame: the player is empty"); return; }
+    const Ws_Player *p = &state->player;
+    int64_t position = Player_Position(win->player);
+    Source_Position where;
+    if (!Source_Resolve(&ED.project, p->source_type, p->source, position, &where) || where.media == NULL) {
+        SetStatus(true, "Copy frame: %s", Error_Get());
+        return;
+    }
+    bool failed = false;
+    const Frame_Index *index = Frame_CacheGet(where.media->path, &failed);
+    Frame_Info info;
+    if (!Frame_Describe(&ED.project, p->source_type, p->source, position, index, &info)) { SetStatus(true, "Copy frame: %s", Error_Get()); return; }
+    char *text = Frame_FormatInfo(&info);
+    SetClipboardText(text);
+    free(text);
+    if (info.exact) SetStatus(false, "Copied frame %d of %s (%lld ms) to the clipboard", info.frame_index, info.media_id, (long long)llround(info.pts_ms));
+    else SetStatus(false, "Copied frame info of %s at %lld ms (frame index %s: not exact)", info.media_id, (long long)info.source_ms,
+                   failed ? "unavailable" : "still being built");
+}
+
+static void SyncPlayerState(Editor_Win *win)
+{
+    Ws_Window *state = Win_State(win);
+    if (state == NULL || win->player == NULL) return;
+    state->player.position_ms = Player_Position(win->player);
+    state->player.playing     = Player_IsPlaying(win->player);
+}
+// < PLAYERS
+
+// > WORKSPACE RUNTIME
+static void DrawWindowContents(GUI_Window *window);
+
+static Rectangle WinRegion(const Ws_Window *state)
+{
+    (void)state;
+    return ED.region;
+}
+
+static void ApplyWindowShape(Editor_Win *win)
+{
+    Ws_Window *state   = Win_State(win);
+    GUI_Window *window = GUI_GetWindow(win->win_id);
+    if (state == NULL || window == NULL) return;
+    View_Rect rect = state->maximized ? View_FullRect() : state->rect;
+    window->shape   = FromView(Layout_FromNormalized(rect, ToView(WinRegion(state))));
+    win->last_shape = window->shape;
+}
+
+// Opens the runtime side (Broky window, player) of an existing workspace window.
+static Editor_Win *OpenEditorWin(const char *id)
+{
+    Ws_Window *state = Workspace_Find(&ED.ws, id);
+    if (state == NULL) return NULL;
+    if (state->type == EWs_Player && PlayerCount() >= EDITOR_MAX_PLAYERS) {
+        SetStatus(true, "At most %d players can be open; '%s' stays in the workspace files", EDITOR_MAX_PLAYERS, id);
+        return NULL;
+    }
+    if (state->type != EWs_Player && Win_OfType(state->type) != NULL) return NULL;   // One of each panel
+    int slot = -1;
+    for (int i = 0; i < GUI_MAX_OPEN_WINS && slot < 0; i++) {
+        if (!ED.wins[i].used && GUI_GetWindow(i + 1) == NULL) slot = i;
+    }
+    if (slot < 0) { SetStatus(true, "No room for another window"); return NULL; }
+
+    Editor_Win *win = &ED.wins[slot];
+    *win = (Editor_Win){ .used = true, .type = state->type, .win_id = slot + 1 };
+    Util_CopyString(win->id, sizeof(win->id), id);
+    if (win->type == EWs_Player) win->player = Player_Create();
+    UpdateTitle(win);
+    GUI_OpenWindow(win->win_id, win->title, EGUI_ThemeColor_Gray, NULL, false, DrawWindowContents);
+    ApplyWindowShape(win);
+    if (win->type == EWs_Player) {
+        const Ws_Player *p = &state->player;
+        PlayerWin_Apply(win, p->position_ms, ED.ws.restore_playback && p->playing);
+    }
+    return win;
+}
+
+static void ReleaseEditorWin(Editor_Win *win)
+{
+    if (win->player != NULL) Player_Destroy(win->player);
+    if (win->texture.id != 0) UnloadTexture(win->texture);
+    if (GUI_GetWindow(win->win_id) != NULL) GUI_RemoveWindow(win->win_id);
+    *win = (Editor_Win){ 0 };
+}
+
+static void CloseAllWindows(void)
+{
+    for (int i = 0; i < GUI_MAX_OPEN_WINS; i++) {
+        if (ED.wins[i].used) ReleaseEditorWin(&ED.wins[i]);
+    }
+}
+
+static Editor_Win *AddWindow(EWs_Type type, View_Rect rect)
+{
+    Ws_Window *state = Workspace_Add(&ED.ws, type, NULL);
+    if (state == NULL) { SetStatus(true, "%s", Error_Get()); return NULL; }
+    state->rect = rect;
+    Util_CopyString(state->monitor, sizeof(state->monitor), ED.monitor_id);
+    char id[ID_LEN];
+    Util_CopyString(id, sizeof(id), state->id);
+    Editor_Win *win = OpenEditorWin(id);
+    if (win == NULL) { Workspace_Remove(&ED.ws, id); return NULL; }
+    GUI_ForceZindex(win->win_id);
+    MarkWorkspaceDirty();
+    return win;
+}
+
+// Next free spot for a new player: cascade from the centre of the region.
+static View_Rect NewPlayerRect(void)
+{
+    int n = PlayerCount();
+    float offset = 0.03f * (float)(n % 8);
+    return (View_Rect){ 0.25f + offset, 0.08f + offset, 0.45f, 0.5f };
+}
+
+static Editor_Win *TimelineWindowPlayer(bool create);
+
+static void CreateDefaultWindows(void)
+{
+    AddWindow(EWs_Library,   (View_Rect){ 0.0f,  0.0f,  0.2f,  0.62f });
+    Editor_Win *player = AddWindow(EWs_Player, (View_Rect){ 0.2f, 0.0f, 0.55f, 0.62f });
+    AddWindow(EWs_Inspector, (View_Rect){ 0.75f, 0.0f,  0.25f, 0.62f });
+    AddWindow(EWs_Timeline,  (View_Rect){ 0.0f,  0.62f, 1.0f,  0.38f });
+    Timeline *timeline = CurrentTimeline();
+    if (player != NULL && timeline != NULL) {
+        Win_State(player)->player.edit_mode = true;
+        SetActivePlayer(player->id);
+        TimelineWindowPlayer(false);
+        PlayerWin_SetSource(player, ESource_Timeline, timeline->id, 0);
+    }
+}
+
+// Monitors as raylib reports them (desktop coordinates).
+static int DetectMonitors(Layout_Monitor *out)
+{
+    int count = GetMonitorCount();
+    if (count > LAYOUT_MAX_MONITORS) count = LAYOUT_MAX_MONITORS;
+    for (int i = 0; i < count; i++) {
+        Vector2 position = GetMonitorPosition(i);
+        out[i] = (Layout_Monitor){ .index = i, .connected = true, .enabled = true };
+        Util_CopyString(out[i].name, sizeof(out[i].name), GetMonitorName(i));
+        out[i].desktop = (View_Rect){ position.x, position.y, (float)GetMonitorWidth(i), (float)GetMonitorHeight(i) };
     }
     return count;
 }
 
-static void SetPlayerSource(Ffmpeg_Segment *segments, int count, int source_w, int source_h, double fps, int64_t seek_ms)
+static void RefreshMonitors(void)
 {
-    Player_Config config = { .fps = fps, .audio_output = true };
-    FitPreviewSize(source_w, source_h, &config.width, &config.height);
-    if (config.fps <= 0 || config.fps > 60) config.fps = 30;
-    Player_SetSource(ED.player, segments, count, config);
-    if (seek_ms > 0) Player_Seek(ED.player, seek_ms);
-}
-
-static void PreviewMedia(const char *media_id, int64_t seek_ms)
-{
-    Media *media = Media_Find(&ED.project, media_id);
-    if (media == NULL) return;
-    Ffmpeg_Segment segment = SegmentFor(media, 0, media->duration_ms > 0 ? media->duration_ms : 1000);
-    SetPlayerSource(&segment, 1, media->width, media->height, Ffmpeg_ParseRational(media->fps), seek_ms);
-    ED.preview = EPreview_Media;
-    Util_CopyString(ED.preview_target, sizeof(ED.preview_target), media_id);
-    ED.mark_in_ms = ED.mark_out_ms = -1;
-}
-
-static void PreviewBlock(const char *block_id, int64_t seek_ms)
-{
-    Block *block = Block_Find(&ED.project, block_id);
-    Media *media = block != NULL ? Media_Find(&ED.project, block->media_id) : NULL;
-    if (block == NULL || media == NULL || Block_Duration(block) <= 0) return;
-    Ffmpeg_Segment segment = SegmentFor(media, block->start_ms, block->end_ms);
-    SetPlayerSource(&segment, 1, media->width, media->height, Ffmpeg_ParseRational(media->fps), seek_ms);
-    ED.preview = EPreview_Block;
-    Util_CopyString(ED.preview_target, sizeof(ED.preview_target), block_id);
-    ED.mark_in_ms  = block->start_ms;
-    ED.mark_out_ms = block->end_ms;
-}
-
-static void PreviewTimeline(int64_t seek_ms)
-{
-    Timeline *timeline = CurrentTimeline();
-    if (timeline == NULL) return;
-    Ffmpeg_Segment *segments = NULL;
-    int count = BuildTimelineSegments(timeline, &segments);
-    SetPlayerSource(segments, count, timeline->export.width, timeline->export.height,
-        Ffmpeg_ParseRational(timeline->export.fps), seek_ms);
-    free(segments);
-    ED.preview = EPreview_Timeline;
-    Util_CopyString(ED.preview_target, sizeof(ED.preview_target), timeline->id);
-}
-
-// After edits the player source may be stale: rebuild it at the same position.
-static void RefreshPreview(void)
-{
-    if (!ED.preview_dirty) return;
-    ED.preview_dirty = false;
-    int64_t position = Player_Position(ED.player);
-    bool playing     = Player_IsPlaying(ED.player);
-    switch (ED.preview) {
-    case EPreview_Timeline: PreviewTimeline(position); break;
-    case EPreview_Block:
-        if (Block_Find(&ED.project, ED.preview_target)) PreviewBlock(ED.preview_target, position);
-        else { Player_Clear(ED.player); ED.preview = EPreview_None; }
-        break;
-    case EPreview_Media:
-        if (Media_Find(&ED.project, ED.preview_target)) PreviewMedia(ED.preview_target, position);
-        else { Player_Clear(ED.player); ED.preview = EPreview_None; }
-        break;
-    case EPreview_None: break;
-    }
-    if (playing) Player_Play(ED.player);
-}
-
-static void UploadFrame(void)
-{
-    int width = 0, height = 0;
-    const unsigned char *pixels = Player_Frame(ED.player, &width, &height, NULL);
-    if (pixels == NULL) return;
-    bool size_changed = ED.frame_texture.id == 0 || ED.frame_texture.width != width || ED.frame_texture.height != height;
-    if (size_changed) {
-        if (ED.frame_texture.id != 0) UnloadTexture(ED.frame_texture);
-        Image image = { .data = (void *)pixels, .width = width, .height = height, .mipmaps = 1, .format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 };
-        ED.frame_texture = LoadTextureFromImage(image);
-        SetTextureFilter(ED.frame_texture, TEXTURE_FILTER_BILINEAR);
-    } else {
-        UpdateTexture(ED.frame_texture, pixels);
+    Layout_Monitor detected[LAYOUT_MAX_MONITORS];
+    int count = DetectMonitors(detected);
+    ED.ws.monitor_count = Layout_MatchMonitors(ED.ws.monitors, ED.ws.monitor_count, detected, count);
+    int current = GetCurrentMonitor();
+    ED.monitor_id[0] = '\0';
+    for (int i = 0; i < ED.ws.monitor_count; i++) {
+        if (ED.ws.monitors[i].index == current) Util_CopyString(ED.monitor_id, sizeof(ED.monitor_id), ED.ws.monitors[i].id);
     }
 }
 
-// Source media time for the current preview position (for IN/OUT marks).
-static int64_t PreviewSourceTime(void)
+static int CompareWindowOrder(const void *a, const void *b)
 {
-    int64_t position = Player_Position(ED.player);
-    if (ED.preview == EPreview_Block) {
-        Block *block = Block_Find(&ED.project, ED.preview_target);
-        return block != NULL ? block->start_ms + position : position;
+    const Ws_Window *left = a, *right = b;
+    return left->order - right->order;
+}
+
+static void LoadWorkspace(void)
+{
+    CloseAllWindows();
+    if (ED.has_ws) Workspace_Free(&ED.ws);
+    Workspace_Dir(&ED.project, ED.ws_dir, sizeof(ED.ws_dir));
+    Workspace_LayoutsDir(&ED.project, ED.ws_layouts, sizeof(ED.ws_layouts));
+    Workspace_Load(&ED.ws, ED.ws_dir, ED.ws_layouts);
+    ED.has_ws = true;
+    ED.active_player[0] = '\0';
+    RefreshMonitors();
+
+    // Front to back; Broky's z order is then set explicitly.
+    qsort(ED.ws.windows, (size_t)ED.ws.window_count, sizeof(Ws_Window), CompareWindowOrder);
+    int z = 0;
+    for (int i = 0; i < GUI_MAX_OPEN_WINS; i++) GUI_CTX.state->z_index[i] = 0;
+    for (int i = 0; i < ED.ws.window_count; i++) {
+        char id[ID_LEN];
+        Util_CopyString(id, sizeof(id), ED.ws.windows[i].id);
+        Editor_Win *win = OpenEditorWin(id);
+        if (win != NULL) GUI_CTX.state->z_index[z++] = win->win_id;
     }
-    return position;
-}
-
-static const char *PreviewMediaId(void)
-{
-    if (ED.preview == EPreview_Media) return ED.preview_target;
-    if (ED.preview == EPreview_Block) {
-        Block *block = Block_Find(&ED.project, ED.preview_target);
-        return block != NULL ? block->media_id : NULL;
+    Editor_Win *timeline_win = Win_OfType(EWs_Timeline);
+    Ws_Window *timeline_state = Win_State(timeline_win);
+    if (timeline_state != NULL) {
+        if (timeline_state->timeline.timeline[0]) Util_CopyString(ED.timeline_id, sizeof(ED.timeline_id), timeline_state->timeline.timeline);
+        ED.px_per_ms   = timeline_state->timeline.px_per_second / 1000.0f;
+        ED.scroll_ms   = (float)timeline_state->timeline.scroll_ms;
+        ED.fit_pending = ED.px_per_ms <= 0;
+        ED.playhead_ms = timeline_state->timeline.playhead_ms;
+        UpdateTitle(timeline_win);
     }
-    return NULL;
+    if (ED.ws.window_count == 0) CreateDefaultWindows();
+    Editor_Win *front = Win_ByBroky(GUI_CTX.state->z_index[0]);
+    if (front != NULL && front->type == EWs_Player) Util_CopyString(ED.active_player, sizeof(ED.active_player), front->id);
+    ED.ws_signature = Workspace_Signature(ED.ws_dir);
+    ED.ws_dirty     = false;
+
+    if (ED.ws.issues.count > 0) SetStatus(true, "Workspace: %d problem(s) (files left untouched). First: %s", ED.ws.issues.count, ED.ws.issues.items[0]);
 }
 
-// IN/OUT apply to what the preview shows: source media time in Source view, timeline time in
-// Timeline view. The two pairs of marks are kept apart, so switching views loses neither.
-static void SetMark(bool is_in)
+// Runtime state -> workspace (positions, view of the timeline, stacking order).
+static void SyncWorkspace(void)
 {
-    bool timeline_view = ED.preview == EPreview_Timeline;
-    int64_t time_ms = timeline_view ? Player_Position(ED.player) : PreviewSourceTime();
-    if (timeline_view && is_in)  ED.tl_mark_in_ms  = time_ms;
-    if (timeline_view && !is_in) ED.tl_mark_out_ms = time_ms;
-    if (!timeline_view && is_in)  ED.mark_in_ms  = time_ms;
-    if (!timeline_view && !is_in) ED.mark_out_ms = time_ms;
-    char text[32];
-    FormatShort(text, sizeof(text), time_ms);
-    SetStatus(false, "%s %s (%s view). Press Add Block (B) to make a block from IN..OUT.",
-        is_in ? "IN" : "OUT", text, timeline_view ? "timeline" : "source");
+    for (int i = 0; i < GUI_MAX_OPEN_WINS; i++) {
+        Editor_Win *win = &ED.wins[i];
+        Ws_Window *state = win->used ? Win_State(win) : NULL;
+        if (state == NULL) continue;
+        if (win->type == EWs_Player) SyncPlayerState(win);
+        if (win->type == EWs_Timeline) {
+            Util_CopyString(state->timeline.timeline, sizeof(state->timeline.timeline), ED.timeline_id);
+            state->timeline.px_per_second = ED.px_per_ms * 1000.0f;
+            state->timeline.scroll_ms     = (int64_t)ED.scroll_ms;
+            state->timeline.playhead_ms   = ED.playhead_ms;
+        }
+    }
+    int order = 0;
+    for (int z = 0; z < GUI_MAX_OPEN_WINS; z++) {
+        Ws_Window *state = Win_State(Win_ByBroky(GUI_CTX.state->z_index[z]));
+        if (state != NULL) state->order = order++;
+    }
 }
 
-static void ClearTimelineMarks(void)
+static void SaveWorkspace(void)
 {
-    ED.tl_mark_in_ms = ED.tl_mark_out_ms = -1;
+    if (!ED.has_ws || !ED.has_project) return;
+    SyncWorkspace();
+    if (!Workspace_Save(&ED.ws, ED.ws_dir)) SetStatus(true, "Workspace not saved: %s", Error_Get());
+    ED.ws_signature = Workspace_Signature(ED.ws_dir);
+    ED.ws_dirty     = false;
 }
-// < PREVIEW
+
+// Per frame: window moves and closes, the active player, autosave and external changes.
+static void UpdateWorkspace(void)
+{
+    if (!ED.has_ws) return;
+    for (int i = 0; i < GUI_MAX_OPEN_WINS; i++) {
+        Editor_Win *win = &ED.wins[i];
+        if (!win->used) continue;
+        GUI_Window *window = GUI_GetWindow(win->win_id);
+        Ws_Window *state = Win_State(win);
+        if (window == NULL || state == NULL) {
+            // Closed with its title-bar button: the window leaves the workspace.
+            if (state != NULL) Workspace_Remove(&ED.ws, win->id);
+            if (strcmp(ED.active_player, win->id) == 0) ED.active_player[0] = '\0';
+            SetStatus(false, "Closed %s", win->id);
+            ReleaseEditorWin(win);
+            MarkWorkspaceDirty();
+            continue;
+        }
+        bool moved = memcmp(&window->shape, &win->last_shape, sizeof(Rectangle)) != 0;
+        if (moved) {
+            win->last_shape  = window->shape;
+            state->maximized = false;
+            state->rect      = Layout_ToNormalized(ToView(window->shape), ToView(WinRegion(state)));
+            Util_CopyString(state->monitor, sizeof(state->monitor), ED.monitor_id);
+            MarkWorkspaceDirty();
+        }
+    }
+
+    Editor_Win *front = Win_ByBroky(GUI_CTX.state->z_index[0]);
+    if (front != NULL && front->type == EWs_Player && strcmp(front->id, ED.active_player) != 0) SetActivePlayer(front->id);
+
+    double now = GetTime();
+    bool mouse_busy = IsMouseButtonDown(MOUSE_BUTTON_LEFT) || IsMouseButtonDown(MOUSE_BUTTON_RIGHT);
+    if (ED.ws_dirty && !mouse_busy && now - ED.ws_dirty_at > EDITOR_SAVE_DELAY) SaveWorkspace();
+
+    if (now - ED.ws_last_check >= 1.0) {
+        ED.ws_last_check = now;
+        if (Workspace_Signature(ED.ws_dir) != ED.ws_signature) {
+            bool had_changes = ED.ws_dirty;
+            LoadWorkspace();
+            if (had_changes) SetStatus(true, "Workspace files changed on disk: reloaded them (your change of the last second was not saved)");
+            else             SetStatus(false, "Workspace files changed on disk: reloaded");
+        }
+    }
+}
+
+// Audible players share the output: 1/sqrt(n) headroom keeps the mix from clipping.
+static void UpdatePlayers(void)
+{
+    int audible = 0;
+    for (int i = 0; i < GUI_MAX_OPEN_WINS; i++) {
+        Editor_Win *win = &ED.wins[i];
+        if (!win->used || win->player == NULL) continue;
+        audible += Player_IsPlaying(win->player) && !Player_IsMuted(win->player) && Player_Volume(win->player) > 0.0f;
+    }
+    float gain = audible > 1 ? 1.0f / sqrtf((float)audible) : 1.0f;
+    for (int i = 0; i < GUI_MAX_OPEN_WINS; i++) {
+        Editor_Win *win = &ED.wins[i];
+        if (!win->used || win->player == NULL) continue;
+        if (win->source_dirty) {
+            bool playing = Player_IsPlaying(win->player);
+            PlayerWin_Apply(win, Player_Position(win->player), playing);
+        }
+        Player_SetMixGain(win->player, gain);
+        if (Player_Update(win->player)) UploadFrame(win);
+    }
+    ED.mix_gain = gain;
+}
+
+// The player driven by the timeline window (its playhead and A/B marks).
+static Editor_Win *TimelineWindowPlayer(bool create)
+{
+    Ws_Window *timeline_state = Win_State(Win_OfType(EWs_Timeline));
+    Editor_Win *player = timeline_state != NULL ? Win_Find(timeline_state->timeline.player) : NULL;
+    if (player != NULL && player->type == EWs_Player) return player;
+    player = ActivePlayer();
+    if (player == NULL && create) player = AddWindow(EWs_Player, NewPlayerRect());
+    timeline_state = Win_State(Win_OfType(EWs_Timeline));
+    if (player != NULL && timeline_state != NULL) {
+        Util_CopyString(timeline_state->timeline.player, sizeof(timeline_state->timeline.player), player->id);
+        MarkWorkspaceDirty();
+    }
+    return player;
+}
+
+static bool PlayerShowsTimeline(Editor_Win *win)
+{
+    Ws_Window *state = Win_State(win);
+    return state != NULL && state->player.source_type == ESource_Timeline && strcmp(state->player.source, ED.timeline_id) == 0;
+}
+
+static void LoadIntoActivePlayer(ESource type, const char *id)
+{
+    Editor_Win *win = ActivePlayer();
+    if (win == NULL) win = AddWindow(EWs_Player, NewPlayerRect());
+    if (win == NULL) return;
+    PlayerWin_SetSource(win, type, id, 0);
+}
+
+static void DuplicatePlayer(Editor_Win *source)
+{
+    Ws_Window *from = Win_State(source);
+    if (from == NULL) return;
+    SyncPlayerState(source);
+    Ws_Window copy = *from;
+    Editor_Win *win = AddWindow(EWs_Player, (View_Rect){ copy.rect.x + 0.03f, copy.rect.y + 0.03f, copy.rect.width, copy.rect.height });
+    Ws_Window *state = Win_State(win);
+    if (state == NULL) return;
+    state->player = copy.player;
+    state->player.playing = false;
+    PlayerWin_Apply(win, copy.player.position_ms, false);
+    SetStatus(false, "Duplicated %s as %s", source->id, win->id);
+}
+// < WORKSPACE RUNTIME
 
 // > PROJECT STATE
 static void AfterEdit(void)
 {
-    ED.signature     = Project_Signature(&ED.project);
-    ED.preview_dirty = true;
+    ED.signature = Project_Signature(&ED.project);
+    for (int i = 0; i < GUI_MAX_OPEN_WINS; i++) {
+        if (ED.wins[i].used && ED.wins[i].type == EWs_Player) ED.wins[i].source_dirty = true;
+    }
     Timeline *timeline = CurrentTimeline();
     if (timeline == NULL || ED.selected_entry >= timeline->entry_count) ED.selected_entry = -1;
     if (ED.selected_block[0] && Block_Find(&ED.project, ED.selected_block) == NULL) ED.selected_block[0] = '\0';
@@ -640,19 +1087,20 @@ static bool OpenProject(const char *dir)
         SetStatus(true, "%s", Error_Get());
         return false;
     }
-    if (ED.has_project) Project_Free(&ED.project);
-    Player_Clear(ED.player);
+    if (ED.has_project) {
+        SaveWorkspace();
+        CloseAllWindows();
+        Project_Free(&ED.project);
+    }
     ED.project          = project;
     ED.has_project      = true;
     ED.timeline_id[0]   = '\0';
-    ClearTimelineMarks();
     ED.selected_entry   = -1;
     ED.selected_block[0] = ED.selected_media[0] = '\0';
-    ED.preview          = EPreview_None;
     ED.fit_pending      = true;
     ED.playhead_ms      = 0;
     AfterEdit();
-    PreviewTimeline(0);
+    LoadWorkspace();
     SetWindowTitle(TextFormat("%s - Flat Video Editor", ED.project.name));
     RememberProject(ED.project.root);
     if (ED.project.load_issue_count > 0) SetStatus(true, "Opened %s with %d unreadable file(s): run Validate", ED.project.name, ED.project.load_issue_count);
@@ -744,91 +1192,29 @@ static void ActionDuplicateEntry(void)
     SetStatus(false, "Duplicated entry");
 }
 
-typedef struct {
-    char    media_id[ID_LEN];
-    char    block_id[ID_LEN];
-    int64_t start_ms;
-    int64_t end_ms;
-} Editor_Piece;
-
-// Creates blocks from the timeline IN/OUT marks: one block per entry the range crosses, each a
-// new range of that entry's media. The timeline itself does not change.
-static void ActionAddBlockFromTimeline(void)
-{
-    Timeline *timeline = CurrentTimeline();
-    if (timeline == NULL) { SetStatus(true, "Add Block: no timeline"); return; }
-    if (ED.tl_mark_in_ms < 0 && ED.tl_mark_out_ms < 0) {
-        SetStatus(true, "Add Block: mark IN (I) and OUT (O) on the timeline first");
-        return;
-    }
-    int64_t total = Timeline_Duration(&ED.project, timeline);
-    int64_t in    = ED.tl_mark_in_ms  >= 0 ? ED.tl_mark_in_ms  : 0;
-    int64_t out   = ED.tl_mark_out_ms >= 0 ? ED.tl_mark_out_ms : total;
-    if (out > total) out = total;
-    if (out <= in) { SetStatus(true, "Add Block: OUT must be after IN"); return; }
-
-    // Collect the pieces first: creating blocks reallocates the project's block array.
-    Editor_Piece *pieces = calloc((size_t)(timeline->entry_count > 0 ? timeline->entry_count : 1), sizeof(Editor_Piece));
-    if (pieces == NULL) { SetStatus(true, "Out of memory"); return; }
-    int piece_count = 0;
-    int64_t entry_start = 0;
-    for (int i = 0; i < timeline->entry_count; i++) {
-        Block *block = Block_Find(&ED.project, timeline->entries[i]);
-        if (block == NULL) continue;
-        int64_t entry_end = entry_start + Block_Duration(block);
-        int64_t from = in  > entry_start ? in  : entry_start;
-        int64_t to   = out < entry_end   ? out : entry_end;
-        if (to - from >= EDITOR_MIN_BLOCK_MS) {
-            Editor_Piece *piece = &pieces[piece_count++];
-            Util_CopyString(piece->media_id, sizeof(piece->media_id), block->media_id);
-            Util_CopyString(piece->block_id, sizeof(piece->block_id), block->id);
-            piece->start_ms = block->start_ms + (from - entry_start);
-            piece->end_ms   = block->start_ms + (to - entry_start);
-        }
-        entry_start = entry_end;
-    }
-
-    char last_id[ID_LEN] = "";
-    int created = 0;
-    for (int i = 0; i < piece_count; i++) {
-        char base[ID_LEN], id[ID_LEN];
-        snprintf(base, sizeof(base), "%.50s_mark", pieces[i].block_id);
-        bool ok = Block_UniqueId(&ED.project, base, id, sizeof(id)) &&
-                  Block_Create(&ED.project, pieces[i].media_id, id, pieces[i].start_ms, pieces[i].end_ms, id);
-        if (!ok) { SetStatus(true, "%s", Error_Get()); break; }
-        Util_CopyString(last_id, sizeof(last_id), id);
-        created++;
-    }
-    free(pieces);
-    if (created == 0) {
-        if (piece_count == 0) SetStatus(true, "Add Block: the marked range is empty");
-        return;
-    }
-    AfterEdit();
-    Util_CopyString(ED.selected_block, sizeof(ED.selected_block), last_id);
-    ED.inspector = EInspector_Block;
-    if (created == 1) SetStatus(false, "Created block '%s' from the timeline marks. Drag it into the timeline or press Append.", last_id);
-    else              SetStatus(false, "Created %d blocks from the timeline marks (one per entry crossed)", created);
-}
-
-// Creates a block from the IN/OUT marks: of the source preview, or of the timeline.
+// Creates blocks from the active player's A/B range: one block for a media or block source,
+// one per entry crossed for a timeline. The source itself does not change.
 static void ActionAddBlock(void)
 {
-    if (ED.preview == EPreview_Timeline) { ActionAddBlockFromTimeline(); return; }
-    const char *media_id = PreviewMediaId();
-    Media *media = media_id != NULL ? Media_Find(&ED.project, media_id) : NULL;
-    if (media == NULL) { SetStatus(true, "Add Block: preview a media or block first, then mark IN (I) and OUT (O)"); return; }
-    int64_t start = ED.mark_in_ms >= 0 ? ED.mark_in_ms : 0;
-    int64_t end   = ED.mark_out_ms >= 0 ? ED.mark_out_ms : media->duration_ms;
-    if (end <= start) { SetStatus(true, "Add Block: OUT must be after IN"); return; }
-    char base[ID_LEN], id[ID_LEN];
-    snprintf(base, sizeof(base), "%.50s_clip", media->id);
-    if (!Block_UniqueId(&ED.project, base, id, sizeof(id))) { SetStatus(true, "%s", Error_Get()); return; }
-    if (!Block_Create(&ED.project, media->id, id, start, end, id)) { SetStatus(true, "%s", Error_Get()); return; }
+    Editor_Win *win  = ActivePlayer();
+    Ws_Window *state = Win_State(win);
+    if (state == NULL || state->player.source_type == ESource_None) {
+        SetStatus(true, "Make Blocks: open a media, block or timeline in a player, then mark A (I) and B (O)");
+        return;
+    }
+    Ws_Player *p = &state->player;
+    if (p->a_ms < 0 && p->b_ms < 0) { SetStatus(true, "Make Blocks: mark A (I) and B (O) in %s first", win->id); return; }
+    int64_t a = p->a_ms >= 0 ? p->a_ms : 0;
+    int64_t b = p->b_ms >= 0 ? p->b_ms : Player_Duration(win->player);
+    char ids[EDITOR_MAX_NEW_BLOCKS][ID_LEN];
+    int created = Source_CreateBlocks(&ED.project, p->source_type, p->source, a, b, NULL, EDITOR_MIN_BLOCK_MS, ids, EDITOR_MAX_NEW_BLOCKS);
+    if (created == 0) { SetStatus(true, "Make Blocks: %s", Error_Get()); return; }
     AfterEdit();
-    Util_CopyString(ED.selected_block, sizeof(ED.selected_block), id);
+    int last = created < EDITOR_MAX_NEW_BLOCKS ? created - 1 : EDITOR_MAX_NEW_BLOCKS - 1;
+    Util_CopyString(ED.selected_block, sizeof(ED.selected_block), ids[last]);
     ED.inspector = EInspector_Block;
-    SetStatus(false, "Created block '%s' (%lld..%lld ms). Drag it into the timeline or press Append.", id, (long long)start, (long long)end);
+    if (created == 1) SetStatus(false, "Created block '%s' from %s A..B. Drag it into the timeline or press Append.", ids[0], win->id);
+    else              SetStatus(false, "Created %d blocks from %s A..B (one per source fragment)", created, win->id);
 }
 
 static void ActionAppendBlock(void)
@@ -877,7 +1263,7 @@ static void ImportPath(const char *path)
     AfterEdit();
     Util_CopyString(ED.selected_media, sizeof(ED.selected_media), id);
     ED.inspector = EInspector_Media;
-    PreviewMedia(id, 0);
+    LoadIntoActivePlayer(ESource_Media, id);
     SetStatus(false, "Imported '%s'", id);
 }
 
@@ -968,15 +1354,19 @@ static void RunAction(EAction action, Rectangle timeline_area)
         break;
     }
     case EAction_NewTimeline:       OpenPrompt(EPrompt_NewTimeline, "New timeline id:", ""); break;
-    case EAction_SwitchTimeline:
+    case EAction_SwitchTimeline: {
         Util_CopyString(ED.timeline_id, sizeof(ED.timeline_id), ED.action_arg);
         ED.selected_entry = -1;
         ED.fit_pending    = true;
         ED.playhead_ms    = 0;
-        ClearTimelineMarks();
         ED.loaded_timeline[0] = '\0';
-        PreviewTimeline(0);
+        Editor_Win *player = TimelineWindowPlayer(true);
+        if (player != NULL) PlayerWin_SetSource(player, ESource_Timeline, ED.timeline_id, 0);
+        Editor_Win *timeline_win = Win_OfType(EWs_Timeline);
+        if (timeline_win != NULL) UpdateTitle(timeline_win);
+        MarkWorkspaceDirty();
         break;
+    }
     case EAction_Export:
         if (timeline == NULL) break;
         if (ED.exporting) { SetStatus(true, "An export is already running"); break; }
@@ -991,15 +1381,53 @@ static void RunAction(EAction action, Rectangle timeline_area)
     case EAction_ZoomIn:            ZoomAround(1.5f, timeline_area.x + timeline_area.width / 2, timeline_area); break;
     case EAction_ZoomOut:           ZoomAround(1.0f / 1.5f, timeline_area.x + timeline_area.width / 2, timeline_area); break;
     case EAction_ZoomFit:           ED.fit_pending = true; break;
-    case EAction_TogglePreview:
-        if (ED.preview == EPreview_Timeline) {
-            if (ED.selected_block[0])      PreviewBlock(ED.selected_block, 0);
-            else if (ED.selected_media[0]) PreviewMedia(ED.selected_media, 0);
-            else SetStatus(true, "Source view: select a media or a block in the library first");
-        } else {
-            PreviewTimeline(ED.playhead_ms);
+    case EAction_NewPlayer: {
+        Editor_Win *win = AddWindow(EWs_Player, NewPlayerRect());
+        if (win == NULL) break;
+        SetActivePlayer(win->id);
+        if (ED.selected_block[0])      PlayerWin_SetSource(win, ESource_Block, ED.selected_block, 0);
+        else if (ED.selected_media[0]) PlayerWin_SetSource(win, ESource_Media, ED.selected_media, 0);
+        else if (timeline != NULL)     PlayerWin_SetSource(win, ESource_Timeline, timeline->id, 0);
+        SetStatus(false, "Opened %s", win->id);
+        break;
+    }
+    case EAction_DuplicatePlayer: {
+        Editor_Win *win = Win_Find(ED.action_arg);
+        if (win == NULL) win = ActivePlayer();
+        if (win == NULL) { SetStatus(true, "No player to duplicate"); break; }
+        DuplicatePlayer(win);
+        break;
+    }
+    case EAction_ToggleWindow: {
+        EWs_Type type;
+        if (!Ws_ParseType(ED.action_arg, &type)) break;
+        Editor_Win *win = Win_OfType(type);
+        if (win != NULL) {
+            Workspace_Remove(&ED.ws, win->id);
+            ReleaseEditorWin(win);
+            MarkWorkspaceDirty();
+            break;
+        }
+        View_Rect rect = type == EWs_Timeline ? (View_Rect){ 0, 0.62f, 1, 0.38f } :
+                         type == EWs_Library  ? (View_Rect){ 0, 0, 0.2f, 0.62f } :
+                         type == EWs_Panel    ? (View_Rect){ 0.6f, 0.05f, 0.35f, 0.6f } : (View_Rect){ 0.75f, 0, 0.25f, 0.62f };
+        AddWindow(type, rect);
+        break;
+    }
+    case EAction_SavePreset:        OpenPrompt(EPrompt_SavePreset, "Save the workspace as preset (name):", ""); break;
+    case EAction_LoadPreset:
+        SaveWorkspace();
+        {
+            Workspace preset;
+            if (!Workspace_LoadPreset(&ED.project, ED.action_arg, &preset)) { SetStatus(true, "Preset: %s", Error_Get()); break; }
+            bool saved = Workspace_Save(&preset, ED.ws_dir);
+            Workspace_Free(&preset);
+            if (!saved) { SetStatus(true, "Preset: %s", Error_Get()); break; }
+            LoadWorkspace();
+            SetStatus(false, "Loaded preset '%s'", ED.action_arg);
         }
         break;
+    case EAction_ReloadWorkspace:   LoadWorkspace(); SetStatus(false, "Reloaded the workspace from disk"); break;
     }
 }
 
@@ -1031,6 +1459,11 @@ static void SubmitPrompt(void)
         }
         break;
     case EPrompt_Export: StartExport(value); break;
+    case EPrompt_SavePreset:
+        SaveWorkspace();
+        if (Workspace_SavePreset(&ED.project, &ED.ws, value)) SetStatus(false, "Saved preset '%s'", value);
+        else SetStatus(true, "Preset: %s", Error_Get());
+        break;
     case EPrompt_None:   break;
     }
 }
@@ -1070,7 +1503,7 @@ static void Menu_Media(void)
         MenuItem(1, "Import...", EAction_Import);
         MenuItem(2, "Relink...", EAction_Relink);
         MenuItem(3, "Refresh info", EAction_RefreshMedia);
-        MenuItem(4, "Add block  B", EAction_AddBlock);
+        MenuItem(4, "Blocks from A/B  B", EAction_AddBlock);
     GUI_EndOverlay(GUI_GridBetween(-1, 1, -1, 4));
 }
 
@@ -1094,6 +1527,30 @@ static void Menu_Timeline(void)
     GUI_EndOverlay(GUI_GridBetween(-1, 1, -1, row - 1));
 }
 
+static void WindowItem(int row, const char *label, EWs_Type type)
+{
+    GUI_Opt opt = (GUI_Opt){ .colors = GUI_OverlayColors(), .font = EDITOR_FONT };
+    if (Win_OfType(type) != NULL) opt.colors = EGUI_ThemeColor_Green;
+    if (GUI_Button(GUI_MakeBoxEx(GUI_GridAt(-1, row), opt), label, NULL)) {
+        ED.action = EAction_ToggleWindow;
+        Util_CopyString(ED.action_arg, sizeof(ED.action_arg), Ws_TypeName(type));
+    }
+}
+
+static void Menu_Window(void)
+{
+    GUI_BeginOverlay(true, true);
+        MenuItem(1, "New player  Ctrl+N", EAction_NewPlayer);
+        MenuItem(2, "Duplicate player", EAction_DuplicatePlayer);
+        WindowItem(3, "Library", EWs_Library);
+        WindowItem(4, "Inspector", EWs_Inspector);
+        WindowItem(5, "Timeline", EWs_Timeline);
+        WindowItem(6, "Workspace panel", EWs_Panel);
+        MenuItem(7, "Save preset...", EAction_SavePreset);
+        MenuItem(8, "Reload workspace", EAction_ReloadWorkspace);
+    GUI_EndOverlay(GUI_GridBetween(-1, 1, -1, 8));
+}
+
 static void Menu_Export(void)
 {
     GUI_BeginOverlay(true, true);
@@ -1104,7 +1561,7 @@ static void Menu_Export(void)
 
 static void DrawMenuBar(Rectangle bar)
 {
-    static const int file_owner = 0, edit_owner = 0, media_owner = 0, timeline_owner = 0, export_owner = 0;
+    static const int file_owner = 0, edit_owner = 0, media_owner = 0, timeline_owner = 0, export_owner = 0, window_owner = 0;
     GUI_ThemeColors colors = Colors();
     DrawRectangleRec(bar, colors.bg_color_2);
     GUI_GridReset(bar);
@@ -1115,9 +1572,10 @@ static void DrawMenuBar(Rectangle bar)
         GUI_ButtonMenu(GUI_MakeBox(GUI_GridNextX()), &media_owner, "Media", NULL, Menu_Media);
         GUI_ButtonMenu(GUI_MakeBox(GUI_GridNextX()), &timeline_owner, "Timeline", NULL, Menu_Timeline);
         GUI_ButtonMenu(GUI_MakeBox(GUI_GridNextX()), &export_owner, "Export", NULL, Menu_Export);
+        GUI_ButtonMenu(GUI_MakeBox(GUI_GridNextX()), &window_owner, "Window", NULL, Menu_Window);
     }
     if (ED.has_project) {
-        float menus_end = bar.x + 5 * 190 * Scale() + 16;
+        float menus_end = bar.x + 6 * 190 * Scale() + 16;
         const char *title = TextFormat("%s  [%s]", ED.project.name, ED.project.root);
         float x = FloatMax(menus_end, bar.x + bar.width - LabelWidth(title, 0.85f) - 16 * Scale());
         BeginScissorModeRect((Rectangle){ menus_end, bar.y, bar.width - menus_end, bar.height });
@@ -1138,7 +1596,7 @@ static void DrawListHeader(Rectangle *area, const char *title)
 
 static bool ListScroll(Rectangle area, float *scroll, float content_height)
 {
-    bool hovered = CheckCollisionPointRec(GetMousePosition(), area) && MouseFree();
+    bool hovered = WindowPointer(area);
     if (hovered) *scroll -= GetMouseWheelMove() * RowHeight();
     float max_scroll = content_height - area.height;
     if (*scroll > max_scroll) *scroll = max_scroll;
@@ -1169,7 +1627,7 @@ static void DrawMediaList(Rectangle area)
         if (GUI_Button(box, "", NULL) && clicked_area) {
             Util_CopyString(ED.selected_media, sizeof(ED.selected_media), media->id);
             ED.inspector = EInspector_Media;
-            PreviewMedia(media->id, 0);
+            LoadIntoActivePlayer(ESource_Media, media->id);
         }
         BeginScissorModeRect(area);
         Rectangle thumb = { item.x + 3, item.y + 3, thumb_w - 6, item.height - 6 };
@@ -1216,7 +1674,7 @@ static void DrawBlockList(Rectangle area)
             Util_CopyString(ED.selected_media, sizeof(ED.selected_media), block->media_id);
             ED.selected_entry = -1;
             ED.inspector = EInspector_Block;
-            PreviewBlock(block->id, 0);
+            LoadIntoActivePlayer(ESource_Block, block->id);
             ED.drag = EDrag_LibraryPending;
             ED.drag_start = GetMousePosition();
             Util_CopyString(ED.drag_block, sizeof(ED.drag_block), block->id);
@@ -1248,97 +1706,256 @@ static void DrawLibrary(Rectangle area)
 }
 // < LIBRARY PANEL
 
-// > PREVIEW PANEL
-static void DrawScrubBar(Rectangle bar)
+// > PLAYER WINDOW
+// Small buttons drawn on a window's title bar. A press there must not start Broky's window move.
+static bool TitleButton(GUI_Window *window, int index_from_right, const char *text, bool active)
+{
+    Rectangle title = GUI_GetWindowTitle(window->shape);
+    Rectangle panel = GUI_GetWindowPanel(window->shape);
+    float width = 64 * Scale();
+    Rectangle button = { panel.x - (float)(index_from_right + 1) * (width + 2), title.y + 2, width, title.height - 4 };
+    if (button.x < title.x + title.width * 0.45f) return false;    // Keep room for the title
+    bool hovered = CheckCollisionPointRec(GetMousePosition(), button) && MouseFree() && GUI_IsCurrentWindowTarget(window->id);
+    DrawRectangleRec(button, active ? ColorAlpha(GOLD, 0.85f) : hovered ? ColorAlpha(WHITE, 0.35f) : ColorAlpha(BLACK, 0.35f));
+    Label(text, (Vector2){ button.x + 4 * Scale(), button.y - 4 * Scale() }, active ? BLACK : WHITE, 0.6f);
+    bool pressed = hovered && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+    if (pressed) GUI_CTX.temp->window_current_action = EGUI_WindowAction_None;
+    return pressed;
+}
+
+static void PlayerWin_Scrub(Editor_Win *win, Ws_Player *p, Rectangle bar)
 {
     GUI_ThemeColors colors = Colors();
-    int64_t duration = Player_Duration(ED.player);
     DrawRectangleRec(bar, colors.bg_color_3);
+    int64_t duration = Player_Duration(win->player);
     if (duration <= 0) return;
-
-    // Marks are stored in source time; show them relative to the preview.
-    int64_t base = 0;
-    if (ED.preview == EPreview_Block) {
-        Block *block = Block_Find(&ED.project, ED.preview_target);
-        if (block != NULL) base = block->start_ms;
+    if (p->a_ms >= 0 || p->b_ms >= 0) {
+        int64_t a = p->a_ms >= 0 ? p->a_ms : 0;
+        int64_t b = p->b_ms >= 0 ? p->b_ms : duration;
+        float x0 = bar.x + bar.width * (float)a / (float)duration;
+        float x1 = bar.x + bar.width * (float)b / (float)duration;
+        DrawRectangleRec((Rectangle){ x0, bar.y, x1 - x0, bar.height }, ColorAlpha(GOLD, p->repeat ? 0.6f : 0.3f));
+        if (p->a_ms >= 0) DrawRectangleRec((Rectangle){ x0 - 1, bar.y, 2, bar.height }, GOLD);
+        if (p->b_ms >= 0) DrawRectangleRec((Rectangle){ x1 - 1, bar.y, 2, bar.height }, GOLD);
     }
-    bool timeline_view = ED.preview == EPreview_Timeline;
-    int64_t mark_in  = timeline_view ? ED.tl_mark_in_ms  : ED.mark_in_ms;
-    int64_t mark_out = timeline_view ? ED.tl_mark_out_ms : ED.mark_out_ms;
-    bool show_marks = ED.preview != EPreview_None;
-    if (show_marks && (mark_in >= 0 || mark_out >= 0)) {
-        int64_t in  = mark_in  >= 0 ? mark_in - base : 0;
-        int64_t out = mark_out >= 0 ? mark_out - base : duration;
-        float x0 = bar.x + bar.width * (float)in / (float)duration;
-        float x1 = bar.x + bar.width * (float)out / (float)duration;
-        DrawRectangleRec((Rectangle){ x0, bar.y, x1 - x0, bar.height }, ColorAlpha(GOLD, 0.35f));
-    }
-    float x = bar.x + bar.width * (float)Player_Position(ED.player) / (float)duration;
+    float x = bar.x + bar.width * (float)Player_Position(win->player) / (float)duration;
     DrawRectangleRec((Rectangle){ bar.x, bar.y + bar.height - 3, x - bar.x, 3 }, SKYBLUE);
     DrawRectangleRec((Rectangle){ x - 1, bar.y, 3, bar.height }, WHITE);
 
-    bool hovered = CheckCollisionPointRec(GetMousePosition(), bar) && MouseFree();
-    if (hovered && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) ED.drag = EDrag_Scrub;
-    if (ED.drag == EDrag_Scrub) {
-        float ratio = ClampFloat((GetMousePosition().x - bar.x) / bar.width, 0, 1);
-        int64_t target = (int64_t)(ratio * (float)duration);
-        bool released = IsMouseButtonReleased(MOUSE_BUTTON_LEFT);
-        // Throttle seeks while dragging: each one restarts the decoders.
-        if (released || GetTime() - ED.last_scrub_seek > 0.08) {
-            Player_Seek(ED.player, target);
-            ED.last_scrub_seek = GetTime();
-        }
-        if (released) ED.drag = EDrag_None;
+    if (WindowPointer(bar) && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) win->scrubbing = true;
+    if (!win->scrubbing) return;
+    float ratio = ClampFloat((GetMousePosition().x - bar.x) / bar.width, 0, 1);
+    bool released = IsMouseButtonReleased(MOUSE_BUTTON_LEFT) || !IsMouseButtonDown(MOUSE_BUTTON_LEFT);
+    // Throttle seeks while dragging: each one restarts the decoders.
+    if (released || GetTime() - win->last_seek > 0.08) {
+        Player_Seek(win->player, (int64_t)(ratio * (float)duration));
+        win->last_seek = GetTime();
     }
+    if (released) { win->scrubbing = false; MarkWorkspaceDirty(); }
 }
 
-static void DrawPreview(Rectangle area)
+// Picture with zoom (wheel at the cursor), pan (right or middle drag), double-click reset, and
+// crop editing (left drag while Crop is armed). Only the view changes, never the media.
+static void PlayerWin_Screen(Editor_Win *win, Ws_Player *p, Rectangle screen)
+{
+    DrawRectangleRec(screen, BLACK);
+    View_State view = p->view;
+    if (win->crop_mode) view.crop_enabled = false;     // Show the whole picture while cropping
+    float image_w = (float)(win->image_w > 0 ? win->image_w : 16);
+    float image_h = (float)(win->image_h > 0 ? win->image_h : 9);
+    if (win->texture.id != 0 && Player_HasSource(win->player)) {
+        View_Rect src, dst;
+        if (View_Compute(&view, ToView(screen), (float)win->texture.width, (float)win->texture.height, image_w, image_h, &src, &dst)) {
+            DrawTexturePro(win->texture, FromView(src), FromView(dst), (Vector2){ 0, 0 }, 0, WHITE);
+        }
+    }
+
+    Vector2 mouse = GetMousePosition();
+    bool over = WindowPointer(screen);
+    float wheel = over ? GetMouseWheelMove() : 0;
+    if (wheel != 0) {
+        View_ZoomAt(&p->view, ToView(screen), image_w, image_h, powf(1.15f, wheel), mouse.x, mouse.y);
+        MarkWorkspaceDirty();
+    }
+    if (over && (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT) || IsMouseButtonPressed(MOUSE_BUTTON_MIDDLE))) {
+        win->panning   = true;
+        win->drag_from = mouse;
+    }
+    if (win->panning) {
+        View_PanBy(&p->view, ToView(screen), image_w, image_h, mouse.x - win->drag_from.x, mouse.y - win->drag_from.y);
+        win->drag_from = mouse;
+        if (!IsMouseButtonDown(MOUSE_BUTTON_RIGHT) && !IsMouseButtonDown(MOUSE_BUTTON_MIDDLE)) { win->panning = false; MarkWorkspaceDirty(); }
+    }
+
+    if (win->crop_mode) {
+        View_Rect image = View_ImageRect(&view, ToView(screen), image_w, image_h);
+        if (p->view.crop_enabled) {
+            View_Rect c = p->view.crop;
+            DrawRectangleLinesEx((Rectangle){ image.x + c.x * image.width, image.y + c.y * image.height, c.width * image.width, c.height * image.height }, 1, ColorAlpha(GOLD, 0.6f));
+        }
+        if (over && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) { win->crop_dragging = true; win->drag_from = mouse; }
+        if (win->crop_dragging) {
+            Rectangle drawn = { fminf(win->drag_from.x, mouse.x), fminf(win->drag_from.y, mouse.y),
+                                fabsf(mouse.x - win->drag_from.x), fabsf(mouse.y - win->drag_from.y) };
+            DrawRectangleLinesEx(drawn, 2, GOLD);
+            if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
+                win->crop_dragging = false;
+                View_Rect crop = { (drawn.x - image.x) / image.width, (drawn.y - image.y) / image.height,
+                                   drawn.width / image.width, drawn.height / image.height };
+                crop = View_Intersect(crop, View_FullRect());
+                if (crop.width > VIEW_MIN_CROP && crop.height > VIEW_MIN_CROP) {
+                    p->view.crop         = View_NormalizeCrop(crop);
+                    p->view.crop_enabled = true;
+                    View_Reset(&p->view);
+                    win->crop_mode = false;
+                    SetStatus(false, "%s: crop %.2f,%.2f %.2fx%.2f (view only; media and exports are unchanged)",
+                        win->id, p->view.crop.x, p->view.crop.y, p->view.crop.width, p->view.crop.height);
+                    MarkWorkspaceDirty();
+                }
+            }
+        }
+        Label("CROP: drag a rectangle", (Vector2){ screen.x + 6, screen.y + 2 }, GOLD, 0.7f);
+    } else if (over && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        double now = GetTime();
+        if (now - win->last_click < 0.3) { View_Reset(&p->view); MarkWorkspaceDirty(); }
+        win->last_click = now;
+    }
+
+    const char *badges = TextFormat("%s%s%s", p->view.zoom != 1.0f ? TextFormat("%.0f%%  ", p->view.zoom * 100) : "",
+                                    p->view.crop_enabled ? "CROP  " : "", p->view.fit != EView_Fit_Contain ? View_FitName(p->view.fit) : "");
+    if (badges[0] && !win->crop_mode) Label(badges, (Vector2){ screen.x + 6, screen.y + 2 }, ColorAlpha(GOLD, 0.9f), 0.65f);
+}
+
+static void PlayerWin_Info(Editor_Win *win, Ws_Player *p, Rectangle info)
 {
     GUI_ThemeColors colors = Colors();
-    DrawRectangleRec(area, colors.bg_color_3);
-    Rectangle controls = TakeBottom(&area, RowHeight());
-    Rectangle scrub    = TakeBottom(&area, 14 * Scale());
-    Rectangle info     = TakeTop(&area, RowHeight() * 0.8f);
-    Rectangle screen   = Inset(area, 4);
+    int64_t position = Player_Position(win->player);
+    char now[32], total[32], a[32] = "-", b[32] = "-";
+    FormatShort(now, sizeof(now), position);
+    FormatShort(total, sizeof(total), Player_Duration(win->player));
+    if (p->a_ms >= 0) FormatShort(a, sizeof(a), p->a_ms);
+    if (p->b_ms >= 0) FormatShort(b, sizeof(b), p->b_ms);
 
-    const char *mode =
-        ED.preview == EPreview_Timeline ? TextFormat("TIMELINE  %s", ED.preview_target) :
-        ED.preview == EPreview_Block    ? TextFormat("BLOCK  %s", ED.preview_target) :
-        ED.preview == EPreview_Media    ? TextFormat("SOURCE  %s", ED.preview_target) : "NO PREVIEW";
-    // Red badge: the active view decides what IN/OUT, Add Block and the transport act on.
-    float badge_w = LabelWidth(mode, 0.8f) + 16 * Scale();
-    DrawRectangleRec((Rectangle){ info.x + 2, info.y + 1, badge_w, info.height - 2 }, ED.preview == EPreview_None ? colors.bg_color_2 : RED);
-    Label(mode, (Vector2){ info.x + 2 + 8 * Scale(), info.y }, WHITE, 0.8f);
-    char position[32], duration[32];
-    FormatShort(position, sizeof(position), Player_Position(ED.player));
-    FormatShort(duration, sizeof(duration), Player_Duration(ED.player));
-    const char *clock = TextFormat("%s / %s", position, duration);
-    Label(clock, (Vector2){ info.x + info.width - LabelWidth(clock, 0.8f) - 10, info.y }, colors.tx_color_0, 0.8f);
-
-    DrawRectangleRec(screen, BLACK);
-    if (ED.frame_texture.id != 0 && Player_HasSource(ED.player)) GUI_Image(ED.frame_texture, screen);
-
-    DrawScrubBar(Inset(scrub, 1));
-
-    GUI_GridReset(controls);
-    float column_w = controls.width / 10.0f;
-    GUI_GridForXY(column_w, controls.height, 0);
-    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "|<", NULL)) Player_Seek(ED.player, 0);
-    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "<", NULL))  Player_StepFrame(ED.player, -1);
-    if (GUI_Button(GUI_MakeBoxColor(GUI_GridNextX(), EGUI_ThemeColor_Green), Player_IsPlaying(ED.player) ? "Pause" : "Play", NULL)) Player_Toggle(ED.player);
-    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), ">", NULL))  Player_StepFrame(ED.player, +1);
-    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), ">|", NULL)) Player_Seek(ED.player, Player_Duration(ED.player));
-    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Stop", NULL)) Player_Stop(ED.player);
-    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "In", NULL))   SetMark(true);
-    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Out", NULL))  SetMark(false);
-    // The view switch is red: it changes what IN/OUT, Add Block and the transport act on.
-    bool timeline_mode = ED.preview == EPreview_Timeline;
-    Rectangle view_button = { controls.x + 8 * column_w, controls.y, 2 * column_w, controls.height };
-    if (GUI_Button(GUI_MakeBoxColor(view_button, EGUI_ThemeColor_Red),
-                   timeline_mode ? "View: Source (Tab)" : "View: Timeline (Tab)", NULL)) ED.action = EAction_TogglePreview;
-    DrawRectangleLinesEx(Inset(view_button, 1), 3, RED);
+    // Exact frame number from the shared frame index (built in the background).
+    char frame[48] = "frame ?";
+    Source_Position where;
+    if (Player_HasSource(win->player) && Source_Resolve(&ED.project, p->source_type, p->source, position, &where) && where.media != NULL) {
+        bool failed = false;
+        const Frame_Index *index = Frame_CacheGet(where.media->path, &failed);
+        int number = index != NULL ? Frame_IndexAt(index, (double)where.source_ms) : -1;
+        if (number >= 0)  snprintf(frame, sizeof(frame), "frame %d", number);
+        else if (failed)  snprintf(frame, sizeof(frame), "frame n/a");
+    }
+    const char *left = TextFormat("A %s  B %s%s", a, b, p->repeat ? "  REPEAT" : "");
+    const char *right = TextFormat("%s  %s / %s  %.2gx  vol %d%%%s", frame, now, total, Player_Speed(win->player),
+                                   (int)lroundf(p->volume * 100), p->muted ? " MUTED" : "");
+    Label(left, (Vector2){ info.x + 4, info.y }, p->repeat ? GOLD : colors.tx_color_1, 0.7f);
+    Label(right, (Vector2){ info.x + info.width - LabelWidth(right, 0.7f) - 6, info.y }, colors.tx_color_0, 0.7f);
 }
-// < PREVIEW PANEL
+
+static bool RowButton(const char *text, EGUI_ThemeColor color)
+{
+    return GUI_Button(GUI_MakeBoxColor(GUI_GridNextX(), color), text, NULL);
+}
+
+static void PlayerWin_SetSpeed(Editor_Win *win, Ws_Player *p, double factor)
+{
+    p->speed = ClampFloat((float)(p->speed * factor), (float)PLAYER_MIN_SPEED, (float)PLAYER_MAX_SPEED);
+    Player_SetSpeed(win->player, p->speed);
+    MarkWorkspaceDirty();
+}
+
+static void PlayerWin_SetVolume(Editor_Win *win, Ws_Player *p, float delta)
+{
+    p->volume = ClampFloat(p->volume + delta, 0.0f, 2.0f);
+    Player_SetVolume(win->player, p->volume);
+    MarkWorkspaceDirty();
+}
+
+static void DrawPlayerWindow(Editor_Win *win, GUI_Window *window)
+{
+    Ws_Window *state = Win_State(win);
+    if (state == NULL) return;
+    Ws_Player *p = &state->player;
+    Rectangle area = window->workspace;
+
+    // Title bar: mode, duplicate.
+    if (TitleButton(window, 0, p->edit_mode ? "Compact" : "Edit", false)) { p->edit_mode = !p->edit_mode; MarkWorkspaceDirty(); }
+    if (TitleButton(window, 1, "Dup", false)) {
+        ED.action = EAction_DuplicatePlayer;
+        Util_CopyString(ED.action_arg, sizeof(ED.action_arg), win->id);
+    }
+    BeginScissorModeRect(area);
+
+    float row = RowHeight();
+    if (!p->edit_mode) {
+        // Compact: picture, then one row with play, scrub and time.
+        Rectangle bar = TakeBottom(&area, row * 0.9f);
+        Rectangle play = TakeLeft(&bar, 110 * Scale());
+        char now[32];
+        FormatShort(now, sizeof(now), Player_Position(win->player));
+        Rectangle clock = TakeRight(&bar, LabelWidth(now, 0.7f) + 12);
+        PlayerWin_Screen(win, p, area);
+        if (GUI_Button(GUI_MakeBoxColor(play, EGUI_ThemeColor_Green), Player_IsPlaying(win->player) ? "Pause" : "Play", NULL)) Player_Toggle(win->player);
+        BeginScissorModeRect(window->workspace);
+        PlayerWin_Scrub(win, p, Inset(bar, 3));
+        Label(now, (Vector2){ clock.x + 4, clock.y }, Colors().tx_color_0, 0.7f);
+        return;
+    }
+
+    Rectangle row2  = TakeBottom(&area, row);
+    Rectangle row1  = TakeBottom(&area, row);
+    Rectangle scrub = TakeBottom(&area, 14 * Scale());
+    Rectangle info  = TakeTop(&area, row * 0.75f);
+    PlayerWin_Info(win, p, info);
+    PlayerWin_Screen(win, p, Inset(area, 2));
+    PlayerWin_Scrub(win, p, Inset(scrub, 1));
+
+    GUI_GridReset(row1);
+    GUI_GridForXY(row1.width / 10.0f, row1.height, 0);
+    if (RowButton("|<", EGUI_ThemeColor_Gray)) Player_Seek(win->player, p->a_ms >= 0 && p->repeat ? p->a_ms : 0);
+    if (RowButton("<", EGUI_ThemeColor_Gray))  Player_StepFrame(win->player, -1);
+    if (RowButton(Player_IsPlaying(win->player) ? "Pause" : "Play", EGUI_ThemeColor_Green)) Player_Toggle(win->player);
+    if (RowButton(">", EGUI_ThemeColor_Gray))  Player_StepFrame(win->player, +1);
+    if (RowButton(">|", EGUI_ThemeColor_Gray)) Player_Seek(win->player, Player_Duration(win->player));
+    if (RowButton("A", EGUI_ThemeColor_Gray))  PlayerWin_Mark(win, true);
+    if (RowButton("B", EGUI_ThemeColor_Gray))  PlayerWin_Mark(win, false);
+    if (RowButton("Repeat", p->repeat ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray)) PlayerWin_ToggleRepeat(win);
+    if (RowButton("Clear", EGUI_ThemeColor_Gray)) PlayerWin_ClearMarks(win);
+    if (RowButton("Blocks", EGUI_ThemeColor_Red)) {
+        SetActivePlayer(win->id);
+        ED.action = EAction_AddBlock;
+    }
+
+    BeginScissorModeRect(window->workspace);
+    GUI_GridReset(row2);
+    GUI_GridForXY(row2.width / 10.0f, row2.height, 0);
+    if (RowButton("Vol -", EGUI_ThemeColor_Gray)) PlayerWin_SetVolume(win, p, -0.1f);
+    if (RowButton("Vol +", EGUI_ThemeColor_Gray)) PlayerWin_SetVolume(win, p, +0.1f);
+    if (RowButton(p->muted ? "Unmute" : "Mute", p->muted ? EGUI_ThemeColor_Red : EGUI_ThemeColor_Gray)) {
+        p->muted = !p->muted;
+        Player_SetMuted(win->player, p->muted);
+        MarkWorkspaceDirty();
+    }
+    if (RowButton("Slower", EGUI_ThemeColor_Gray)) PlayerWin_SetSpeed(win, p, 0.5);
+    if (RowButton("Faster", EGUI_ThemeColor_Gray)) PlayerWin_SetSpeed(win, p, 2.0);
+    if (RowButton("Copy info", EGUI_ThemeColor_Gray)) PlayerWin_CopyFrameInfo(win);
+    if (RowButton(TextFormat("Fit: %s", View_FitName(p->view.fit)), EGUI_ThemeColor_Gray)) {
+        p->view.fit = (EView_Fit)((p->view.fit + 1) % 3);
+        MarkWorkspaceDirty();
+    }
+    if (RowButton(win->crop_mode ? "Cancel crop" : p->view.crop_enabled ? "Uncrop" : "Crop", win->crop_mode ? EGUI_ThemeColor_Red : EGUI_ThemeColor_Gray)) {
+        if (win->crop_mode)               win->crop_mode = false;
+        else if (p->view.crop_enabled)  { p->view.crop_enabled = false; MarkWorkspaceDirty(); }
+        else                            { win->crop_mode = true; SetStatus(false, "%s: drag a rectangle on the picture to crop the view", win->id); }
+    }
+    if (RowButton("Reset view", EGUI_ThemeColor_Gray)) { View_Reset(&p->view); p->view.fit = EView_Fit_Contain; MarkWorkspaceDirty(); }
+    if (RowButton("Timeline", EGUI_ThemeColor_Gray)) {
+        Timeline *timeline = CurrentTimeline();
+        if (timeline != NULL) PlayerWin_SetSource(win, ESource_Timeline, timeline->id, 0);
+    }
+}
+// < PLAYER WINDOW
 
 // > INSPECTOR PANEL
 static void InspectorLine(Rectangle *area, const char *label, const char *value, Color tint)
@@ -1432,7 +2049,7 @@ static void DrawBlockInspector(Rectangle area)
                  GUI_CTX.temp->control_focus_ptr == ED.field_start || GUI_CTX.temp->control_focus_ptr == ED.field_end);
     if (InspectorButton(&area, uses > 1 ? "Apply (all uses)" : "Apply", EGUI_ThemeColor_Green) || enter) ApplyBlockFields(block, false);
     if (ED.selected_entry >= 0 && uses > 1 && InspectorButton(&area, "Apply to this entry only", EGUI_ThemeColor_Abstractica)) ApplyBlockFields(block, true);
-    if (InspectorButton(&area, "Preview block", EGUI_ThemeColor_Gray)) PreviewBlock(block->id, 0);
+    if (InspectorButton(&area, "Preview block", EGUI_ThemeColor_Gray)) LoadIntoActivePlayer(ESource_Block, block->id);
     if (InspectorButton(&area, "Append to timeline", EGUI_ThemeColor_Gray)) ED.action = EAction_AppendBlock;
     if (InspectorButton(&area, "Duplicate block", EGUI_ThemeColor_Gray)) ED.action = EAction_DuplicateBlock;
     if (InspectorButton(&area, "Delete block", EGUI_ThemeColor_Red)) ED.action = EAction_DeleteBlock;
@@ -1458,7 +2075,7 @@ static void DrawMediaInspector(Rectangle area)
     }
     InspectorLine(&area, "Audio", media->has_audio ? TextFormat("%s %d Hz %dch", media->audio_codec, media->sample_rate, media->channels) : "none", colors.tx_color_0);
     TakeTop(&area, 6);
-    if (InspectorButton(&area, "Preview source", EGUI_ThemeColor_Gray)) PreviewMedia(media->id, 0);
+    if (InspectorButton(&area, "Preview source", EGUI_ThemeColor_Gray)) LoadIntoActivePlayer(ESource_Media, media->id);
     if (InspectorButton(&area, "Relink...", EGUI_ThemeColor_Abstractica)) ED.action = EAction_Relink;
     if (InspectorButton(&area, "Refresh info", EGUI_ThemeColor_Gray)) ED.action = EAction_RefreshMedia;
     if (InspectorButton(&area, "Remove from library", EGUI_ThemeColor_Red)) {
@@ -1640,11 +2257,15 @@ static int64_t ClampTrimDelta(Block *block, int64_t delta)
     return end - block->end_ms;
 }
 
+// Seeks the timeline's player, switching it to the timeline first when it shows something else.
 static void SeekTimeline(int64_t ms)
 {
     ED.playhead_ms = ms;
-    if (ED.preview != EPreview_Timeline) PreviewTimeline(ms);
-    else Player_Seek(ED.player, ms);
+    Editor_Win *player = TimelineWindowPlayer(true);
+    if (player == NULL) return;
+    Timeline *timeline = CurrentTimeline();
+    if (!PlayerShowsTimeline(player) && timeline != NULL) PlayerWin_SetSource(player, ESource_Timeline, timeline->id, ms);
+    else Player_Seek(player->player, ms);
 }
 
 static void DrawTimeline(Rectangle area)
@@ -1666,9 +2287,16 @@ static void DrawTimeline(Rectangle area)
     }
     if (ED.px_per_ms <= 0) ED.px_per_ms = 0.05f;
 
+    ED.timeline_area = track;
     Vector2 mouse = GetMousePosition();
-    bool over_ruler = CheckCollisionPointRec(mouse, ruler) && MouseFree();
-    bool over_track = CheckCollisionPointRec(mouse, (Rectangle){ track.x, ruler.y, track.width, track.y + track.height - ruler.y }) && MouseFree();
+    bool over_ruler = WindowPointer(ruler);
+    bool over_track = WindowPointer((Rectangle){ track.x, ruler.y, track.width, track.y + track.height - ruler.y });
+
+    // A/B of the timeline's player are the timeline marks.
+    Editor_Win *player = TimelineWindowPlayer(false);
+    Ws_Window *player_state = PlayerShowsTimeline(player) ? Win_State(player) : NULL;
+    int64_t mark_a = player_state != NULL ? player_state->player.a_ms : -1;
+    int64_t mark_b = player_state != NULL ? player_state->player.b_ms : -1;
 
     // Wheel: scroll; Ctrl+wheel: zoom around the mouse.
     float wheel = GetMouseWheelMove();
@@ -1753,21 +2381,21 @@ static void DrawTimeline(Rectangle area)
     }
 
     // Timeline IN/OUT marks
-    if (ED.tl_mark_in_ms >= 0 || ED.tl_mark_out_ms >= 0) {
-        int64_t in  = ED.tl_mark_in_ms  >= 0 ? ED.tl_mark_in_ms  : 0;
-        int64_t out = ED.tl_mark_out_ms >= 0 ? ED.tl_mark_out_ms : total;
+    if (mark_a >= 0 || mark_b >= 0) {
+        int64_t in  = mark_a >= 0 ? mark_a : 0;
+        int64_t out = mark_b >= 0 ? mark_b : total;
         float x0 = TimeToX(track, in), x1 = TimeToX(track, out);
         if (x1 > x0) {
             DrawRectangleRec((Rectangle){ x0, ruler.y, x1 - x0, ruler.height }, ColorAlpha(GOLD, 0.45f));
             DrawRectangleRec((Rectangle){ x0, track.y, x1 - x0, track.height }, ColorAlpha(GOLD, 0.18f));
         }
-        if (ED.tl_mark_in_ms >= 0)  DrawRectangleRec((Rectangle){ x0 - 1, ruler.y, 2, track.y + track.height - ruler.y }, GOLD);
-        if (ED.tl_mark_out_ms >= 0) DrawRectangleRec((Rectangle){ x1 - 1, ruler.y, 2, track.y + track.height - ruler.y }, GOLD);
+        if (mark_a >= 0) DrawRectangleRec((Rectangle){ x0 - 1, ruler.y, 2, track.y + track.height - ruler.y }, GOLD);
+        if (mark_b >= 0) DrawRectangleRec((Rectangle){ x1 - 1, ruler.y, 2, track.y + track.height - ruler.y }, GOLD);
     }
 
     // Playhead
     float playhead_x = TimeToX(track, ED.playhead_ms);
-    DrawRectangleRec((Rectangle){ playhead_x - 1, ruler.y, 2, track.y + track.height - ruler.y }, ED.preview == EPreview_Timeline ? RED : ColorAlpha(RED, 0.4f));
+    DrawRectangleRec((Rectangle){ playhead_x - 1, ruler.y, 2, track.y + track.height - ruler.y }, player_state != NULL ? RED : ColorAlpha(RED, 0.4f));
     DrawTriangle((Vector2){ playhead_x - 6, ruler.y }, (Vector2){ playhead_x, ruler.y + 8 }, (Vector2){ playhead_x + 6, ruler.y }, RED);
     EndScissorMode();
 
@@ -1778,7 +2406,7 @@ static void DrawTimeline(Rectangle area)
         float thumb_w = FloatMax(20, scrollbar.width * FloatMin(1.0f, track.width / content));
         float thumb_x = scrollbar.x + (scrollbar.width - thumb_w) * (max_scroll > 0 ? ED.scroll_ms / max_scroll : 0);
         DrawRectangleRec((Rectangle){ thumb_x, scrollbar.y + 2, thumb_w, scrollbar.height - 4 }, colors.tx_color_1);
-        if (CheckCollisionPointRec(mouse, scrollbar) && MouseFree() && IsMouseButtonDown(MOUSE_BUTTON_LEFT) && max_scroll > 0) {
+        if (WindowPointer(scrollbar) && IsMouseButtonDown(MOUSE_BUTTON_LEFT) && max_scroll > 0) {
             ED.scroll_ms = ClampFloat((mouse.x - scrollbar.x - thumb_w / 2) / (scrollbar.width - thumb_w), 0, 1) * max_scroll;
         }
     }
@@ -1855,11 +2483,76 @@ static void DrawTimeline(Rectangle area)
         }
         break;
     case EDrag_None:
-    case EDrag_Scrub:
         break;
     }
 }
 // < TIMELINE PANEL
+
+// > WORKSPACE PANEL
+static void DrawWorkspacePanel(Rectangle area)
+{
+    GUI_ThemeColors colors = Colors();
+    float row = RowHeight();
+    Label(TextFormat("%s: %d window(s), %d player(s)", ED.ws.name, ED.ws.window_count, PlayerCount()), (Vector2){ area.x + 4, area.y }, colors.tx_color_0, 0.75f);
+    TakeTop(&area, row * 0.8f);
+    Label(TextFormat("Mix headroom %.2f  |  saved in %s", ED.mix_gain, "workspace/"), (Vector2){ area.x + 4, area.y }, colors.tx_color_1, 0.65f);
+    TakeTop(&area, row * 0.8f);
+
+    Rectangle buttons = TakeTop(&area, row);
+    GUI_GridReset(buttons);
+    GUI_GridForXY(buttons.width / 3.0f, buttons.height, 0);
+    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "New player", NULL))  ED.action = EAction_NewPlayer;
+    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Save preset", NULL)) ED.action = EAction_SavePreset;
+    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Reload", NULL))      ED.action = EAction_ReloadWorkspace;
+    BeginScissorModeRect(area);
+
+    Label("PRESETS", (Vector2){ area.x + 4, area.y }, colors.tx_color_1, 0.7f);
+    TakeTop(&area, row * 0.8f);
+    char **names = NULL;
+    int count = Workspace_ListPresets(&ED.project, &names);
+    for (int i = 0; i < count && area.height >= row; i++) {
+        Rectangle item = TakeTop(&area, row);
+        if (GUI_Button(GUI_MakeBox(item), TextFormat("Load: %s", names[i]), NULL)) {
+            ED.action = EAction_LoadPreset;
+            Util_CopyString(ED.action_arg, sizeof(ED.action_arg), names[i]);
+        }
+        BeginScissorModeRect(area);
+    }
+    Util_FreeList(names, count);
+    if (count == 0) Label("none yet: Save preset keeps a snapshot", (Vector2){ area.x + 4, area.y }, colors.tx_color_1, 0.65f);
+}
+// < WORKSPACE PANEL
+
+// > WINDOW CONTENTS
+// Broky calls this for every open window, back to front. Each panel draws inside the window's
+// workspace; custom mouse handling only reacts when this window is the one under the mouse.
+static void DrawWindowContents(GUI_Window *window)
+{
+    Editor_Win *win = Win_ByBroky(window->id);
+    if (win != NULL && ED.has_project) {
+        Rectangle area = window->workspace;
+        // Players also draw buttons on the title bar, so they set their own clipping.
+        if (win->type != EWs_Player) BeginScissorModeRect(area);
+        switch (win->type) {
+        case EWs_Player:    DrawPlayerWindow(win, window); break;
+        case EWs_Library:   DrawLibrary(area); break;
+        case EWs_Inspector: DrawInspector(area); break;
+        case EWs_Timeline: {
+            Rectangle toolbar = TakeTop(&area, RowHeight());
+            DrawToolbar(toolbar);
+            BeginScissorModeRect(window->workspace);
+            DrawTimeline(area);
+            break;
+        }
+        case EWs_Panel:     DrawWorkspacePanel(area); break;
+        case EWs_Count:     break;
+        }
+        EndScissorMode();
+    }
+    // Panels lay themselves out: no Broky scrolling inside windows.
+    GUI_GridReset(window->workspace);
+}
+// < WINDOW CONTENTS
 
 // > STATUS BAR
 static void DrawStatusBar(Rectangle bar)
@@ -1942,17 +2635,30 @@ static void HandleShortcuts(void)
     if (ED.prompt != EPrompt_None || InputFocused() || !ED.has_project) return;
     bool ctrl  = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
     bool shift = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
-    if (IsKeyPressed(KEY_SPACE))  Player_Toggle(ED.player);
-    if (IsKeyPressed(KEY_RIGHT) || IsKeyPressedRepeat(KEY_RIGHT)) {
-        if (shift) Player_Seek(ED.player, Player_Position(ED.player) + 1000); else Player_StepFrame(ED.player, +1);
+    // Transport keys act on the active player (the last focused player window, marked "*").
+    Editor_Win *win = ActivePlayer();
+    Ws_Window *state = Win_State(win);
+    if (win != NULL && state != NULL) {
+        Player *player = win->player;
+        if (IsKeyPressed(KEY_SPACE)) Player_Toggle(player);
+        if (IsKeyPressed(KEY_RIGHT) || IsKeyPressedRepeat(KEY_RIGHT)) {
+            if (shift) Player_Seek(player, Player_Position(player) + 1000); else Player_StepFrame(player, +1);
+        }
+        if (IsKeyPressed(KEY_LEFT) || IsKeyPressedRepeat(KEY_LEFT)) {
+            if (shift) Player_Seek(player, Player_Position(player) - 1000); else Player_StepFrame(player, -1);
+        }
+        if (IsKeyPressed(KEY_HOME)) Player_Seek(player, 0);
+        if (IsKeyPressed(KEY_END))  Player_Seek(player, Player_Duration(player));
+        if (!ctrl && IsKeyPressed(KEY_I)) PlayerWin_Mark(win, true);
+        if (!ctrl && IsKeyPressed(KEY_O)) PlayerWin_Mark(win, false);
+        if (!ctrl && IsKeyPressed(KEY_R)) PlayerWin_ToggleRepeat(win);
+        if (!ctrl && IsKeyPressed(KEY_M)) { state->player.muted = !state->player.muted; Player_SetMuted(player, state->player.muted); MarkWorkspaceDirty(); }
+        if (ctrl && IsKeyPressed(KEY_C))  PlayerWin_CopyFrameInfo(win);
+        if (IsKeyPressed(KEY_LEFT_BRACKET))  PlayerWin_SetSpeed(win, &state->player, 0.5);
+        if (IsKeyPressed(KEY_RIGHT_BRACKET)) PlayerWin_SetSpeed(win, &state->player, 2.0);
+        if (IsKeyPressed(KEY_ZERO)) { View_Reset(&state->player.view); MarkWorkspaceDirty(); }
     }
-    if (IsKeyPressed(KEY_LEFT) || IsKeyPressedRepeat(KEY_LEFT)) {
-        if (shift) Player_Seek(ED.player, Player_Position(ED.player) - 1000); else Player_StepFrame(ED.player, -1);
-    }
-    if (IsKeyPressed(KEY_HOME))   Player_Seek(ED.player, 0);
-    if (IsKeyPressed(KEY_END))    Player_Seek(ED.player, Player_Duration(ED.player));
-    if (!ctrl && IsKeyPressed(KEY_I)) SetMark(true);
-    if (!ctrl && IsKeyPressed(KEY_O)) SetMark(false);
+    if (ctrl && IsKeyPressed(KEY_N)) ED.action = EAction_NewPlayer;
     if (IsKeyPressed(KEY_B))      ED.action = EAction_AddBlock;
     if (IsKeyPressed(KEY_S))      ED.action = EAction_Split;
     if (IsKeyPressed(KEY_DELETE) || IsKeyPressed(KEY_BACKSPACE)) ED.action = EAction_RemoveEntry;
@@ -1960,7 +2666,6 @@ static void HandleShortcuts(void)
     if (ctrl && IsKeyPressed(KEY_E)) ED.action = EAction_Export;
     if (ctrl && IsKeyPressed(KEY_I)) ED.action = EAction_Import;
     if (IsKeyPressed(KEY_F5))     ED.action = EAction_Reload;
-    if (IsKeyPressed(KEY_TAB))    ED.action = EAction_TogglePreview;
     if (IsKeyPressed(KEY_EQUAL) || IsKeyPressed(KEY_KP_ADD))      ED.action = EAction_ZoomIn;
     if (IsKeyPressed(KEY_MINUS) || IsKeyPressed(KEY_KP_SUBTRACT)) ED.action = EAction_ZoomOut;
     if (IsKeyPressed(KEY_F8)) GUI_GetState()->scale = FloatMin(2.0f, GUI_GetState()->scale + 0.1f);
@@ -2022,11 +2727,13 @@ int Editor_Run(const char *project_dir)
     GUI_SetContext(&gui_state, &gui_setup, &gui_temp);
 
     ED = (Editor){ 0 };
-    ED.player         = Player_Create();
     ED.selected_entry = -1;
-    ED.mark_in_ms     = ED.mark_out_ms = -1;
-    ED.tl_mark_in_ms  = ED.tl_mark_out_ms = -1;
     ED.px_per_ms      = 0.05f;
+    ED.mix_gain       = 1.0f;
+    {
+        float row = RowHeight();
+        ED.region = (Rectangle){ 0, row, (float)GetScreenWidth(), (float)GetScreenHeight() - row - row * 0.9f };
+    }
     Thumbs_Start();
 
     char found[PATH_LEN];
@@ -2038,14 +2745,25 @@ int Editor_Run(const char *project_dir)
         if (!ED.status[0]) SetStatus(false, "Type a project directory (it is created if needed), or drop a folder on the window");
     }
 
-    // VIDEO_GUI_AUTOTEST=shot.png: play the timeline, take a screenshot, quit (smoke test).
+    // VIDEO_GUI_AUTOTEST=shot.png (smoke test): play the timeline, open a second player on the
+    // selected block, mark A/B with repeat in it, take a screenshot, quit.
     const char *autotest = getenv("VIDEO_GUI_AUTOTEST");
     int frame_number = 0;
 
     while (!ED.quit && !WindowShouldClose()) {
         frame_number++;
         if (autotest != NULL && autotest[0] != '\0') {
-            if (frame_number == 20 && ED.has_project) { ED.selected_entry = -1; SelectEntry(1); Player_Play(ED.player); }
+            if (frame_number == 20 && ED.has_project) {
+                ED.selected_entry = -1;
+                SelectEntry(1);
+                Editor_Win *player = TimelineWindowPlayer(true);
+                if (player != NULL) Player_Play(player->player);
+            }
+            if (frame_number == 40) ED.action = EAction_NewPlayer;
+            Editor_Win *second = PlayerCount() > 1 ? ActivePlayer() : NULL;
+            if (frame_number == 45 && second != NULL) { Win_State(second)->player.edit_mode = true; Player_Play(second->player); }
+            if (frame_number == 90 && second != NULL)  PlayerWin_Mark(second, true);
+            if (frame_number == 110 && second != NULL) { PlayerWin_Mark(second, false); PlayerWin_ToggleRepeat(second); }
             if (frame_number == 140) {
                 Image shot = LoadImageFromScreen();    // TakeScreenshot() ignores directories
                 ExportImage(shot, autotest);
@@ -2056,39 +2774,36 @@ int Editor_Run(const char *project_dir)
         HandleDroppedFiles();
         CheckExternalChanges();
         PollExport();
-        RefreshPreview();
-        if (Player_Update(ED.player)) UploadFrame();
-        if (ED.preview == EPreview_Timeline) ED.playhead_ms = Player_Position(ED.player);
+        UpdatePlayers();
+        Editor_Win *timeline_player = TimelineWindowPlayer(false);
+        if (PlayerShowsTimeline(timeline_player)) ED.playhead_ms = Player_Position(timeline_player->player);
 
+        // Control bar on top, status bar at the bottom, windows in between.
         float row = RowHeight();
         Rectangle screen   = { 0, 0, (float)GetScreenWidth(), (float)GetScreenHeight() };
         Rectangle menu     = TakeTop(&screen, row);
         Rectangle status   = TakeBottom(&screen, row * 0.9f);
-        Rectangle timeline = TakeBottom(&screen, FloatMax(150, screen.height * 0.27f));
-        Rectangle toolbar  = TakeBottom(&screen, row);
-        Rectangle library  = TakeLeft(&screen, FloatMax(260, screen.width * 0.2f));
-        Rectangle inspect  = TakeRight(&screen, FloatMax(280, screen.width * 0.22f));
-        Rectangle preview  = screen;
+        if (memcmp(&screen, &ED.region, sizeof(Rectangle)) != 0) {
+            ED.region = screen;
+            for (int i = 0; i < GUI_MAX_OPEN_WINS; i++) {
+                if (ED.wins[i].used) ApplyWindowShape(&ED.wins[i]);
+            }
+        }
 
         BeginDrawing();
         ClearBackground(Colors().bg_color_3);
         GUI_BeginDraw(EGUI_Cursor_Default);
             GUI_SetFont(EDITOR_FONT);
             GUI_SetThemeColors(EGUI_ThemeColor_Gray);
-            // While a dialog is open, pretend a window action is running: Broky controls then ignore input.
+            // While a dialog is open, hide the cursor from Broky so nothing behind it reacts.
             ED.modal = ED.prompt != EPrompt_None;
-            GUI_CTX.temp->window_current_action = ED.modal ? EGUI_WindowAction_Moving : EGUI_WindowAction_None;
-            if (ED.has_project) {
-                DrawLibrary(library);
-                DrawPreview(preview);
-                DrawInspector(inspect);
-                DrawToolbar(toolbar);
-                DrawTimeline(timeline);
-            }
+            Vector2 cursor = GUI_CTX.temp->cursor_current;
+            if (ED.modal) GUI_CTX.temp->cursor_current = (Vector2){ -10000, -10000 };
+            if (ED.has_project) GUI_UpdateAndDrawWindows(ED.region);
             DrawStatusBar(status);
             GUI_GridReset(menu);
             DrawMenuBar(menu);
-            GUI_CTX.temp->window_current_action = EGUI_WindowAction_None;
+            GUI_CTX.temp->cursor_current = cursor;
             DrawPrompt();
         GUI_EndDraw();
 
@@ -2107,8 +2822,9 @@ int Editor_Run(const char *project_dir)
 
         EAction action = ED.action;
         ED.action = EAction_None;
-        if (ED.has_project || action == EAction_OpenProject || action == EAction_Quit) RunAction(action, timeline);
+        if (ED.has_project || action == EAction_OpenProject || action == EAction_Quit) RunAction(action, ED.timeline_area);
         HandleShortcuts();
+        if (ED.has_project) UpdateWorkspace();
     }
 
     if (ED.exporting) {
@@ -2116,9 +2832,11 @@ int Editor_Run(const char *project_dir)
         Ffmpeg_JoinExportThread(&ED.export_job);
     }
     Ffmpeg_FreeExport(&ED.export_job);
-    Player_Destroy(ED.player);
+    if (ED.has_project) SaveWorkspace();
+    CloseAllWindows();
+    if (ED.has_ws) Workspace_Free(&ED.ws);
+    Frame_CacheShutdown();
     Thumbs_Stop();
-    if (ED.frame_texture.id != 0) UnloadTexture(ED.frame_texture);
     if (ED.has_project) Project_Free(&ED.project);
     CloseAudioDevice();
     CloseWindow();
