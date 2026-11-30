@@ -17,17 +17,41 @@
 
 typedef struct {
     unsigned char   *pixels;
-    double          time_ms;
+    double          time_ms;            // Player time (position in the source)
+    double          stream_ms;          // Output clock time since the decoders started
 } VideoSlot;
+
+// One run of the decoders over [from_ms, to_ms) of player time. Pass 0 starts at the seek
+// position; with A/B repeat every later pass is [A, B). Stream time keeps increasing across
+// passes, so the clock never jumps and audio/video stay aligned for any number of loops.
+typedef struct {
+    int64_t from_ms;
+    int64_t to_ms;
+    double  stream_start_ms;
+} Pass;
 
 struct Player {
     // Source
     Ffmpeg_Segment  *segments;
-    int64_t         *segment_starts;    // Timeline start of each segment
+    int64_t         *segment_starts;    // Player time where each segment begins
     int             segment_count;
     int64_t         duration_ms;
     Player_Config   config;
     size_t          frame_bytes;
+    bool            decode_audio;
+
+    // Settings (main thread)
+    double          speed;
+    bool            loop_enabled;
+    int64_t         loop_a_ms;
+    int64_t         loop_b_ms;
+
+    // Snapshot of the settings the running decoder threads use
+    int64_t         thread_start_ms;
+    double          thread_speed;
+    bool            thread_loop;
+    int64_t         thread_a_ms;
+    int64_t         thread_b_ms;
 
     // Shared state (guarded by lock)
     pthread_mutex_t lock;
@@ -38,7 +62,6 @@ struct Player {
     pthread_t       audio_thread;
     pid_t           video_pid;
     pid_t           audio_pid;
-    int64_t         thread_start_ms;
 
     VideoSlot       video[VIDEO_RING];
     int             video_head;
@@ -49,13 +72,16 @@ struct Player {
     size_t          audio_head;
     size_t          audio_count;
     bool            audio_done;
+    float           volume;
+    float           mix_gain;
+    bool            muted;
 
-    // Playback clock
+    // Playback clock (stream time)
     bool            playing;
     bool            clock_started;      // Waits for buffers before the clock runs
-    int64_t         origin_ms;          // Position when the clock started
-    double          wall_start;
     int64_t         audio_frames_played;
+    double          wall_clock_ms;
+    double          wall_last;
     bool            needs_resync;       // Frame stepping moved video away from audio
     bool            want_first_frame;
     int64_t         position_ms;
@@ -63,14 +89,62 @@ struct Player {
     // Presented frame (main thread only)
     unsigned char   *current;
     double          current_time_ms;
+    double          current_stream_ms;
     bool            has_current;
 
     AudioStream     stream;
     bool            stream_ready;
+    int             audio_slot;
 };
 
-// The raylib audio callback has no user pointer: one active player at a time.
-static Player *ACTIVE_PLAYER = NULL;
+// > AUDIO SLOTS
+// raylib audio stream callbacks receive no user pointer. A fixed table of small callbacks, one
+// per slot, routes each stream to its own player, so every player has an independent stream.
+static Player           *AUDIO_SLOTS[PLAYER_MAX_AUDIO];
+static pthread_mutex_t  AUDIO_SLOTS_LOCK = PTHREAD_MUTEX_INITIALIZER;
+
+static void SlotCallback(int slot, void *buffer, unsigned int frames)
+{
+    Player *player = AUDIO_SLOTS[slot];
+    if (player != NULL) Player_MixAudio(player, buffer, frames);
+    else memset(buffer, 0, (size_t)frames * AUDIO_FRAME_BYTES);
+}
+
+#define SLOT_CALLBACK(n) static void SlotCallback##n(void *buffer, unsigned int frames) { SlotCallback(n, buffer, frames); }
+SLOT_CALLBACK(0)  SLOT_CALLBACK(1)  SLOT_CALLBACK(2)  SLOT_CALLBACK(3)
+SLOT_CALLBACK(4)  SLOT_CALLBACK(5)  SLOT_CALLBACK(6)  SLOT_CALLBACK(7)
+SLOT_CALLBACK(8)  SLOT_CALLBACK(9)  SLOT_CALLBACK(10) SLOT_CALLBACK(11)
+SLOT_CALLBACK(12) SLOT_CALLBACK(13) SLOT_CALLBACK(14) SLOT_CALLBACK(15)
+
+static AudioCallback SLOT_CALLBACKS[PLAYER_MAX_AUDIO] = {
+    SlotCallback0,  SlotCallback1,  SlotCallback2,  SlotCallback3,
+    SlotCallback4,  SlotCallback5,  SlotCallback6,  SlotCallback7,
+    SlotCallback8,  SlotCallback9,  SlotCallback10, SlotCallback11,
+    SlotCallback12, SlotCallback13, SlotCallback14, SlotCallback15,
+};
+
+static int ClaimAudioSlot(Player *player)
+{
+    pthread_mutex_lock(&AUDIO_SLOTS_LOCK);
+    int slot = -1;
+    for (int i = 0; i < PLAYER_MAX_AUDIO && slot < 0; i++) {
+        if (AUDIO_SLOTS[i] == NULL) {
+            AUDIO_SLOTS[i] = player;
+            slot = i;
+        }
+    }
+    pthread_mutex_unlock(&AUDIO_SLOTS_LOCK);
+    return slot;
+}
+
+static void ReleaseAudioSlot(int slot)
+{
+    if (slot < 0) return;
+    pthread_mutex_lock(&AUDIO_SLOTS_LOCK);
+    AUDIO_SLOTS[slot] = NULL;
+    pthread_mutex_unlock(&AUDIO_SLOTS_LOCK);
+}
+// < AUDIO SLOTS
 
 // > HELPERS
 static int SegmentAt(const Player *player, int64_t time_ms)
@@ -120,15 +194,41 @@ static void ForgetProcess(Player *player, pid_t *slot, Ffmpeg_Process *process)
     pthread_mutex_unlock(&player->lock);
     Ffmpeg_Kill(process);
 }
+
+static bool NextPass(const Player *player, int index, const Pass *previous, Pass *out)
+{
+    if (index == 0) {
+        bool before_b   = player->thread_loop && player->thread_start_ms < player->thread_b_ms;
+        out->from_ms    = player->thread_start_ms;
+        out->to_ms      = before_b ? player->thread_b_ms : player->duration_ms;
+        out->stream_start_ms = 0;
+        return out->to_ms > out->from_ms || player->thread_loop;
+    }
+    if (!player->thread_loop) return false;
+    out->stream_start_ms = previous->stream_start_ms + (double)(previous->to_ms - previous->from_ms) / player->thread_speed;
+    out->from_ms         = player->thread_a_ms;
+    out->to_ms           = player->thread_b_ms;
+    return true;
+}
+
+// Piece of segment `index` inside the pass, in player time. False when they do not overlap.
+static bool PassPiece(const Player *player, const Pass *pass, int index, int64_t *from, int64_t *to)
+{
+    int64_t start = player->segment_starts[index];
+    int64_t end   = start + (player->segments[index].end_ms - player->segments[index].start_ms);
+    *from = pass->from_ms > start ? pass->from_ms : start;
+    *to   = pass->to_ms < end ? pass->to_ms : end;
+    return *to > *from;
+}
 // < HELPERS
 
 // > VIDEO THREAD
-static bool SpawnVideoDecoder(Player *player, const Ffmpeg_Segment *segment, int64_t offset_ms, Ffmpeg_Process *process)
+static bool SpawnVideoDecoder(Player *player, const Ffmpeg_Segment *segment, int64_t offset_ms, int64_t length_ms, Ffmpeg_Process *process)
 {
     char input[PATH_LEN + 8], seek[32], duration[32], filter[256], fps[32];
     Ffmpeg_InputArg(input, sizeof(input), segment->path);
     SecondsArg(seek, sizeof(seek), (double)(segment->start_ms + offset_ms));
-    SecondsArg(duration, sizeof(duration), (double)(segment->end_ms - segment->start_ms - offset_ms));
+    SecondsArg(duration, sizeof(duration), (double)length_ms);
     snprintf(fps, sizeof(fps), "%.6f", player->config.fps);
     snprintf(filter, sizeof(filter),
         "fps=%s,scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2:color=black,format=rgba",
@@ -159,34 +259,45 @@ static void CommitVideoSlot(Player *player)
     pthread_mutex_unlock(&player->lock);
 }
 
-static void *VideoThreadMain(void *data)
+// Decodes one pass. Returns false when asked to stop.
+static bool DecodeVideoPass(Player *player, const Pass *pass)
 {
-    Player *player      = data;
-    double frame_ms     = 1000.0 / player->config.fps;
-    int64_t from_ms     = player->thread_start_ms;
-
-    for (int index = SegmentAt(player, from_ms); index < player->segment_count && !ShouldStop(player); index++) {
+    double frame_ms = 1000.0 / player->config.fps;
+    for (int index = SegmentAt(player, pass->from_ms); index < player->segment_count; index++) {
+        int64_t from = 0, to = 0;
+        if (player->segment_starts[index] >= pass->to_ms) break;
+        if (!PassPiece(player, pass, index, &from, &to)) continue;
         const Ffmpeg_Segment *segment = &player->segments[index];
-        int64_t segment_start   = player->segment_starts[index];
-        int64_t offset_ms       = from_ms > segment_start ? from_ms - segment_start : 0;
-        double remaining_ms     = (double)(segment->end_ms - segment->start_ms - offset_ms);
-        int frame_count         = (int)ceil(remaining_ms / frame_ms - 1e-6);
+        int frame_count = (int)ceil((double)(to - from) / frame_ms - 1e-6);
 
-        Ffmpeg_Process process  = { -1, -1 };
-        bool decoding = segment->has_video && SpawnVideoDecoder(player, segment, offset_ms, &process);
-        if (decoding && !TrackProcess(player, &player->video_pid, &process)) break;
+        Ffmpeg_Process process = { -1, -1 };
+        bool decoding = segment->has_video && SpawnVideoDecoder(player, segment, from - player->segment_starts[index], to - from, &process);
+        if (decoding && !TrackProcess(player, &player->video_pid, &process)) return false;
 
-        for (int n = 0; n < frame_count; n++) {
+        bool stopped = false;
+        for (int n = 0; n < frame_count && !stopped; n++) {
             VideoSlot *slot = WaitForVideoSlot(player);
-            if (slot == NULL) break;
+            if (slot == NULL) { stopped = true; break; }
             if (decoding && !Ffmpeg_ReadExact(&process, slot->pixels, player->frame_bytes)) decoding = false;
             if (!decoding) FillBlack(slot->pixels, player->frame_bytes);
-            slot->time_ms = (double)(segment_start + offset_ms) + n * frame_ms;
+            slot->time_ms   = (double)from + n * frame_ms;
+            slot->stream_ms = pass->stream_start_ms + (slot->time_ms - (double)pass->from_ms) / player->thread_speed;
             CommitVideoSlot(player);
         }
         if (process.pid > 0) ForgetProcess(player, &player->video_pid, &process);
+        if (stopped || ShouldStop(player)) return false;
     }
+    return true;
+}
 
+static void *VideoThreadMain(void *data)
+{
+    Player *player = data;
+    Pass pass = { 0 }, previous = { 0 };
+    for (int index = 0; NextPass(player, index, &previous, &pass); index++) {
+        if (ShouldStop(player) || !DecodeVideoPass(player, &pass)) break;
+        previous = pass;
+    }
     pthread_mutex_lock(&player->lock);
     player->video_done = true;
     pthread_cond_broadcast(&player->changed);
@@ -196,17 +307,35 @@ static void *VideoThreadMain(void *data)
 // < VIDEO THREAD
 
 // > AUDIO THREAD
-static bool SpawnAudioDecoder(const Ffmpeg_Segment *segment, int64_t offset_ms, Ffmpeg_Process *process)
+// atempo accepts 0.5..2 per instance: chain several for 0.25 or 4.
+static void TempoFilter(char *out, size_t size, double speed)
 {
-    char input[PATH_LEN + 8], seek[32], duration[32], rate[16], channels[8];
+    out[0] = '\0';
+    size_t used = 0;
+    while (speed > 2.0 + 1e-9)  { used += (size_t)snprintf(out + used, size - used, "atempo=2,");   speed /= 2.0; }
+    while (speed < 0.5 - 1e-9)  { used += (size_t)snprintf(out + used, size - used, "atempo=0.5,"); speed /= 0.5; }
+    snprintf(out + used, size - used, "atempo=%.6f", speed);
+}
+
+static bool SpawnAudioDecoder(const Ffmpeg_Segment *segment, int64_t offset_ms, int64_t length_ms, double speed, Ffmpeg_Process *process)
+{
+    char input[PATH_LEN + 8], seek[32], duration[32], rate[16], channels[8], tempo[128];
     Ffmpeg_InputArg(input, sizeof(input), segment->path);
     SecondsArg(seek, sizeof(seek), (double)(segment->start_ms + offset_ms));
-    SecondsArg(duration, sizeof(duration), (double)(segment->end_ms - segment->start_ms - offset_ms));
+    SecondsArg(duration, sizeof(duration), (double)length_ms);
     snprintf(rate, sizeof(rate), "%d", PLAYER_SAMPLE_RATE);
     snprintf(channels, sizeof(channels), "%d", PLAYER_CHANNELS);
+    TempoFilter(tempo, sizeof(tempo), speed);
+    if (fabs(speed - 1.0) < 1e-9) {
+        const char *argv[] = {
+            Ffmpeg_Binary(), "-nostdin", "-v", "error", "-ss", seek, "-t", duration, "-i", input,
+            "-vn", "-sn", "-ac", channels, "-ar", rate, "-f", "s16le", "pipe:1", NULL
+        };
+        return Ffmpeg_Spawn(process, argv, true, NULL);
+    }
     const char *argv[] = {
         Ffmpeg_Binary(), "-nostdin", "-v", "error", "-ss", seek, "-t", duration, "-i", input,
-        "-vn", "-sn", "-ac", channels, "-ar", rate, "-f", "s16le", "pipe:1", NULL
+        "-vn", "-sn", "-af", tempo, "-ac", channels, "-ar", rate, "-f", "s16le", "pipe:1", NULL
     };
     return Ffmpeg_Spawn(process, argv, true, NULL);
 }
@@ -235,23 +364,26 @@ static bool PushAudio(Player *player, const unsigned char *bytes, size_t size)
     return true;
 }
 
-static void *AudioThreadMain(void *data)
+// Every piece produces exactly the samples that bring the total to its end in stream time
+// (computed from the cumulative position, never from per-piece rounding), so audio cannot drift
+// from video, however many segments or loop passes are played.
+static bool DecodeAudioPass(Player *player, const Pass *pass, int64_t *produced_frames)
 {
-    Player *player  = data;
-    int64_t from_ms = player->thread_start_ms;
     unsigned char chunk[AUDIO_CHUNK_FRAMES * AUDIO_FRAME_BYTES];
-
-    for (int index = SegmentAt(player, from_ms); index < player->segment_count && !ShouldStop(player); index++) {
+    for (int index = SegmentAt(player, pass->from_ms); index < player->segment_count; index++) {
+        int64_t from = 0, to = 0;
+        if (player->segment_starts[index] >= pass->to_ms) break;
+        if (!PassPiece(player, pass, index, &from, &to)) continue;
         const Ffmpeg_Segment *segment = &player->segments[index];
-        int64_t segment_start   = player->segment_starts[index];
-        int64_t offset_ms       = from_ms > segment_start ? from_ms - segment_start : 0;
-        int64_t remaining_ms    = segment->end_ms - segment->start_ms - offset_ms;
-        // Every segment produces exactly its length in samples, so audio never drifts from video.
-        int64_t total_bytes     = remaining_ms * PLAYER_SAMPLE_RATE / 1000 * AUDIO_FRAME_BYTES;
+        double end_stream_ms = pass->stream_start_ms + (double)(to - pass->from_ms) / player->thread_speed;
+        int64_t target       = llround(end_stream_ms * PLAYER_SAMPLE_RATE / 1000.0);
+        int64_t total_bytes  = (target - *produced_frames) * AUDIO_FRAME_BYTES;
+        *produced_frames     = target;
 
-        Ffmpeg_Process process  = { -1, -1 };
-        bool decoding = segment->has_audio && SpawnAudioDecoder(segment, offset_ms, &process);
-        if (decoding && !TrackProcess(player, &player->audio_pid, &process)) break;
+        Ffmpeg_Process process = { -1, -1 };
+        bool decoding = segment->has_audio &&
+                        SpawnAudioDecoder(segment, from - player->segment_starts[index], to - from, player->thread_speed, &process);
+        if (decoding && !TrackProcess(player, &player->audio_pid, &process)) return false;
 
         bool stopped = false;
         while (total_bytes > 0 && !stopped) {
@@ -270,9 +402,20 @@ static void *AudioThreadMain(void *data)
             total_bytes -= (int64_t)got;
         }
         if (process.pid > 0) ForgetProcess(player, &player->audio_pid, &process);
-        if (stopped) break;
+        if (stopped) return false;
     }
+    return true;
+}
 
+static void *AudioThreadMain(void *data)
+{
+    Player *player = data;
+    int64_t produced = 0;
+    Pass pass = { 0 }, previous = { 0 };
+    for (int index = 0; NextPass(player, index, &previous, &pass); index++) {
+        if (ShouldStop(player) || !DecodeAudioPass(player, &pass, &produced)) break;
+        previous = pass;
+    }
     pthread_mutex_lock(&player->lock);
     player->audio_done = true;
     pthread_cond_broadcast(&player->changed);
@@ -280,18 +423,20 @@ static void *AudioThreadMain(void *data)
     return NULL;
 }
 
-static void PlayerAudioCallback(void *buffer, unsigned int frames)
+void Player_MixAudio(Player *player, short *out, unsigned int frames)
 {
-    Player *player  = ACTIVE_PLAYER;
-    size_t bytes    = (size_t)frames * AUDIO_FRAME_BYTES;
-    unsigned char *out = buffer;
-    memset(out, 0, bytes);
-    if (player == NULL) return;
+    size_t bytes = (size_t)frames * AUDIO_FRAME_BYTES;
+    unsigned char *dst = (unsigned char *)out;
+    memset(dst, 0, bytes);
 
     pthread_mutex_lock(&player->lock);
     if (player->playing && player->clock_started) {
-        size_t take = player->audio_count < bytes ? player->audio_count : bytes;
-        for (size_t i = 0; i < take; i++) out[i] = player->audio[(player->audio_head + i) % AUDIO_RING_BYTES];
+        size_t take  = player->audio_count < bytes ? player->audio_count : bytes;
+        take        -= take % AUDIO_FRAME_BYTES;
+        size_t first = AUDIO_RING_BYTES - player->audio_head;
+        if (first > take) first = take;
+        memcpy(dst, player->audio + player->audio_head, first);
+        memcpy(dst + first, player->audio, take - first);
         player->audio_head  = (player->audio_head + take) % AUDIO_RING_BYTES;
         player->audio_count -= take;
         // After the last segment, keep the clock running on silence.
@@ -299,7 +444,16 @@ static void PlayerAudioCallback(void *buffer, unsigned int frames)
         player->audio_frames_played += (int64_t)(counted / AUDIO_FRAME_BYTES);
         pthread_cond_broadcast(&player->changed);
     }
+    float gain = player->muted ? 0.0f : player->volume * player->mix_gain;
     pthread_mutex_unlock(&player->lock);
+
+    if (gain == 1.0f) return;
+    for (size_t i = 0; i < (size_t)frames * PLAYER_CHANNELS; i++) {
+        float sample = (float)out[i] * gain;
+        if (sample > 32767.0f)  sample = 32767.0f;
+        if (sample < -32768.0f) sample = -32768.0f;
+        out[i] = (short)sample;
+    }
 }
 // < AUDIO THREAD
 
@@ -315,23 +469,33 @@ static void StopThreads(Player *player)
     pthread_mutex_unlock(&player->lock);
 
     pthread_join(player->video_thread, NULL);
-    if (player->config.audio_output) pthread_join(player->audio_thread, NULL);
+    if (player->decode_audio) pthread_join(player->audio_thread, NULL);
     player->threads_running = false;
     player->stop_threads    = false;
+}
+
+static bool LoopValid(const Player *player, int64_t a_ms, int64_t b_ms)
+{
+    double frame_ms = 1000.0 / (player->config.fps > 0 ? player->config.fps : 30.0);
+    return a_ms >= 0 && b_ms <= player->duration_ms && (double)(b_ms - a_ms) >= frame_ms;
 }
 
 static void StartThreads(Player *player, int64_t from_ms)
 {
     player->thread_start_ms = from_ms;
+    player->thread_speed    = player->speed;
+    player->thread_loop     = player->loop_enabled && LoopValid(player, player->loop_a_ms, player->loop_b_ms);
+    player->thread_a_ms     = player->loop_a_ms;
+    player->thread_b_ms     = player->loop_b_ms;
     player->video_head      = 0;
     player->video_count     = 0;
     player->video_done      = false;
     player->audio_head      = 0;
     player->audio_count     = 0;
-    player->audio_done      = !player->config.audio_output;
+    player->audio_done      = !player->decode_audio;
     player->stop_threads    = false;
     pthread_create(&player->video_thread, NULL, VideoThreadMain, player);
-    if (player->config.audio_output) pthread_create(&player->audio_thread, NULL, AudioThreadMain, player);
+    if (player->decode_audio) pthread_create(&player->audio_thread, NULL, AudioThreadMain, player);
     player->threads_running = true;
 }
 // < THREAD CONTROL
@@ -342,7 +506,13 @@ Player *Player_Create(void)
     Player *player = calloc(1, sizeof(Player));
     pthread_mutex_init(&player->lock, NULL);
     pthread_cond_init(&player->changed, NULL);
-    player->audio = malloc(AUDIO_RING_BYTES);
+    player->audio      = malloc(AUDIO_RING_BYTES);
+    player->speed      = 1.0;
+    player->volume     = 1.0f;
+    player->mix_gain   = 1.0f;
+    player->audio_slot = -1;
+    player->loop_a_ms  = -1;
+    player->loop_b_ms  = -1;
     return player;
 }
 
@@ -368,7 +538,8 @@ void Player_Clear(Player *player)
         UnloadAudioStream(player->stream);
         player->stream_ready = false;
     }
-    if (ACTIVE_PLAYER == player) ACTIVE_PLAYER = NULL;
+    ReleaseAudioSlot(player->audio_slot);
+    player->audio_slot      = -1;
     free(player->segments);
     free(player->segment_starts);
     player->segments        = NULL;
@@ -376,6 +547,7 @@ void Player_Clear(Player *player)
     player->segment_count   = 0;
     player->duration_ms     = 0;
     player->position_ms     = 0;
+    player->decode_audio    = false;
     FreeFrames(player);
 }
 
@@ -389,6 +561,22 @@ void Player_Destroy(Player *player)
     free(player);
 }
 
+static void OpenAudioOutput(Player *player)
+{
+    player->audio_slot = ClaimAudioSlot(player);
+    if (player->audio_slot < 0) return;
+    SetAudioStreamBufferSizeDefault(2048);
+    player->stream       = LoadAudioStream(PLAYER_SAMPLE_RATE, 16, PLAYER_CHANNELS);
+    player->stream_ready = IsAudioStreamValid(player->stream);
+    if (!player->stream_ready) {
+        ReleaseAudioSlot(player->audio_slot);
+        player->audio_slot = -1;
+        return;
+    }
+    SetAudioStreamCallback(player->stream, SLOT_CALLBACKS[player->audio_slot]);
+    PlayAudioStream(player->stream);
+}
+
 void Player_SetSource(Player *player, const Ffmpeg_Segment *segments, int count, Player_Config config)
 {
     Player_Clear(player);
@@ -397,7 +585,7 @@ void Player_SetSource(Player *player, const Ffmpeg_Segment *segments, int count,
     config.width  &= ~1;
     config.height &= ~1;
     if (config.fps <= 0 || config.fps > 120) config.fps = 30;
-    config.audio_output = config.audio_output && IsAudioDeviceReady();
+    config.audio_output = config.audio_output && !config.audio_manual && IsAudioDeviceReady();
     player->config      = config;
     player->frame_bytes = (size_t)config.width * (size_t)config.height * 4;
 
@@ -416,19 +604,21 @@ void Player_SetSource(Player *player, const Ffmpeg_Segment *segments, int count,
     player->current = malloc(player->frame_bytes);
     FillBlack(player->current, player->frame_bytes);
 
-    if (config.audio_output) {
-        SetAudioStreamBufferSizeDefault(2048);
-        player->stream = LoadAudioStream(PLAYER_SAMPLE_RATE, 16, PLAYER_CHANNELS);
-        player->stream_ready = IsAudioStreamValid(player->stream);
-        if (player->stream_ready) {
-            ACTIVE_PLAYER = player;
-            SetAudioStreamCallback(player->stream, PlayerAudioCallback);
-            PlayAudioStream(player->stream);
-        } else {
-            player->config.audio_output = false;
-        }
-    }
+    if (config.audio_output) OpenAudioOutput(player);
+    player->config.audio_output = player->stream_ready;
+    player->decode_audio        = player->stream_ready || config.audio_manual;
     if (count > 0) Player_Seek(player, 0);
+}
+
+const Ffmpeg_Segment *Player_Segments(Player *player, int *count)
+{
+    if (count != NULL) *count = player->segment_count;
+    return player->segments;
+}
+
+Player_Config Player_GetConfig(Player *player)
+{
+    return player->config;
 }
 // < LIFETIME
 
@@ -437,31 +627,38 @@ void Player_Seek(Player *player, int64_t time_ms)
 {
     if (player->segment_count == 0) return;
     // Seeking to the very end shows the last frame instead of nothing.
-    int64_t last_frame = player->duration_ms - (int64_t)ceil(1000.0 / player->config.fps);
+    int64_t last_frame = player->duration_ms - (int64_t)ceil(Player_FrameMs(player));
     if (time_ms > last_frame) time_ms = last_frame;
     if (time_ms < 0) time_ms = 0;
 
-    bool was_playing = player->playing;
     StopThreads(player);
     pthread_mutex_lock(&player->lock);
     player->position_ms         = time_ms;
     player->want_first_frame    = true;
     player->needs_resync        = false;
     player->clock_started       = false;
-    player->playing             = was_playing;
+    player->audio_frames_played = 0;
+    player->wall_clock_ms       = 0;
     pthread_mutex_unlock(&player->lock);
     StartThreads(player, time_ms);
+}
+
+static bool InsideLoop(const Player *player, int64_t time_ms)
+{
+    return time_ms >= player->loop_a_ms && time_ms < player->loop_b_ms;
 }
 
 void Player_Play(Player *player)
 {
     if (player->segment_count == 0) return;
-    bool at_end = player->position_ms >= player->duration_ms - (int64_t)ceil(1000.0 / player->config.fps);
-    if (at_end) Player_Seek(player, 0);
+    bool looping = player->loop_enabled && LoopValid(player, player->loop_a_ms, player->loop_b_ms);
+    bool at_end  = player->position_ms >= player->duration_ms - (int64_t)ceil(Player_FrameMs(player));
+    if (at_end && looping)      Player_Seek(player, player->loop_a_ms);
+    else if (at_end)            Player_Seek(player, 0);
     else if (player->needs_resync) Player_Seek(player, player->position_ms);
     pthread_mutex_lock(&player->lock);
-    player->playing       = true;
-    player->clock_started = false;
+    player->playing   = true;
+    player->wall_last = Util_NowSeconds();
     pthread_mutex_unlock(&player->lock);
 }
 
@@ -484,6 +681,19 @@ void Player_Stop(Player *player)
     Player_Seek(player, 0);
 }
 
+static void PopFrame(Player *player)
+{
+    VideoSlot *slot = &player->video[player->video_head];
+    unsigned char *shown        = player->current;
+    player->current             = slot->pixels;
+    slot->pixels                = shown;
+    player->current_time_ms     = slot->time_ms;
+    player->current_stream_ms   = slot->stream_ms;
+    player->has_current         = true;
+    player->video_head          = (player->video_head + 1) % VIDEO_RING;
+    player->video_count--;
+}
+
 // Forward steps take the next decoded frame; backward steps seek one frame back.
 void Player_StepFrame(Player *player, int direction)
 {
@@ -503,33 +713,81 @@ void Player_StepFrame(Player *player, int direction)
     }
     player->want_first_frame = false;
     if (player->video_count > 0) {
-        VideoSlot *slot = &player->video[player->video_head];
-        unsigned char *shown = player->current;
-        player->current         = slot->pixels;
-        slot->pixels            = shown;
-        player->current_time_ms = slot->time_ms;
-        player->has_current     = true;
-        player->video_head      = (player->video_head + 1) % VIDEO_RING;
-        player->video_count--;
-        player->position_ms     = (int64_t)(slot->time_ms + 0.5);
-        player->needs_resync    = true;
+        PopFrame(player);
+        player->position_ms  = (int64_t)(player->current_time_ms + 0.5);
+        player->needs_resync = true;
         pthread_cond_broadcast(&player->changed);
     }
     pthread_mutex_unlock(&player->lock);
 }
+
+void Player_SetSpeed(Player *player, double speed)
+{
+    if (speed < PLAYER_MIN_SPEED) speed = PLAYER_MIN_SPEED;
+    if (speed > PLAYER_MAX_SPEED) speed = PLAYER_MAX_SPEED;
+    if (fabs(speed - player->speed) < 1e-9) return;
+    player->speed = speed;
+    if (player->segment_count > 0) Player_Seek(player, player->position_ms);
+}
+
+double Player_Speed(Player *player) { return player->speed; }
+
+void Player_SetVolume(Player *player, float volume)
+{
+    if (volume < 0) volume = 0;
+    if (volume > 2) volume = 2;
+    pthread_mutex_lock(&player->lock);
+    player->volume = volume;
+    pthread_mutex_unlock(&player->lock);
+}
+
+float Player_Volume(Player *player) { return player->volume; }
+
+void Player_SetMuted(Player *player, bool muted)
+{
+    pthread_mutex_lock(&player->lock);
+    player->muted = muted;
+    pthread_mutex_unlock(&player->lock);
+}
+
+bool Player_IsMuted(Player *player) { return player->muted; }
+
+void Player_SetMixGain(Player *player, float gain)
+{
+    pthread_mutex_lock(&player->lock);
+    player->mix_gain = gain;
+    pthread_mutex_unlock(&player->lock);
+}
+
+bool Player_SetLoop(Player *player, int64_t a_ms, int64_t b_ms, bool enabled)
+{
+    if (enabled && !LoopValid(player, a_ms, b_ms)) {
+        Error_Set("A/B range must be at least one frame long, inside 0..%lld ms, with A before B", (long long)player->duration_ms);
+        return false;
+    }
+    bool changed = enabled != player->loop_enabled || (enabled && (a_ms != player->loop_a_ms || b_ms != player->loop_b_ms));
+    player->loop_enabled = enabled;
+    player->loop_a_ms    = a_ms;
+    player->loop_b_ms    = b_ms;
+    if (!changed || player->segment_count == 0) return true;
+    // Restart the decoders with the new range; when enabling outside it, jump to A.
+    int64_t position = player->has_current ? (int64_t)(player->current_time_ms + 0.5) : player->position_ms;
+    if (enabled && !InsideLoop(player, position)) position = a_ms;
+    Player_Seek(player, position);
+    return true;
+}
+
+bool Player_LoopEnabled(Player *player) { return player->loop_enabled; }
 // < TRANSPORT
 
 // > PRESENTATION
-static void PopFrame(Player *player)
+static double ClockMs(Player *player)
 {
-    VideoSlot *slot = &player->video[player->video_head];
-    unsigned char *shown    = player->current;
-    player->current         = slot->pixels;
-    slot->pixels            = shown;
-    player->current_time_ms = slot->time_ms;
-    player->has_current     = true;
-    player->video_head      = (player->video_head + 1) % VIDEO_RING;
-    player->video_count--;
+    if (player->decode_audio) return (double)player->audio_frames_played * 1000.0 / PLAYER_SAMPLE_RATE;
+    double now = Util_NowSeconds();
+    player->wall_clock_ms += (now - player->wall_last) * 1000.0;
+    player->wall_last      = now;
+    return player->wall_clock_ms;
 }
 
 bool Player_Update(Player *player)
@@ -540,30 +798,29 @@ bool Player_Update(Player *player)
 
     if (player->playing && !player->clock_started) {
         bool video_ready = player->video_count > 0 || player->video_done;
-        bool audio_ready = !player->config.audio_output || player->audio_done || player->audio_count >= AUDIO_START_BYTES;
+        bool audio_ready = !player->decode_audio || player->audio_done || player->audio_count >= AUDIO_START_BYTES;
         if (video_ready && audio_ready) {
-            player->clock_started       = true;
-            player->origin_ms           = player->position_ms;
-            player->audio_frames_played = 0;
-            player->wall_start          = Util_NowSeconds();
+            player->clock_started = true;
+            player->wall_last     = Util_NowSeconds();
         }
     }
 
     if (player->playing && player->clock_started) {
-        double clock_ms;
-        if (player->config.audio_output) {
-            clock_ms = (double)player->origin_ms + (double)player->audio_frames_played * 1000.0 / PLAYER_SAMPLE_RATE;
-        } else {
-            clock_ms = (double)player->origin_ms + (Util_NowSeconds() - player->wall_start) * 1000.0;
-        }
-        while (player->video_count > 0 && player->video[player->video_head].time_ms <= clock_ms) {
+        double clock_ms = ClockMs(player);
+        while (player->video_count > 0 && player->video[player->video_head].stream_ms <= clock_ms) {
             PopFrame(player);
             new_frame = true;
         }
         player->want_first_frame = false;
-        player->position_ms = (int64_t)clock_ms;
-        bool finished = clock_ms >= (double)player->duration_ms || (player->video_done && player->video_count == 0 &&
-                        clock_ms >= player->current_time_ms + 1000.0 / player->config.fps);
+        double frame_ms = Player_FrameMs(player);
+        if (player->has_current) {
+            double ahead = (clock_ms - player->current_stream_ms) * player->thread_speed;
+            if (ahead < 0) ahead = 0;
+            if (ahead > frame_ms) ahead = frame_ms;
+            player->position_ms = (int64_t)(player->current_time_ms + ahead);
+        }
+        bool finished = !player->thread_loop && player->video_done && player->video_count == 0 &&
+                        clock_ms >= player->current_stream_ms + frame_ms / player->thread_speed;
         if (finished) {
             player->playing     = false;
             player->position_ms = player->duration_ms;
@@ -587,9 +844,19 @@ const unsigned char *Player_Frame(Player *player, int *width, int *height, int64
     return player->has_current ? player->current : NULL;
 }
 
-int64_t Player_Position(Player *player)  { return player->position_ms; }
-int64_t Player_Duration(Player *player)  { return player->duration_ms; }
-bool    Player_IsPlaying(Player *player) { return player->playing; }
-bool    Player_HasSource(Player *player) { return player->segment_count > 0; }
-double  Player_FrameMs(Player *player)   { return 1000.0 / (player->config.fps > 0 ? player->config.fps : 30.0); }
+int64_t Player_Position(Player *player)       { return player->position_ms; }
+
+double Player_ClockMs(Player *player)
+{
+    pthread_mutex_lock(&player->lock);
+    double clock_ms = player->decode_audio ? (double)player->audio_frames_played * 1000.0 / PLAYER_SAMPLE_RATE : player->wall_clock_ms;
+    pthread_mutex_unlock(&player->lock);
+    return clock_ms;
+}
+
+int64_t Player_Duration(Player *player)       { return player->duration_ms; }
+bool    Player_IsPlaying(Player *player)      { return player->playing; }
+bool    Player_HasSource(Player *player)      { return player->segment_count > 0; }
+bool    Player_HasAudioOutput(Player *player) { return player->stream_ready; }
+double  Player_FrameMs(Player *player)        { return 1000.0 / (player->config.fps > 0 ? player->config.fps : 30.0); }
 // < PRESENTATION
