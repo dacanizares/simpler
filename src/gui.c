@@ -1364,6 +1364,31 @@ static void LoadIntoActivePlayer(ESource type, const char *id)
     PlayerWin_SetSource(win, type, id, 0);
 }
 
+// Play Active / Play New: load a media or block into the active player (or a new one) and play.
+static void PlaySource(ESource type, const char *id, bool new_player)
+{
+    Editor_Win *win = new_player ? NULL : ActivePlayer();
+    if (win == NULL) win = AddWindow(EWs_Player, NewPlayerRect());
+    if (win == NULL) return;
+    SetActivePlayer(win->id);
+    PlayerWin_SetSource(win, type, id, 0);
+    if (!Player_HasSource(win->player)) { SetStatus(true, "%s: cannot play %s '%s'", win->id, Source_Name(type), id); return; }
+    Player_Play(win->player);
+    SetStatus(false, "%s: playing %s '%s'", win->id, Source_Name(type), id);
+}
+
+// The two play buttons of a list row or the inspector. Labels shrink when there is little room.
+// `enabled` is false when the click is outside the visible part of a scrolled list.
+static void PlayButtons(Rectangle shape, ESource type, const char *id, bool vertical, bool enabled)
+{
+    Rectangle first = shape, second = shape;
+    if (vertical) { first.height = shape.height / 2; second.y += first.height; second.height = first.height; }
+    else          { first.width = shape.width / 2;  second.x += first.width;  second.width = first.width; }
+    bool roomy = first.width >= LabelWidth("Play Active", 0.8f) + 16 * Scale();
+    if (GUI_Button(GUI_MakeBoxColor(Inset(first, 1), EGUI_ThemeColor_Green), roomy ? "Play Active" : "Active", NULL) && enabled) PlaySource(type, id, false);
+    if (GUI_Button(GUI_MakeBoxColor(Inset(second, 1), EGUI_ThemeColor_Abstractica), roomy ? "Play New" : "New", NULL) && enabled) PlaySource(type, id, true);
+}
+
 static void DuplicatePlayer(Editor_Win *source)
 {
     Ws_Window *from = Win_State(source);
@@ -2117,12 +2142,20 @@ static void DrawMediaList(Rectangle area)
         bool selected = strcmp(media->id, ED.selected_media) == 0;
         GUI_Box box = GUI_MakeBoxColor(item, selected ? EGUI_ThemeColor_Green : (media->missing ? EGUI_ThemeColor_Red : EGUI_ThemeColor_Gray));
         float thumb_w = item_h * 16.0f / 9.0f;
-        bool clicked_area = CheckCollisionPointRec(GetMousePosition(), area);
-        if (GUI_Button(box, "", NULL) && clicked_area) {
+        // Play buttons on the right, side by side and centred; a click elsewhere only selects the row.
+        Rectangle row_rest = item;
+        Rectangle play = TakeRight(&row_rest, FloatMin(300 * Scale(), item.width * 0.45f));
+        float play_h = RowHeight() * 0.9f;
+        play.y += (play.height - play_h) / 2;
+        play.height = play_h;
+        bool inside = CheckCollisionPointRec(GetMousePosition(), area);
+        bool on_play = CheckCollisionPointRec(GetMousePosition(), play);
+        if (GUI_Button(box, "", NULL) && inside && !on_play) {
             Util_CopyString(ED.selected_media, sizeof(ED.selected_media), media->id);
             ED.inspector = EInspector_Media;
-            LoadIntoActivePlayer(ESource_Media, media->id);
         }
+        BeginScissorModeRect(area);
+        PlayButtons(Inset(play, 1), ESource_Media, media->id, false, inside);
         BeginScissorModeRect(area);
         Rectangle thumb = { item.x + 3, item.y + 3, thumb_w - 6, item.height - 6 };
         DrawRectangleRec(thumb, BLACK);
@@ -2132,6 +2165,8 @@ static void DrawMediaList(Rectangle area)
         char duration[32];
         FormatShort(duration, sizeof(duration), media->duration_ms);
         float text_x = item.x + thumb_w + 2;
+        // Text stops before the play buttons.
+        BeginScissorModeRect(GetCollisionRec(area, (Rectangle){ item.x, item.y, play.x - item.x - 4 * Scale(), item.height }));
         Label(media->id, (Vector2){ text_x, item.y }, colors.tx_color_0, 0.85f);
         char tags[256] = "";
         for (int t = 0; t < media->tag_count; t++) {
@@ -2142,9 +2177,10 @@ static void DrawMediaList(Rectangle area)
         const char *details = media->missing ? "MISSING - relink" :
             TextFormat("%s  %dx%d%s%s", duration, media->width, media->height, media->has_audio ? "" : "  no audio", tags);
         Label(details, (Vector2){ text_x, item.y + item_h * 0.45f }, media->missing ? RED : colors.tx_color_1, 0.7f);
+        BeginScissorModeRect(area);
     }
     if (ED.project.media_count == 0) {
-        ListHint(area, "Start here: import a video.", "Click it to open it in the player.");
+        ListHint(area, "Start here: import a video.", "Then Play Active / Play New opens it in a player.");
     }
     EndScissorMode();
 
@@ -2171,13 +2207,16 @@ static void DrawBlockList(Rectangle area)
         if (item.y + item.height < area.y || item.y > area.y + area.height) continue;
         bool selected = strcmp(block->id, ED.selected_block) == 0;
         GUI_Box box = GUI_MakeBoxColor(item, selected ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray);
+        // Play buttons on the right; a click elsewhere selects the row and can start a drag.
+        Rectangle row_rest = item;
+        Rectangle play = TakeRight(&row_rest, FloatMin(300 * Scale(), item.width * 0.45f));
         bool inside = CheckCollisionPointRec(GetMousePosition(), area);
-        if (GUI_Button(box, "", NULL) && inside) {
+        bool on_play = CheckCollisionPointRec(GetMousePosition(), play);
+        if (GUI_Button(box, "", NULL) && inside && !on_play) {
             Util_CopyString(ED.selected_block, sizeof(ED.selected_block), block->id);
             Util_CopyString(ED.selected_media, sizeof(ED.selected_media), block->media_id);
             ED.selected_entry = -1;
             ED.inspector = EInspector_Block;
-            LoadIntoActivePlayer(ESource_Block, block->id);
             ED.drag = EDrag_LibraryPending;
             ED.drag_start = GetMousePosition();
             Util_CopyString(ED.drag_block, sizeof(ED.drag_block), block->id);
@@ -2186,9 +2225,16 @@ static void DrawBlockList(Rectangle area)
         DrawRectangle((int)item.x + 2, (int)item.y + 3, (int)(5 * Scale()), (int)item.height - 6, MediaColor(block->media_id));
         char duration[32];
         FormatShort(duration, sizeof(duration), Block_Duration(block));
-        Label(block->name, (Vector2){ item.x + 8 * Scale(), item.y - 2 * Scale() }, colors.tx_color_0, 0.8f);
+        // Name, then duration, both before the play buttons; the name gives way to the duration.
         const char *right = TextFormat("%s", duration);
-        Label(right, (Vector2){ item.x + item.width - LabelWidth(right, 0.7f) - 10 * Scale(), item.y }, colors.tx_color_1, 0.7f);
+        float right_x = play.x - LabelWidth(right, 0.7f) - 8 * Scale();
+        BeginScissorModeRect(GetCollisionRec(area, (Rectangle){ item.x, item.y, right_x - item.x - 6 * Scale(), item.height }));
+        Label(block->name, (Vector2){ item.x + 8 * Scale(), item.y - 2 * Scale() }, colors.tx_color_0, 0.8f);
+        BeginScissorModeRect(GetCollisionRec(area, (Rectangle){ item.x, item.y, play.x - item.x, item.height }));
+        Label(right, (Vector2){ right_x, item.y }, colors.tx_color_1, 0.7f);
+        BeginScissorModeRect(area);
+        PlayButtons(Inset(play, 1), ESource_Block, block->id, false, inside);
+        BeginScissorModeRect(area);
     }
     if (ED.project.block_count == 0) {
         ListHint(area, "Open a video, mark A and B in the player,", "then press New block.");
@@ -2589,7 +2635,7 @@ static void DrawBlockInspector(Rectangle area)
                  GUI_CTX.temp->control_focus_ptr == ED.field_start || GUI_CTX.temp->control_focus_ptr == ED.field_end);
     if (InspectorButton(&area, uses > 1 ? "Apply (all uses)" : "Apply", EGUI_ThemeColor_Green) || enter) ApplyBlockFields(block, false);
     if (ED.selected_entry >= 0 && uses > 1 && InspectorButton(&area, "Apply to this clip only", EGUI_ThemeColor_Abstractica)) ApplyBlockFields(block, true);
-    if (InspectorButton(&area, "Preview block", EGUI_ThemeColor_Gray)) LoadIntoActivePlayer(ESource_Block, block->id);
+    PlayButtons(TakeTop(&area, RowHeight()), ESource_Block, block->id, false, true);
     if (InspectorButton(&area, "Add to compositor", EGUI_ThemeColor_Gray)) ED.action = EAction_AppendBlock;
     if (InspectorButton(&area, "Duplicate block", EGUI_ThemeColor_Gray)) ED.action = EAction_DuplicateBlock;
     if (InspectorButton(&area, "Delete block", EGUI_ThemeColor_Red)) ED.action = EAction_DeleteBlock;
@@ -2649,7 +2695,7 @@ static void DrawMediaInspector(Rectangle area)
     TakeTop(&area, 6);
     DrawMediaTags(&area, media);
     TakeTop(&area, 6);
-    if (InspectorButton(&area, "Preview source", EGUI_ThemeColor_Gray)) LoadIntoActivePlayer(ESource_Media, media->id);
+    PlayButtons(TakeTop(&area, RowHeight()), ESource_Media, media->id, false, true);
     if (InspectorButton(&area, "Relink...", EGUI_ThemeColor_Abstractica)) ED.action = EAction_Relink;
     if (InspectorButton(&area, "Refresh info", EGUI_ThemeColor_Gray)) ED.action = EAction_RefreshMedia;
     if (InspectorButton(&area, "Remove from library", EGUI_ThemeColor_Red)) {
@@ -3898,6 +3944,22 @@ int Editor_Run(const char *project_dir)
                 Image shot = LoadImageFromScreen();    // TakeScreenshot() ignores directories
                 ExportImage(shot, autotest);
                 UnloadImage(shot);
+
+                // Play New opens one more player on the media and plays it; Play Active reuses it.
+                int players = PlayerCount();
+                const char *media_id = ED.project.media_count > 0 ? ED.project.media[0].id : "";
+                PlaySource(ESource_Media, media_id, true);
+                Editor_Win *opened = ActivePlayer();
+                Ws_Window *opened_state = Win_State(opened);
+                bool new_ok = PlayerCount() == players + 1 && opened_state != NULL && opened_state->player.source_type == ESource_Media &&
+                              strcmp(opened_state->player.source, media_id) == 0 && Player_IsPlaying(opened->player);
+                const char *block_id = ED.project.block_count > 0 ? ED.project.blocks[0].id : "";
+                PlaySource(ESource_Block, block_id, false);
+                bool active_ok = PlayerCount() == players + 1 && ActivePlayer() == opened && opened_state->player.source_type == ESource_Block &&
+                                 strcmp(opened_state->player.source, block_id) == 0 && Player_IsPlaying(opened->player);
+                printf("%s gui Play New opens a player and plays\n", new_ok ? "ok  " : "FAIL");
+                printf("%s gui Play Active plays in the active player\n", active_ok ? "ok  " : "FAIL");
+                fflush(stdout);
                 ED.quit = true;
             }
         }

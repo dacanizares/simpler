@@ -10,8 +10,11 @@ range (see [playback.md](playback.md#several-players)).
 - **Window > New player** (`Ctrl+N`): a new player with the selected block, else the selected
   media, else the current timeline.
 - **Dup** on a player's title bar: a copy with the same source, position, A/B, viewport and mode.
-- Clicking a media or block in the library loads it into the **active player**. The active player
-  is the last player window you clicked; its title starts with `*`. Keyboard shortcuts act on it.
+- Every media and block row in the library, and the inspector, has **Play Active** (load it into
+  the **active player** and play) and **Play New** (open a new player with it and play). In a
+  narrow library they read **Active** / **New**. Clicking the row itself only selects it (and
+  blocks can be dragged from there). The active player is the last player window you clicked;
+  its title starts with `*`. Keyboard shortcuts act on it.
 - The timeline window drives one player (`[timeline] player` in its window file). Clicking the
   ruler or an entry switches that player to the timeline if it shows something else.
 - Closing a player window (its `x`) stops its decoders, frees its audio stream and removes its

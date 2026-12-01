@@ -102,8 +102,10 @@ the monitor. **Window** opens more players and toggles panels and the Workspace 
 next time ([docs/workspace.md](docs/workspace.md)).
 
 - **Import**: 1 Media > Import video, or drop files on the window. Drop a folder to open it as a project.
-- **Players**: up to 10, each with its own source, volume, mute, speed and A/B repeat. Clicking a
-  media or block in the library loads it into the active player (title marked `*`). Players
+- **Players**: up to 10, each with its own source, volume, mute, speed and A/B repeat. Every video and
+  block has **Play Active** (load into the active player, title marked `*`, and play) and
+  **Play New** (open a new player and play), in its list row and in the inspector. Clicking a row
+  only selects it. Players
   switch between **Compact** and **Edit** mode on their title bar; **Dup** copies one
   ([docs/player.md](docs/player.md)).
 - **New block**: in a player mark **A** (`I`) and **B** (`O`), press **New block** (`B`); the
