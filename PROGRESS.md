@@ -82,6 +82,11 @@ I/O = A/B, R repeat, M mute, [ ] speed, Ctrl+C copy frame info, 0 reset view, Ct
       File > Change passkey, `project passkey OLD NEW`. `VIDEO_PASSKEY` for the GUI tests.
       The CLI does not ask for it.
 
+## One-frame nudges
+
+- [x] A--/A++/B--/B++ beside A and B (Edit and Compact), only with A/B repeat or a block source:
+      move the repeat marks, or trim the block start/end. `make test-gui` checks both.
+
 ## Possible follow-ups
 
 - Pause players whose window is fully covered (performance).

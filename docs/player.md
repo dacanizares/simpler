@@ -29,6 +29,7 @@ The title-bar button switches between:
 |---|---|
 | `\|<` `<` Play `>` `>\|` | Start (A when repeating), frame back, play/pause, frame forward, end |
 | A, B | Mark A at the shown frame; mark B at the end of the shown frame |
+| A--, A++, B--, B++ | Shown only with A/B repeat on, or when the player shows a block. Move A or B one source frame earlier/later. With repeat on they move the marks (and show the edge frame); otherwise, on a block, they trim the block start/end, which changes every use of the block |
 | Repeat | Loop A..B (A inclusive, B exclusive). With only A or B set, the other end is the start/end of the source |
 | Clear | Forget A and B |
 | New block | Create blocks from A..B (below) |

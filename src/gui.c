@@ -395,6 +395,16 @@ static Rectangle TakeBottom(Rectangle *area, float height)
     return bottom;
 }
 
+static int64_t Int64Max(int64_t a, int64_t b)
+{
+    return a > b ? a : b;
+}
+
+static int64_t Int64Clamp(int64_t value, int64_t low, int64_t high)
+{
+    return value < low ? low : value > high ? high : value;
+}
+
 static Rectangle TakeLeft(Rectangle *area, float width)
 {
     Rectangle left = { area->x, area->y, width, area->height };
@@ -660,8 +670,58 @@ static void PlayerWin_Mark(Editor_Win *win, bool is_a)
     }
     char text[32];
     FormatShort(text, sizeof(text), is_a ? p->a_ms : p->b_ms);
-    SetStatus(false, "%s: %s = %s. Press Make Blocks (B) to create blocks from A..B.", win->id, is_a ? "A" : "B", text);
+    SetStatus(false, "%s: %s = %s. Press New block (B) to create blocks from A..B.", win->id, is_a ? "A" : "B", text);
     MarkWorkspaceDirty();
+}
+
+static void AfterEdit(void);
+
+// A--/A++ and B--/B++ move an edge by one frame of the source. With A/B repeat on they move the
+// marks; otherwise, on a block, they trim the block itself (every use of it changes).
+static bool PlayerWin_CanNudge(const Ws_Player *p)
+{
+    return p->repeat || p->source_type == ESource_Block;
+}
+
+static void PlayerWin_Nudge(Editor_Win *win, bool is_a, int direction)
+{
+    Ws_Window *state = Win_State(win);
+    if (state == NULL || !Player_HasSource(win->player)) return;
+    Ws_Player *p = &state->player;
+    int64_t frame = (int64_t)llround(Player_FrameMs(win->player));
+    if (frame <= 0) frame = 1;
+    int64_t step = frame * direction;
+    char text[32];
+
+    if (p->repeat) {
+        int64_t duration = Player_Duration(win->player);
+        int64_t a = p->a_ms >= 0 ? p->a_ms : 0;
+        int64_t b = p->b_ms >= 0 ? p->b_ms : duration;
+        if (is_a) a = Int64Clamp(a + step, 0, b - frame);
+        else      b = Int64Clamp(b + step, a + frame, duration);
+        if (!Player_SetLoop(win->player, a, b, true)) { SetStatus(true, "Repeat: %s", Error_Get()); return; }
+        p->a_ms = a;
+        p->b_ms = b;
+        Player_Seek(win->player, is_a ? a : b - frame);     // Show the edge frame
+        FormatShort(text, sizeof(text), is_a ? a : b);
+        SetStatus(false, "%s: %s = %s (one frame %s)", win->id, is_a ? "A" : "B", text, direction < 0 ? "earlier" : "later");
+        MarkWorkspaceDirty();
+        return;
+    }
+
+    Block *block = Block_Find(&ED.project, p->source);
+    if (p->source_type != ESource_Block || block == NULL) return;
+    char id[ID_LEN];
+    Util_CopyString(id, sizeof(id), block->id);
+    int64_t start = block->start_ms, end = block->end_ms;
+    if (is_a) start += step; else end += step;
+    if (!Block_Trim(&ED.project, id, start, end)) { SetStatus(true, "%s %s: %s", id, is_a ? "start" : "end", Error_Get()); return; }
+    AfterEdit();
+    block = Block_Find(&ED.project, id);
+    int uses = block != NULL ? Block_ReferenceCount(&ED.project, id) : 0;
+    PlayerWin_Apply(win, is_a ? 0 : Int64Max(0, end - start - frame), false);
+    FormatShort(text, sizeof(text), is_a ? start : end);
+    SetStatus(false, "Block %s: %s = %s%s", id, is_a ? "start" : "end", text, uses > 1 ? TextFormat(" (changes its %d uses)", uses) : "");
 }
 
 static void PlayerWin_ToggleRepeat(Editor_Win *win)
@@ -2304,6 +2364,18 @@ static bool RowButton(const char *text, EGUI_ThemeColor color)
     return GUI_Button(GUI_MakeBoxColor(GUI_GridNextX(), color), text, NULL);
 }
 
+static bool AtButton(Rectangle shape, const char *text, EGUI_ThemeColor color)
+{
+    return GUI_Button(GUI_MakeBoxColor(shape, color), text, NULL);
+}
+
+// The two small one-frame buttons of one edge (A or B), taken from the left of `line`.
+static void NudgeButtons(Editor_Win *win, Rectangle *line, float width, bool is_a)
+{
+    if (AtButton(TakeLeft(line, width), is_a ? "A--" : "B--", EGUI_ThemeColor_Abstractica)) PlayerWin_Nudge(win, is_a, -1);
+    if (AtButton(TakeLeft(line, width), is_a ? "A++" : "B++", EGUI_ThemeColor_Abstractica)) PlayerWin_Nudge(win, is_a, +1);
+}
+
 static void PlayerWin_SetSpeed(Editor_Win *win, Ws_Player *p, double factor)
 {
     p->speed = ClampFloat((float)(p->speed * factor), (float)PLAYER_MIN_SPEED, (float)PLAYER_MAX_SPEED);
@@ -2338,8 +2410,11 @@ static void DrawPlayerWindow(Editor_Win *win, GUI_Window *window)
         // Compact: picture, then one row with play, scrub and time.
         Rectangle bar = TakeBottom(&area, row * 0.9f);
         Rectangle play = TakeLeft(&bar, 110 * Scale());
+        bool nudge = PlayerWin_CanNudge(p);
         Rectangle make = TakeRight(&bar, 150 * Scale());
+        Rectangle nudge_b = nudge ? TakeRight(&bar, 92 * Scale()) : (Rectangle){ 0 };
         Rectangle mark_b = TakeRight(&bar, 44 * Scale());
+        Rectangle nudge_a = nudge ? TakeRight(&bar, 92 * Scale()) : (Rectangle){ 0 };
         Rectangle mark_a = TakeRight(&bar, 44 * Scale());
         char now[32];
         FormatShort(now, sizeof(now), Player_Position(win->player));
@@ -2349,6 +2424,10 @@ static void DrawPlayerWindow(Editor_Win *win, GUI_Window *window)
         // Making blocks is step 2 of the workflow, so A, B and New block stay visible here too.
         if (GUI_Button(GUI_MakeBoxColor(mark_a, EGUI_ThemeColor_Gray), "A", NULL)) PlayerWin_Mark(win, true);
         if (GUI_Button(GUI_MakeBoxColor(mark_b, EGUI_ThemeColor_Gray), "B", NULL)) PlayerWin_Mark(win, false);
+        if (nudge) {
+            NudgeButtons(win, &nudge_a, 46 * Scale(), true);
+            NudgeButtons(win, &nudge_b, 46 * Scale(), false);
+        }
         if (GUI_Button(GUI_MakeBoxColor(make, EGUI_ThemeColor_Red), "New block", NULL)) {
             SetActivePlayer(win->id);
             ED.action = EAction_AddBlock;
@@ -2367,18 +2446,23 @@ static void DrawPlayerWindow(Editor_Win *win, GUI_Window *window)
     PlayerWin_Screen(win, p, Inset(area, 2));
     PlayerWin_Scrub(win, p, Inset(scrub, 1));
 
-    GUI_GridReset(row1);
-    GUI_GridForXY(row1.width / 10.0f, row1.height, 0);
-    if (RowButton("|<", EGUI_ThemeColor_Gray)) Player_Seek(win->player, p->a_ms >= 0 && p->repeat ? p->a_ms : 0);
-    if (RowButton("<", EGUI_ThemeColor_Gray))  Player_StepFrame(win->player, -1);
-    if (RowButton(Player_IsPlaying(win->player) ? "Pause" : "Play", EGUI_ThemeColor_Green)) Player_Toggle(win->player);
-    if (RowButton(">", EGUI_ThemeColor_Gray))  Player_StepFrame(win->player, +1);
-    if (RowButton(">|", EGUI_ThemeColor_Gray)) Player_Seek(win->player, Player_Duration(win->player));
-    if (RowButton("A", EGUI_ThemeColor_Gray))  PlayerWin_Mark(win, true);
-    if (RowButton("B", EGUI_ThemeColor_Gray))  PlayerWin_Mark(win, false);
-    if (RowButton("Repeat", p->repeat ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray)) PlayerWin_ToggleRepeat(win);
-    if (RowButton("Clear", EGUI_ThemeColor_Gray)) PlayerWin_ClearMarks(win);
-    if (RowButton("New block", EGUI_ThemeColor_Red)) {
+    // Ten equal buttons; with A/B repeat or a block, four small A--/A++/B--/B++ beside A and B.
+    bool nudge   = PlayerWin_CanNudge(p);
+    float small  = nudge ? 46 * Scale() : 0;
+    float cell   = (row1.width - 4 * small) / 10.4f;       // New block gets the 1.4 left over
+    Rectangle line = row1;
+    if (AtButton(TakeLeft(&line, cell), "|<", EGUI_ThemeColor_Gray)) Player_Seek(win->player, p->a_ms >= 0 && p->repeat ? p->a_ms : 0);
+    if (AtButton(TakeLeft(&line, cell), "<", EGUI_ThemeColor_Gray))  Player_StepFrame(win->player, -1);
+    if (AtButton(TakeLeft(&line, cell), Player_IsPlaying(win->player) ? "Pause" : "Play", EGUI_ThemeColor_Green)) Player_Toggle(win->player);
+    if (AtButton(TakeLeft(&line, cell), ">", EGUI_ThemeColor_Gray))  Player_StepFrame(win->player, +1);
+    if (AtButton(TakeLeft(&line, cell), ">|", EGUI_ThemeColor_Gray)) Player_Seek(win->player, Player_Duration(win->player));
+    if (AtButton(TakeLeft(&line, cell), "A", EGUI_ThemeColor_Gray))  PlayerWin_Mark(win, true);
+    if (nudge) NudgeButtons(win, &line, small, true);
+    if (AtButton(TakeLeft(&line, cell), "B", EGUI_ThemeColor_Gray))  PlayerWin_Mark(win, false);
+    if (nudge) NudgeButtons(win, &line, small, false);
+    if (AtButton(TakeLeft(&line, cell), "Repeat", p->repeat ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray)) PlayerWin_ToggleRepeat(win);
+    if (AtButton(TakeLeft(&line, cell), "Clear", EGUI_ThemeColor_Gray)) PlayerWin_ClearMarks(win);
+    if (AtButton(line, "New block", EGUI_ThemeColor_Red)) {
         SetActivePlayer(win->id);
         ED.action = EAction_AddBlock;
     }
@@ -3776,6 +3860,35 @@ int Editor_Run(const char *project_dir)
             if (frame_number == 45 && second != NULL) { Win_State(second)->player.edit_mode = true; Player_Play(second->player); }
             if (frame_number == 90 && second != NULL)  PlayerWin_Mark(second, true);
             if (frame_number == 110 && second != NULL) { PlayerWin_Mark(second, false); PlayerWin_ToggleRepeat(second); }
+            // A++ then B-- move the repeat marks by exactly one frame each.
+            if (frame_number == 115 && second != NULL) {
+                Ws_Player *sp = &Win_State(second)->player;
+                int64_t a = sp->a_ms, b = sp->b_ms, frame = (int64_t)llround(Player_FrameMs(second->player));
+                PlayerWin_Nudge(second, true, +1);
+                PlayerWin_Nudge(second, false, -1);
+                bool moved = sp->a_ms == a + frame && sp->b_ms == b - frame && sp->repeat;
+                printf("%s gui A++/B-- move the marks one frame (%lld..%lld -> %lld..%lld)\n", moved ? "ok  " : "FAIL",
+                       (long long)a, (long long)b, (long long)sp->a_ms, (long long)sp->b_ms);
+                fflush(stdout);
+            }
+            // Without repeat, on a block, A++ trims the block start; A-- puts it back.
+            if (frame_number == 117 && second != NULL && Win_State(second)->player.source_type == ESource_Block) {
+                Ws_Player *sp = &Win_State(second)->player;
+                PlayerWin_ToggleRepeat(second);
+                char id[ID_LEN];
+                Util_CopyString(id, sizeof(id), sp->source);
+                Block *block = Block_Find(&ED.project, id);
+                int64_t start = block != NULL ? block->start_ms : -1, frame = (int64_t)llround(Player_FrameMs(second->player));
+                PlayerWin_Nudge(second, true, +1);
+                block = Block_Find(&ED.project, id);
+                bool trimmed = block != NULL && block->start_ms == start + frame;
+                PlayerWin_Nudge(second, true, -1);
+                block = Block_Find(&ED.project, id);
+                bool restored = block != NULL && block->start_ms == start;
+                PlayerWin_ToggleRepeat(second);
+                printf("%s gui A++/A-- on a block trim its start and back (%lld)\n", trimmed && restored ? "ok  " : "FAIL", (long long)start);
+                fflush(stdout);
+            }
             if (frame_number == 120 && ED.has_ws) {
                 int main_index = Layout_FindMonitor(ED.ws.monitors, ED.ws.monitor_count, ED.monitor_id);
                 if (main_index >= 0) Util_CopyString(ED.ws.monitors[main_index].layout, sizeof(ED.ws.monitors[main_index].layout), "grid_2x2");
