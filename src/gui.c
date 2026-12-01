@@ -3069,8 +3069,8 @@ static void DrawTimeline(Rectangle area)
             SeekTimeline(XToTime(track, mouse.x) < total ? XToTime(track, mouse.x) : total);
         }
     }
-    if ((hover_start_edge || hover_end_edge) && ED.drag == EDrag_None) SetMouseCursor(MOUSE_CURSOR_RESIZE_EW);
-    else if (ED.drag != EDrag_TrimStart && ED.drag != EDrag_TrimEnd) SetMouseCursor(MOUSE_CURSOR_DEFAULT);
+    bool trimming = ED.drag == EDrag_TrimStart || ED.drag == EDrag_TrimEnd;
+    if (((hover_start_edge || hover_end_edge) && ED.drag == EDrag_None) || trimming) GUI_CTX.temp->cursor = EGUI_Cursor_Resize;
 
     // Drag updates
     bool released = IsMouseButtonReleased(MOUSE_BUTTON_LEFT);
@@ -3844,6 +3844,7 @@ int Editor_Run(const char *project_dir)
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_MSAA_4X_HINT);
     SetTraceLogLevel(LOG_WARNING);
     InitWindow(1600, 900, "Flat Video Editor");
+    HideCursor();  // Broky draws its own cursor each frame (GUI_DrawCursor)
     SetExitKey(KEY_NULL);
     SetTargetFPS(60);
     InitAudioDevice();
@@ -4024,6 +4025,7 @@ int Editor_Run(const char *project_dir)
         // EndDrawing(): it polls the next frame's input, so a release seen after it would cancel
         // the drag before the timeline handles the drop.
         if (IsMouseButtonReleased(MOUSE_BUTTON_LEFT) && ED.drag != EDrag_None) ED.drag = EDrag_None;
+        GUI_DrawCursor();  // last, on top of everything (the system cursor is hidden)
         EndDrawing();
 
         EAction action = ED.action;

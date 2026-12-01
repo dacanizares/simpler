@@ -92,6 +92,11 @@ I/O = A/B, R repeat, M mute, [ ] speed, Ctrl+C copy frame info, 0 reset view, Ct
 - [x] Play Active / Play New on every media and block row and in the inspector (replacing the
       Preview buttons); a row click only selects. `make test-gui` checks both.
 
+## Custom cursor
+
+- [x] The system cursor is hidden and Broky draws its own each frame (`GUI_DrawCursor`, as in
+      Broky's smoke example); the compositor's trim edges use Broky's resize cursor.
+
 ## Possible follow-ups
 
 - Pause players whose window is fully covered (performance).
