@@ -73,6 +73,15 @@ I/O = A/B, R repeat, M mute, [ ] speed, Ctrl+C copy frame info, 0 reset view, Ct
       New block are on the Compact player bar; the compositor toolbar has clip tools only. Empty
       lists show what to do next. Files and CLI keep "timeline".
 
+## Tags and passkey
+
+- [x] Tags: project list in `project.ini [tags]` (id=name), `tags=` in media INIs; engine
+      `tag.c`; CLI `tag list|create|rename|delete`, `media tag|untag`, `media list --tag`; GUI
+      toggles + New tag in the Media inspector, tags in the media list, 1 Media > Delete tag.
+- [x] Passkey: GUI asks before loading a project (default 123; salted SHA-256 in project.ini);
+      File > Change passkey, `project passkey OLD NEW`. `VIDEO_PASSKEY` for the GUI tests.
+      The CLI does not ask for it.
+
 ## Possible follow-ups
 
 - Pause players whose window is fully covered (performance).

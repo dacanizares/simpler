@@ -54,6 +54,12 @@ never breaks a project: only `file=` changes.
 name=My video
 version=1
 default_timeline=main
+passkey_salt=52bf237c186607f887760ec09e6101a2
+passkey_sha256=c2fb9a3f8a2349bfb3065c5a0e7de9cb7f15b512cc17f60ae12dda39cd10c7cf
+
+[tags]
+interview=Entrevista
+broll=B roll
 ```
 
 | Key | Required | Meaning |
@@ -61,6 +67,14 @@ default_timeline=main
 | `name` | no | Display name (defaults to the directory name) |
 | `version` | no | Format version, currently `1` |
 | `default_timeline` | no | Timeline opened first (defaults to `main`) |
+| `passkey_salt`, `passkey_sha256` | no | The GUI passkey, as lowercase hex `sha256(salt + ":" + passkey)`. Without them the passkey is `123`. Written by `video project passkey OLD NEW` |
+
+`[tags]` is the project's tag list, one `id=name` per tag in display order. The ID follows the
+ID rules and is what media files reference; the name is free text (defaults to the ID).
+
+The passkey is checked by the GUI before it loads anything. It is a lock against opening the
+project by accident in the editor, not encryption: the files stay plain text and the CLI does not
+ask for it.
 
 `project.ini` must exist: it is how a directory is recognised as a project.
 
@@ -88,6 +102,7 @@ channels=2
 |---|---|---|
 | `[media]` | `id` | **Required.** Stable media ID |
 | `[media]` | `file` | **Required.** Path of the media file: relative to the `media/` directory, or absolute |
+| `[media]` | `tags` | Comma-separated tag IDs from `project.ini [tags]` (e.g. `interview,broll`). An invalid ID makes the file unreadable; an ID not in `[tags]` is kept and reported by validate |
 | `[video]` | `width`, `height` | Frame size in pixels |
 | `[video]` | `fps` | Frame rate as reported by ffprobe (rational such as `30000/1001`, or a number) |
 | `[video]` | `codec` | Codec name (informational) |
@@ -184,6 +199,7 @@ differ from the default (or were already in the file).
 - unreadable INI files,
 - missing media files,
 - duplicate media or block IDs,
+- media tagged with a tag that is not in `project.ini [tags]`,
 - blocks with unknown media, negative or reversed ranges, or ranges past the media end,
 - timeline entries that reference unknown blocks,
 - invalid export settings, and a `default_timeline` that does not exist.

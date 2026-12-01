@@ -152,6 +152,27 @@ static void LoadTimelines(Project *project)
     Util_FreeList(names, count);
 }
 
+// project.ini [tags]: one `id=name` per tag. Bad ids are reported and left in the file.
+static void LoadTags(Project *project, const Ini *ini)
+{
+    for (int i = 0; i < ini->count; i++) {
+        const Ini_Line *line = &ini->lines[i];
+        if (line->type != EIni_Line_Pair || strcmp(line->section, "tags") != 0) continue;
+        if (!Util_IsValidId(line->key)) {
+            char text[PATH_LEN];
+            snprintf(text, sizeof(text), "%s [tags]: invalid tag id '%s'", PROJECT_FILE, line->key);
+            AddLoadIssue(project, text);
+            continue;
+        }
+        if (Tag_Find(project, line->key) != NULL) continue;
+        Tag tag = { 0 };
+        Util_CopyString(tag.id, sizeof(tag.id), line->key);
+        Util_CopyString(tag.name, sizeof(tag.name), line->value[0] != '\0' ? line->value : line->key);
+        ARRAY_RESERVE_ONE(project->tags, project->tag_count, project->tag_cap);
+        project->tags[project->tag_count++] = tag;
+    }
+}
+
 bool Project_Open(Project *project, const char *dir)
 {
     *project = (Project){ 0 };
@@ -167,6 +188,7 @@ bool Project_Open(Project *project, const char *dir)
     if (!Ini_Load(&ini, ini_path)) return false;
     Util_CopyString(project->name, sizeof(project->name), Ini_GetOr(&ini, "project", "name", Util_BaseName(project->root)));
     Util_CopyString(project->default_timeline, sizeof(project->default_timeline), Ini_GetOr(&ini, "project", "default_timeline", "main"));
+    LoadTags(project, &ini);
     Ini_Free(&ini);
 
     LoadMedia(project);
@@ -181,6 +203,7 @@ void Project_Free(Project *project)
     free(project->timelines);
     free(project->blocks);
     free(project->media);
+    free(project->tags);
     Util_FreeList(project->load_issues, project->load_issue_count);
     *project = (Project){ 0 };
 }
@@ -240,6 +263,9 @@ int Project_Validate(Project *project, Project_Issues *issues)
         Media *media = &project->media[i];
         Media_ResolvePath(media);
         if (media->missing) AddIssue(issues, "media '%s': file missing: %s", media->id, media->path);
+        for (int t = 0; t < media->tag_count; t++) {
+            if (Tag_Find(project, media->tags[t]) == NULL) AddIssue(issues, "media '%s': unknown tag '%s' (create it with 'tag create')", media->id, media->tags[t]);
+        }
         for (int j = 0; j < i; j++) {
             if (strcmp(project->media[j].id, media->id) == 0) AddIssue(issues, "duplicate media id '%s' (%s and %s)", media->id, project->media[j].ini_path, media->ini_path);
         }
@@ -274,3 +300,66 @@ void Project_FreeIssues(Project_Issues *issues)
     *issues = (Project_Issues){ 0 };
 }
 // < VALIDATION
+
+// > PASSKEY
+static void PasskeyHash(const char *salt, const char *passkey, char out[65])
+{
+    char text[512];
+    snprintf(text, sizeof(text), "%s:%s", salt, passkey);
+    Util_Sha256Hex(text, strlen(text), out);
+}
+
+bool Project_CheckPasskey(const char *root, const char *passkey)
+{
+    char ini_path[PATH_LEN];
+    Util_JoinPath(ini_path, sizeof(ini_path), root, PROJECT_FILE);
+    Ini ini;
+    if (!Ini_Load(&ini, ini_path)) return false;
+    const char *salt   = Ini_GetOr(&ini, "project", "passkey_salt", "");
+    const char *stored = Ini_GetOr(&ini, "project", "passkey_sha256", "");
+    bool ok;
+    if (stored[0] == '\0') {
+        ok = strcmp(passkey, PROJECT_DEFAULT_PASSKEY) == 0;
+    } else {
+        char hash[65];
+        PasskeyHash(salt, passkey, hash);
+        ok = strcmp(hash, stored) == 0;
+    }
+    Ini_Free(&ini);
+    if (!ok) Error_Set("wrong passkey");
+    return ok;
+}
+
+bool Project_SetPasskey(const char *root, const char *old_passkey, const char *new_passkey)
+{
+    if (!Project_CheckPasskey(root, old_passkey)) {
+        Error_Set("the current passkey is wrong");
+        return false;
+    }
+    size_t length = strlen(new_passkey);
+    if (length == 0 || length > 200) {
+        Error_Set("the new passkey must have 1 to 200 characters");
+        return false;
+    }
+    // Printable ASCII only, so it can always be typed in the GUI.
+    for (size_t i = 0; i < length; i++) {
+        if (new_passkey[i] < 32 || new_passkey[i] > 126) {
+            Error_Set("the passkey may only use printable ASCII characters");
+            return false;
+        }
+    }
+    char salt[33], hash[65];
+    if (!Util_RandomHex(salt, 16)) return false;
+    PasskeyHash(salt, new_passkey, hash);
+
+    char ini_path[PATH_LEN];
+    Util_JoinPath(ini_path, sizeof(ini_path), root, PROJECT_FILE);
+    Ini ini;
+    if (!Ini_Load(&ini, ini_path)) return false;
+    Ini_Set(&ini, "project", "passkey_salt", salt);
+    Ini_Set(&ini, "project", "passkey_sha256", hash);
+    bool ok = Ini_Save(&ini, ini_path);
+    Ini_Free(&ini);
+    return ok;
+}
+// < PASSKEY

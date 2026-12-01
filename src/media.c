@@ -7,6 +7,28 @@
 #include <string.h>
 
 // > PERSISTENCE
+// `tags=a,b` -> media->tags. A bad id makes the file unreadable rather than dropping the tag.
+static bool ParseTags(Media *media, const char *text, const char *ini_path)
+{
+    char list[ID_LEN * MEDIA_MAX_TAGS];
+    Util_CopyString(list, sizeof(list), text);
+    for (char *item = strtok(list, ","); item != NULL; item = strtok(NULL, ",")) {
+        char *id = Util_Trim(item);
+        if (id[0] == '\0') continue;
+        if (!Util_IsValidId(id)) {
+            Error_Set("%s: invalid tag id '%s' in [media] tags", ini_path, id);
+            return false;
+        }
+        if (Media_HasTag(media, id)) continue;
+        if (media->tag_count >= MEDIA_MAX_TAGS) {
+            Error_Set("%s: more than %d tags", ini_path, MEDIA_MAX_TAGS);
+            return false;
+        }
+        Util_CopyString(media->tags[media->tag_count++], ID_LEN, id);
+    }
+    return true;
+}
+
 bool Media_LoadFile(const char *ini_path, Media *media)
 {
     Ini ini;
@@ -31,7 +53,9 @@ bool Media_LoadFile(const char *ini_path, Media *media)
     if (Ini_GetInt64(&ini, "audio", "channels", &number))    media->channels = (int)number;
     // Audio-only files keep their duration in [audio]
     if (media->duration_ms == 0 && Ini_GetInt64(&ini, "audio", "duration_ms", &number)) media->duration_ms = number;
+    bool tags_ok = ParseTags(media, Ini_GetOr(&ini, "media", "tags", ""), ini_path);
     Ini_Free(&ini);
+    if (!tags_ok) return false;
 
     if (!Util_IsValidId(media->id)) {
         Error_Set("%s: missing or invalid [media] id", ini_path);
@@ -53,6 +77,16 @@ bool Media_Save(const Media *media)
 
     Ini_Set(&ini, "media", "id", media->id);
     Ini_Set(&ini, "media", "file", media->file);
+    if (media->tag_count > 0) {
+        char list[ID_LEN * MEDIA_MAX_TAGS] = "";
+        for (int i = 0; i < media->tag_count; i++) {
+            if (i > 0) strncat(list, ",", sizeof(list) - strlen(list) - 1);
+            strncat(list, media->tags[i], sizeof(list) - strlen(list) - 1);
+        }
+        Ini_Set(&ini, "media", "tags", list);
+    } else {
+        Ini_Remove(&ini, "media", "tags");
+    }
     if (media->has_video) {
         Ini_SetInt64(&ini, "video", "width", media->width);
         Ini_SetInt64(&ini, "video", "height", media->height);

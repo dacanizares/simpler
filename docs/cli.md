@@ -34,13 +34,16 @@ Errors go to stderr as `video: <message>`.
 | `project create DIR [--name NAME]` | Create the directory layout, `project.ini` and an empty `main` timeline |
 | `project info` | Counts, default timeline, unreadable files |
 | `project validate` | Check every reference (see [project-format.md](project-format.md#validation)) |
+| `project passkey OLD NEW` | Change the passkey the GUI asks for when opening the project (default `123`). Only a salted hash is stored |
 
 ## Media
 
 | Command | Description |
 |---|---|
 | `import FILE... [--copy] [--id ID]` | Probe and add media. By default the file is referenced where it is; `--copy` copies it into `media/`. `--id` only with one file. Importing an already imported file prints the existing entry |
-| `media list` | One line per media; missing files are marked `MISSING` |
+| `media list [--tag TAG]` | One line per media (only those with TAG if given); missing files are marked `MISSING`, tags are shown as `tags=a,b` |
+| `media tag ID TAG...` | Apply tags to a media. The tags must exist (`tag create`) |
+| `media untag ID TAG...` | Take tags off a media |
 | `media info ID` | All fields as `key=value` |
 | `media relink ID PATH` | Point a media ID at a moved/renamed file (metadata is refreshed; blocks keep working) |
 | `media refresh ID` | Re-run ffprobe and update the technical sections |
@@ -48,6 +51,15 @@ Errors go to stderr as `video: <message>`.
 | `media thumb ID [TIME] [OUT.png]` | Extract a frame (cached in `cache/thumbs/`); prints the PNG path |
 
 Media IDs are derived from file names (`My Camera 01.MP4` → `my_camera_01`) and made unique.
+
+## Tags
+
+| Command | Description |
+|---|---|
+| `tag list` | Project tags: ID, number of media using it, name |
+| `tag create ID [--name NAME]` | Add a tag to `project.ini [tags]` |
+| `tag rename ID NAME` | Change the display name (the ID stays) |
+| `tag delete ID [--force]` | Remove a tag. Refused while media use it; `--force` first takes it off those media |
 
 ## Blocks
 
@@ -132,7 +144,9 @@ preset instead of the active workspace.
 
 ## GUI
 
-`video gui [PROJECT_DIR]` opens the graphical editor. See the [README](../README.md#gui),
+`video gui [PROJECT_DIR]` opens the graphical editor. It asks for the project's passkey
+(default `123`) before loading it; a wrong passkey leaves the project closed. `VIDEO_PASSKEY=...`
+supplies it without the dialog (tests, scripts); it is checked the same way. See the [README](../README.md#gui),
 [player.md](player.md) and [workspace.md](workspace.md).
 
 ## Example session

@@ -95,6 +95,22 @@ expect_code 0 "media list" "$V" media list
 expect_code 0 "thumbnail" "$V" media thumb cam_one 1000 "$WORK/thumb.png"
 check "thumbnail is a png" sh -c "ffprobe -v error -show_entries stream=codec_name -of csv=p=0 '$WORK/thumb.png' | grep -q png"
 
+expect_code 0 "tag create" "$V" tag create interview --name "Entrevista"
+expect_code 0 "tag create (no name)" "$V" tag create broll
+expect_code 0 "media tag" "$V" media tag cam_one interview broll
+expect_code 1 "media tag with an unknown tag refused" "$V" media tag cam_one nope
+check "tags stored in the media ini" grep -q "^tags=interview,broll$" media/cam_one.ini
+check "tag list stored in project.ini" grep -q "^interview=Entrevista$" project.ini
+check "media list --tag filters" sh -c "'$V' media list --tag broll | grep -q '^cam_one ' && ! '$V' media list --tag broll | grep -q '^cam2 '"
+expect_code 1 "deleting a used tag refused" "$V" tag delete broll
+expect_code 0 "media untag" "$V" media untag cam_one broll
+expect_code 0 "tag delete" "$V" tag delete broll
+check "untag removed it from the ini" grep -q "^tags=interview$" media/cam_one.ini
+expect_code 1 "passkey change needs the current one" "$V" project passkey 999 other
+expect_code 0 "passkey change" "$V" project passkey 123 other
+check "passkey stored only as a hash" sh -c '! grep -q "other" project.ini && grep -q "^passkey_sha256=" project.ini'
+expect_code 0 "passkey back to 123" "$V" project passkey other 123
+
 expect_code 0 "block create" "$V" block create cam_one intro 0 2000 --name "Intro"
 expect_code 0 "block create (clock time)" "$V" block create cam2 scene01 0:01 0:03.5
 expect_code 0 "block create (no audio, portrait)" "$V" block create bars ending 500 2000

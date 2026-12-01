@@ -19,13 +19,21 @@ static const char *USAGE =
     "project create DIR [--name NAME]     create a project directory\n"
     "project info                         summary of the project\n"
     "project validate                     check every reference (exit 3 on problems)\n"
+    "project passkey OLD NEW              change the passkey the GUI asks for (default 123)\n"
     "\n"
     "import FILE... [--copy] [--id ID]    add media (referenced in place unless --copy)\n"
-    "media list | info ID\n"
+    "media list [--tag TAG] | info ID\n"
+    "media tag ID TAG...                  apply tags to a media (the tags must exist)\n"
+    "media untag ID TAG...                take tags off a media\n"
     "media relink ID PATH                 point a media ID at a new/moved file\n"
     "media refresh ID                     re-read technical metadata with ffprobe\n"
     "media remove ID                      forget a media (the file is never deleted)\n"
     "media thumb ID [TIME] [OUT.png]      extract a thumbnail (cached in cache/)\n"
+    "\n"
+    "tag list                             project tags and how many media use each\n"
+    "tag create ID [--name NAME]\n"
+    "tag rename ID NAME\n"
+    "tag delete ID [--force]              --force also takes it off every media\n"
     "\n"
     "block create MEDIA ID START END [--name NAME]\n"
     "block list | info ID\n"
@@ -198,7 +206,9 @@ static void PrintMedia(const Media *media)
     if (media->has_video) printf("%dx%d@%s %s ", media->width, media->height, media->fps, media->video_codec);
     if (media->has_audio) printf("audio %s %dHz %dch ", media->audio_codec, media->sample_rate, media->channels);
     else                  printf("no-audio ");
-    printf("%s\n", media->file);
+    printf("%s", media->file);
+    for (int i = 0; i < media->tag_count; i++) printf("%s%s", i == 0 ? "  tags=" : ",", media->tags[i]);
+    printf("\n");
 }
 
 static int CmdImport(Project *project, Args *args)
@@ -225,13 +235,27 @@ static int CmdImport(Project *project, Args *args)
 
 static int CmdMedia(Project *project, Args *args)
 {
-    if (args->count < 1) return Usage("media list|info|relink|refresh|remove|thumb ...");
+    if (args->count < 1) return Usage("media list|info|tag|untag|relink|refresh|remove|thumb ...");
     const char *sub = args->items[0];
     char **rest = args->items + 1;
     int rest_count = args->count - 1;
 
     if (strcmp(sub, "list") == 0) {
-        for (int i = 0; i < project->media_count; i++) PrintMedia(&project->media[i]);
+        Args list = { rest_count, rest };
+        const char *tag = TakeOption(&list, "--tag", true);
+        if (HasUnknownOption(&list) || list.count != 0) return Usage("media list [--tag TAG]");
+        for (int i = 0; i < project->media_count; i++) {
+            if (tag == NULL || Media_HasTag(&project->media[i], tag)) PrintMedia(&project->media[i]);
+        }
+        return CLI_OK;
+    }
+    if (strcmp(sub, "tag") == 0 || strcmp(sub, "untag") == 0) {
+        bool applied = strcmp(sub, "tag") == 0;
+        if (rest_count < 2) return Usage(applied ? "media tag ID TAG..." : "media untag ID TAG...");
+        for (int i = 1; i < rest_count; i++) {
+            if (!Media_SetTag(project, rest[0], rest[i], applied)) return FailEngine();
+        }
+        PrintMedia(Media_Find(project, rest[0]));
         return CLI_OK;
     }
     if (strcmp(sub, "info") == 0) {
@@ -243,6 +267,9 @@ static int CmdMedia(Project *project, Args *args)
         if (media->has_video) printf("width=%d\nheight=%d\nfps=%s\nvideo_codec=%s\n", media->width, media->height, media->fps, media->video_codec);
         printf("duration_ms=%lld\naudio=%s\n", (long long)media->duration_ms, media->has_audio ? "yes" : "no");
         if (media->has_audio) printf("audio_codec=%s\nsample_rate=%d\nchannels=%d\n", media->audio_codec, media->sample_rate, media->channels);
+        printf("tags=");
+        for (int i = 0; i < media->tag_count; i++) printf("%s%s", i == 0 ? "" : ",", media->tags[i]);
+        printf("\n");
         return CLI_OK;
     }
     if (strcmp(sub, "relink") == 0) {
@@ -283,6 +310,46 @@ static int CmdMedia(Project *project, Args *args)
     return CLI_USAGE;
 }
 // < MEDIA
+
+// > TAGS
+static int CmdTag(Project *project, Args *args)
+{
+    if (args->count < 1) return Usage("tag list|create|rename|delete ...");
+    const char *sub = args->items[0];
+    Args rest = { args->count - 1, args->items + 1 };
+
+    if (strcmp(sub, "list") == 0) {
+        if (rest.count != 0) return Usage("tag list");
+        for (int i = 0; i < project->tag_count; i++) {
+            const Tag *tag = &project->tags[i];
+            printf("%-16s uses=%-4d %s\n", tag->id, Tag_UseCount(project, tag->id), tag->name);
+        }
+        return CLI_OK;
+    }
+    if (strcmp(sub, "create") == 0) {
+        const char *name = TakeOption(&rest, "--name", true);
+        if (HasUnknownOption(&rest) || rest.count != 1) return Usage("tag create ID [--name NAME]");
+        if (!Tag_Create(project, rest.items[0], name)) return FailEngine();
+        printf("created tag '%s'\n", rest.items[0]);
+        return CLI_OK;
+    }
+    if (strcmp(sub, "rename") == 0) {
+        if (rest.count != 2) return Usage("tag rename ID NAME");
+        if (!Tag_Rename(project, rest.items[0], rest.items[1])) return FailEngine();
+        printf("renamed tag '%s'\n", rest.items[0]);
+        return CLI_OK;
+    }
+    if (strcmp(sub, "delete") == 0) {
+        bool force = TakeOption(&rest, "--force", false) != NULL;
+        if (HasUnknownOption(&rest) || rest.count != 1) return Usage("tag delete ID [--force]");
+        if (!Tag_Delete(project, rest.items[0], force)) return FailEngine();
+        printf("deleted tag '%s'\n", rest.items[0]);
+        return CLI_OK;
+    }
+    fprintf(stderr, "video: unknown tag command '%s'\n", sub);
+    return CLI_USAGE;
+}
+// < TAGS
 
 // > BLOCKS
 static void PrintBlock(Project *project, const Block *block)
@@ -950,7 +1017,7 @@ int Cli_Run(int argc, char **argv)
     }
 
     bool known = is_project || strcmp(command, "import") == 0 || strcmp(command, "media") == 0 ||
-                 strcmp(command, "block") == 0 || strcmp(command, "timeline") == 0 || strcmp(command, "export") == 0 ||
+                 strcmp(command, "tag") == 0 || strcmp(command, "block") == 0 || strcmp(command, "timeline") == 0 || strcmp(command, "export") == 0 ||
                  strcmp(command, "frame") == 0 || strcmp(command, "workspace") == 0;
     if (!known) {
         fprintf(stderr, "video: unknown command '%s' (try 'video help')\n", command);
@@ -961,14 +1028,19 @@ int Cli_Run(int argc, char **argv)
     int code = OpenProject(&project, project_dir);
     if (code != CLI_OK) return code;
 
-    if (is_project) {
-        if (rest.count != 1) code = Usage("project create|info|validate");
+    if (is_project && rest.count == 3 && strcmp(rest.items[0], "passkey") == 0) {
+        if (!Project_SetPasskey(project.root, rest.items[1], rest.items[2])) code = FailEngine();
+        else printf("passkey changed\n");
+    }
+    else if (is_project) {
+        if (rest.count != 1) code = Usage("project create|info|validate|passkey");
         else if (strcmp(rest.items[0], "info") == 0)     code = ProjectInfo(&project);
         else if (strcmp(rest.items[0], "validate") == 0) code = ProjectValidate(&project);
-        else code = Usage("project create|info|validate");
+        else code = Usage("project create|info|validate|passkey");
     }
     else if (strcmp(command, "import") == 0)    code = CmdImport(&project, &rest);
     else if (strcmp(command, "media") == 0)     code = CmdMedia(&project, &rest);
+    else if (strcmp(command, "tag") == 0)       code = CmdTag(&project, &rest);
     else if (strcmp(command, "block") == 0)     code = CmdBlock(&project, &rest);
     else if (strcmp(command, "timeline") == 0)  code = CmdTimeline(&project, &rest);
     else if (strcmp(command, "export") == 0)    code = CmdExport(&project, &rest);

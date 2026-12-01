@@ -53,6 +53,10 @@ int         Util_ListFiles(const char *dir, const char *ext, char ***out_names);
 void        Util_FreeList(char **names, int count);
 int64_t     Util_FileMtime(const char *path);
 
+// > HASH
+void        Util_Sha256Hex(const void *data, size_t size, char out[65]);
+bool        Util_RandomHex(char *out, size_t count);
+
 // > TIME
 double      Util_NowSeconds(void);
 void        Util_SleepMs(int ms);

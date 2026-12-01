@@ -49,7 +49,11 @@ typedef enum {
     EPrompt_Relink,
     EPrompt_NewTimeline,
     EPrompt_Export,
-    EPrompt_SavePreset
+    EPrompt_SavePreset,
+    EPrompt_Passkey,            // Before opening ED.pending_root
+    EPrompt_PasskeyOld,         // Change passkey: current one...
+    EPrompt_PasskeyNew,         // ...then the new one
+    EPrompt_DeleteTag
 } EPrompt;
 
 typedef enum {
@@ -95,7 +99,11 @@ typedef enum {
     EAction_ToggleDesktop,
     EAction_ToggleMonitor,      // action_arg: monitor id
     EAction_CycleLayout,        // action_arg: monitor id
-    EAction_FillSlots           // action_arg: monitor id
+    EAction_FillSlots,          // action_arg: monitor id
+    EAction_ChangePasskey,
+    EAction_CreateTag,          // name in field_tag
+    EAction_ToggleTag,          // action_arg: tag id, on the selected media
+    EAction_DeleteTag
 } EAction;
 
 typedef enum {
@@ -206,12 +214,15 @@ typedef struct {
     char        field_height[16];
     char        field_fps[32];
     char        field_crf[8];
+    char        field_tag[NAME_LEN];
 
     // Prompt dialog
     EPrompt     prompt;
     char        prompt_title[160];
     char        prompt_text[PATH_LEN];
     char        prompt_target[ID_LEN];
+    char        pending_root[PATH_LEN];     // Project waiting for its passkey
+    char        old_passkey[256];           // Between the two change-passkey prompts
 
     // Export
     Ffmpeg_Export   export_job;
@@ -1368,17 +1379,11 @@ static bool RecallProject(char *out, size_t size)
 
 // < RECENT PROJECT
 
-static bool OpenProject(const char *dir)
+static void OpenPrompt(EPrompt prompt, const char *title, const char *initial);
+
+// Loads a project whose passkey was already checked.
+static bool OpenUnlockedProject(const char *root)
 {
-    char root[PATH_LEN];
-    if (!Project_Locate(dir, root, sizeof(root))) {
-        if (!Project_Create(dir, NULL)) {
-            SetStatus(true, "%s", Error_Get());
-            return false;
-        }
-        Util_AbsolutePath(root, sizeof(root), dir);
-        SetStatus(false, "Created new project in %s", root);
-    }
     Project project;
     if (!Project_Open(&project, root)) {
         SetStatus(true, "%s", Error_Get());
@@ -1403,6 +1408,30 @@ static bool OpenProject(const char *dir)
     if (ED.project.load_issue_count > 0) SetStatus(true, "Opened %s with %d unreadable file(s): run Validate", ED.project.name, ED.project.load_issue_count);
     else if (!ED.status[0]) SetStatus(false, "Opened %s", ED.project.root);
     return true;
+}
+
+// Nothing of the project is loaded until its passkey is given. A new project starts with the
+// default passkey and opens directly. VIDEO_PASSKEY (tests, scripts) is checked like typed text.
+static bool OpenProject(const char *dir)
+{
+    char root[PATH_LEN];
+    if (!Project_Locate(dir, root, sizeof(root))) {
+        if (!Project_Create(dir, NULL)) {
+            SetStatus(true, "%s", Error_Get());
+            return false;
+        }
+        Util_AbsolutePath(root, sizeof(root), dir);
+        SetStatus(false, "Created new project in %s (passkey %s: File > Change passkey)", root, PROJECT_DEFAULT_PASSKEY);
+        return OpenUnlockedProject(root);
+    }
+    const char *from_env = getenv("VIDEO_PASSKEY");
+    if (from_env != NULL) {
+        if (!Project_CheckPasskey(root, from_env)) { SetStatus(true, "Wrong passkey (VIDEO_PASSKEY): %s not opened", root); return false; }
+        return OpenUnlockedProject(root);
+    }
+    Util_CopyString(ED.pending_root, sizeof(ED.pending_root), root);
+    OpenPrompt(EPrompt_Passkey, TextFormat("Passkey for %s:", Util_BaseName(root)), "");
+    return false;
 }
 
 static void ReloadProject(bool external)
@@ -1512,6 +1541,33 @@ static void ActionAddBlock(void)
     ED.inspector = EInspector_Block;
     if (created == 1) SetStatus(false, "Created block '%s' from %s A..B. Next: drag it to the compositor or press Add to compositor.", ids[0], win->id);
     else              SetStatus(false, "Created %d blocks from %s A..B (one per source fragment)", created, win->id);
+}
+
+// The tag id comes from the typed name ("B roll" -> B_roll); the name is kept for display.
+static void ActionCreateTag(void)
+{
+    char name[NAME_LEN], id[ID_LEN];
+    Util_CopyString(name, sizeof(name), ED.field_tag);
+    char *trimmed = Util_Trim(name);
+    if (trimmed[0] == '\0') { SetStatus(true, "Type a tag name first"); return; }
+    Util_MakeIdFrom(id, sizeof(id), trimmed);
+    if (!Tag_Create(&ED.project, id, trimmed)) { SetStatus(true, "New tag: %s", Error_Get()); return; }
+    ED.field_tag[0] = '\0';
+    GUI_CTX.temp->control_focus_ptr = NULL;
+    AfterEdit();
+    Media *media = SelectedMedia();
+    if (media != NULL && Media_SetTag(&ED.project, media->id, id, true)) SetStatus(false, "Created tag '%s' and applied it to %s", trimmed, media->id);
+    else SetStatus(false, "Created tag '%s'", trimmed);
+}
+
+static void ActionToggleTag(void)
+{
+    Media *media = SelectedMedia();
+    if (media == NULL) { SetStatus(true, "Select a video first"); return; }
+    bool applied = !Media_HasTag(media, ED.action_arg);
+    if (!Media_SetTag(&ED.project, media->id, ED.action_arg, applied)) { SetStatus(true, "%s", Error_Get()); return; }
+    AfterEdit();
+    SetStatus(false, applied ? "Tagged %s with '%s'" : "Removed tag '%s' from %s", applied ? media->id : ED.action_arg, applied ? ED.action_arg : media->id);
 }
 
 static void ActionAppendBlock(void)
@@ -1632,6 +1688,10 @@ static void RunAction(EAction action, Rectangle timeline_area)
     case EAction_RemoveEntry:       ActionRemoveEntry(); break;
     case EAction_DuplicateEntry:    ActionDuplicateEntry(); break;
     case EAction_AddBlock:          ActionAddBlock(); break;
+    case EAction_ChangePasskey:     OpenPrompt(EPrompt_PasskeyOld, "Current passkey:", ""); break;
+    case EAction_CreateTag:         ActionCreateTag(); break;
+    case EAction_ToggleTag:         ActionToggleTag(); break;
+    case EAction_DeleteTag:         OpenPrompt(EPrompt_DeleteTag, "Delete tag (id; it must not be applied to any video):", ""); break;
     case EAction_AppendBlock:       ActionAppendBlock(); break;
     case EAction_DeleteBlock:       ActionDeleteBlock(); break;
     case EAction_DuplicateBlock:    ActionDuplicateBlock(); break;
@@ -1761,6 +1821,36 @@ static void SubmitPrompt(void)
     GUI_CTX.temp->control_focus_ptr = NULL;
     char text[PATH_LEN];
     Util_CopyString(text, sizeof(text), ED.prompt_text);
+    memset(ED.prompt_text, 0, sizeof(ED.prompt_text));
+
+    // Passkeys are taken as typed (not trimmed) and never kept in the prompt buffer.
+    if (prompt == EPrompt_Passkey) {
+        if (Project_CheckPasskey(ED.pending_root, text)) OpenUnlockedProject(ED.pending_root);
+        else {
+            SetStatus(true, "Wrong passkey: the project was not opened");
+            OpenPrompt(EPrompt_Passkey, TextFormat("Wrong passkey. Passkey for %s:", Util_BaseName(ED.pending_root)), "");
+        }
+        memset(text, 0, sizeof(text));
+        return;
+    }
+    if (prompt == EPrompt_PasskeyOld) {
+        if (Project_CheckPasskey(ED.project.root, text)) {
+            Util_CopyString(ED.old_passkey, sizeof(ED.old_passkey), text);
+            OpenPrompt(EPrompt_PasskeyNew, "New passkey:", "");
+        } else {
+            SetStatus(true, "Change passkey: the current passkey is wrong");
+        }
+        memset(text, 0, sizeof(text));
+        return;
+    }
+    if (prompt == EPrompt_PasskeyNew) {
+        if (Project_SetPasskey(ED.project.root, ED.old_passkey, text)) SetStatus(false, "Passkey changed");
+        else SetStatus(true, "Change passkey: %s", Error_Get());
+        memset(ED.old_passkey, 0, sizeof(ED.old_passkey));
+        memset(text, 0, sizeof(text));
+        return;
+    }
+
     char *value = Util_Trim(text);
     if (value[0] == '\0') return;
 
@@ -1787,6 +1877,13 @@ static void SubmitPrompt(void)
         if (Workspace_SavePreset(&ED.project, &ED.ws, value)) SetStatus(false, "Saved preset '%s'", value);
         else SetStatus(true, "Preset: %s", Error_Get());
         break;
+    case EPrompt_DeleteTag:
+        if (Tag_Delete(&ED.project, value, false)) { AfterEdit(); SetStatus(false, "Deleted tag '%s'", value); }
+        else SetStatus(true, "Delete tag: %s", Error_Get());
+        break;
+    case EPrompt_Passkey:
+    case EPrompt_PasskeyOld:
+    case EPrompt_PasskeyNew:
     case EPrompt_None:   break;
     }
 }
@@ -1805,8 +1902,9 @@ static void Menu_File(void)
         MenuItem(1, "Open...", EAction_OpenProject);
         MenuItem(2, "Reload  F5", EAction_Reload);
         MenuItem(3, "Validate", EAction_Validate);
-        MenuItem(4, "Quit", EAction_Quit);
-    GUI_EndOverlay(GUI_GridBetween(-1, 1, -1, 4));
+        MenuItem(4, "Change passkey...", EAction_ChangePasskey);
+        MenuItem(5, "Quit", EAction_Quit);
+    GUI_EndOverlay(GUI_GridBetween(-1, 1, -1, 5));
 }
 
 // Menus follow the workflow: 1 Media (import videos), 2 Blocks (cut A..B from a video in a
@@ -1817,7 +1915,8 @@ static void Menu_Media(void)
         MenuItem(1, "Import video...  Ctrl+I", EAction_Import);
         MenuItem(2, "Relink missing file...", EAction_Relink);
         MenuItem(3, "Refresh info", EAction_RefreshMedia);
-    GUI_EndOverlay(GUI_GridBetween(-1, 1, -1, 3));
+        MenuItem(4, "Delete tag...", EAction_DeleteTag);
+    GUI_EndOverlay(GUI_GridBetween(-1, 1, -1, 4));
 }
 
 static void Menu_Blocks(void)
@@ -1974,8 +2073,14 @@ static void DrawMediaList(Rectangle area)
         FormatShort(duration, sizeof(duration), media->duration_ms);
         float text_x = item.x + thumb_w + 2;
         Label(media->id, (Vector2){ text_x, item.y }, colors.tx_color_0, 0.85f);
+        char tags[256] = "";
+        for (int t = 0; t < media->tag_count; t++) {
+            const Tag *tag = Tag_Find(&ED.project, media->tags[t]);
+            strncat(tags, t == 0 ? "  # " : ", ", sizeof(tags) - strlen(tags) - 1);
+            strncat(tags, tag != NULL ? tag->name : media->tags[t], sizeof(tags) - strlen(tags) - 1);
+        }
         const char *details = media->missing ? "MISSING - relink" :
-            TextFormat("%s  %dx%d%s", duration, media->width, media->height, media->has_audio ? "" : "  no audio");
+            TextFormat("%s  %dx%d%s%s", duration, media->width, media->height, media->has_audio ? "" : "  no audio", tags);
         Label(details, (Vector2){ text_x, item.y + item_h * 0.45f }, media->missing ? RED : colors.tx_color_1, 0.7f);
     }
     if (ED.project.media_count == 0) {
@@ -2406,6 +2511,38 @@ static void DrawBlockInspector(Rectangle area)
     if (InspectorButton(&area, "Delete block", EGUI_ThemeColor_Red)) ED.action = EAction_DeleteBlock;
 }
 
+// Tags: every project tag is a toggle (green = applied to this video), three per row; below,
+// a field to create a new tag (it is applied to this video right away).
+static void DrawMediaTags(Rectangle *area, Media *media)
+{
+    GUI_ThemeColors colors = Colors();
+    InspectorLine(area, "Tags", ED.project.tag_count == 0 ? "none yet: create one below" : "click to apply / remove", colors.tx_color_1);
+    float row = RowHeight();
+    for (int i = 0; i < ED.project.tag_count; i += 3) {
+        Rectangle line = TakeTop(area, row);
+        GUI_GridReset(line);
+        GUI_GridForXY(line.width / 3, row, 0);
+        for (int j = i; j < i + 3 && j < ED.project.tag_count; j++) {
+            const Tag *tag = &ED.project.tags[j];
+            bool applied = Media_HasTag(media, tag->id);
+            if (GUI_Button(GUI_MakeBoxColor(Inset(GUI_GridNextX(), 1), applied ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray), tag->name, NULL)) {
+                ED.action = EAction_ToggleTag;
+                Util_CopyString(ED.action_arg, sizeof(ED.action_arg), tag->id);
+            }
+        }
+    }
+    // Tags written in the INI that the project list does not know (validate reports them).
+    for (int t = 0; t < media->tag_count; t++) {
+        if (Tag_Find(&ED.project, media->tags[t]) == NULL) InspectorLine(area, "", TextFormat("unknown tag '%s'", media->tags[t]), RED);
+    }
+    Rectangle line  = TakeTop(area, row);
+    Rectangle input = Inset(line, 1);
+    Rectangle add   = TakeRight(&input, 170 * Scale());
+    GUI_Input(GUI_MakeBox(input), ED.field_tag, ED.field_tag, sizeof(ED.field_tag) - 1, EGUI_Input_Text);
+    bool enter = IsKeyPressed(KEY_ENTER) && GUI_CTX.temp->control_focus_ptr == ED.field_tag;
+    if (GUI_Button(GUI_MakeBoxColor(add, EGUI_ThemeColor_Abstractica), "New tag", NULL) || enter) ED.action = EAction_CreateTag;
+}
+
 static void DrawMediaInspector(Rectangle area)
 {
     GUI_ThemeColors colors = Colors();
@@ -2425,6 +2562,8 @@ static void DrawMediaInspector(Rectangle area)
         InspectorLine(&area, "FPS", media->fps, colors.tx_color_0);
     }
     InspectorLine(&area, "Audio", media->has_audio ? TextFormat("%s %d Hz %dch", media->audio_codec, media->sample_rate, media->channels) : "none", colors.tx_color_0);
+    TakeTop(&area, 6);
+    DrawMediaTags(&area, media);
     TakeTop(&area, 6);
     if (InspectorButton(&area, "Preview source", EGUI_ThemeColor_Gray)) LoadIntoActivePlayer(ESource_Media, media->id);
     if (InspectorButton(&area, "Relink...", EGUI_ThemeColor_Abstractica)) ED.action = EAction_Relink;
@@ -3020,6 +3159,15 @@ static void DrawPrompt(void)
     TakeTop(&area, RowHeight() * 0.9f);
     Rectangle input = TakeTop(&area, RowHeight());
     GUI_Input(GUI_MakeBox(input), ED.prompt_text, ED.prompt_text, sizeof(ED.prompt_text), EGUI_Input_Text);
+    bool secret = ED.prompt == EPrompt_Passkey || ED.prompt == EPrompt_PasskeyOld || ED.prompt == EPrompt_PasskeyNew;
+    if (secret) {
+        // Broky has no password input: draw the same input again, on top, with '*' only.
+        char masked[sizeof(ED.prompt_text)];
+        int length = (int)strlen(ED.prompt_text);
+        memset(masked, '*', (size_t)length);
+        masked[length] = '\0';
+        GUI_DrawInput(GUI_MakeBox(input), masked, length, EGUI_ControlStatus_Focused, ((int)(GetTime() * 2.0)) % 2 == 0);
+    }
     TakeTop(&area, 4);
     Rectangle buttons = TakeTop(&area, RowHeight());
     Rectangle cancel  = TakeRight(&buttons, 180 * Scale());
@@ -3029,7 +3177,14 @@ static void DrawPrompt(void)
     // Keep the input focused so typing always goes to the dialog.
     if (GUI_CTX.temp->control_focus_ptr == NULL) GUI_CTX.temp->control_focus_ptr = ED.prompt_text;
     if (submit)      SubmitPrompt();
-    else if (close) { ED.prompt = EPrompt_None; GUI_CTX.temp->control_focus_ptr = NULL; }
+    else if (close) {
+        bool locked = ED.prompt == EPrompt_Passkey && !ED.has_project;
+        ED.prompt = EPrompt_None;
+        GUI_CTX.temp->control_focus_ptr = NULL;
+        memset(ED.prompt_text, 0, sizeof(ED.prompt_text));
+        memset(ED.old_passkey, 0, sizeof(ED.old_passkey));
+        if (locked) RunAction(EAction_OpenProject, (Rectangle){ 0 });
+    }
 }
 // < PROMPT
 
@@ -3594,7 +3749,7 @@ int Editor_Run(const char *project_dir)
     if (project_dir != NULL)                       OpenProject(project_dir);
     else if (Project_Locate(".", found, sizeof(found))) OpenProject(found);
     else if (RecallProject(found, sizeof(found)))       OpenProject(found);
-    if (!ED.has_project) {
+    if (!ED.has_project && ED.prompt == EPrompt_None) {
         RunAction(EAction_OpenProject, (Rectangle){ 0 });
         if (!ED.status[0]) SetStatus(false, "Type a project directory (it is created if needed), or drop a folder on the window");
     }

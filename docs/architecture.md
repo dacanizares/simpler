@@ -31,12 +31,13 @@ a small engine that edits those files, a CLI and a GUI that call the engine, and
 
 | File | Responsibility |
 |---|---|
-| `util.c` | Per-thread error message, strings, IDs, time parsing, paths, atomic file writes, directory listing |
+| `util.c` | Per-thread error message, strings, IDs, time parsing, paths, atomic file writes, directory listing, SHA-256 |
 | `ini.c` | INI document that keeps every line (comments and unknown keys survive saves) |
 | `media.c` | Media INIs, import (reference or copy), relink, refresh, thumbnails |
+| `tag.c` | Project tag list (`project.ini [tags]`) and the tags applied to each media |
 | `block.c` | Block INIs and operations: create, rename, duplicate, trim, split, delete, reference counts |
 | `timeline.c` | Timeline INIs, entry operations, duration, timestamp resolution, segment list for export |
-| `project.c` | Create/open/reload a project directory, validation, change signature |
+| `project.c` | Create/open/reload a project directory, validation, change signature, passkey check |
 | `ffmpeg.c` | Subprocess spawning, ffprobe parsing, frame extraction, export compiler and runner (parts, memory sentinel) |
 | `source.c` | What a player shows (media, block, timeline): segments, time resolution, blocks from A/B ranges |
 | `frames.c` | Exact frame index from packet timestamps, shared background cache, frame info text |

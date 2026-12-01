@@ -15,8 +15,8 @@ rm -f "$REPORT" "$REPORT.expect" "$WORK/acceptance.mp4"
 rm -rf "$P/workspace"
 BEFORE=$(media_sums)
 
-VIDEO_GUI_ACCEPTANCE=1 VIDEO_GUI_REPORT="$REPORT" "$V" gui "$P" 2>/dev/null
-VIDEO_GUI_ACCEPTANCE=2 VIDEO_GUI_REPORT="$REPORT" "$V" gui "$P" 2>/dev/null
+VIDEO_PASSKEY=123 VIDEO_GUI_ACCEPTANCE=1 VIDEO_GUI_REPORT="$REPORT" "$V" gui "$P" 2>/dev/null
+VIDEO_PASSKEY=123 VIDEO_GUI_ACCEPTANCE=2 VIDEO_GUI_REPORT="$REPORT" "$V" gui "$P" 2>/dev/null
 
 # 26. Export the edited timeline
 EXPECTED=$("$V" -C "$P" timeline inspect main | sed -n '1s/.*, //p' | awk -F: '{ print $1 * 3600 + $2 * 60 + $3 }')

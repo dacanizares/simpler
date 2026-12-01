@@ -544,6 +544,76 @@ static void TestSourcesAndWorkspace(const char *work_dir)
     Project_Free(&project);
 }
 
+static void TestTagsAndPasskey(const char *work_dir)
+{
+    char hash[65];
+    Util_Sha256Hex("abc", 3, hash);
+    CHECK(strcmp(hash, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") == 0, "sha256 of 'abc'");
+    const char *long_text = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+    Util_Sha256Hex(long_text, strlen(long_text), hash);
+    CHECK(strcmp(hash, "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1") == 0, "sha256 of a two-block message");
+
+    char root[PATH_LEN];
+    Util_JoinPath(root, sizeof(root), work_dir, "tags project");
+    CHECK(Project_Create(root, "Tags"), "create tags project");
+    Project project;
+    CHECK(Project_Open(&project, root), "open tags project");
+    WriteMedia(&project, "cam001", "camera01.mp4", 1000);
+    WriteMedia(&project, "cam002", "camera02.mp4", 1000);
+    CHECK(Project_Reload(&project), "reload with media");
+
+    CHECK(Tag_Create(&project, "interview", "Entrevista"), "create tag with a display name");
+    CHECK(Tag_Create(&project, "broll", NULL), "create tag without a name");
+    CHECK(!Tag_Create(&project, "broll", NULL), "duplicate tag refused");
+    CHECK(!Tag_Create(&project, "bad tag", NULL), "invalid tag id refused");
+    CHECK(Media_SetTag(&project, "cam001", "interview", true), "apply tag");
+    CHECK(Media_SetTag(&project, "cam001", "broll", true), "apply second tag");
+    CHECK(!Media_SetTag(&project, "cam001", "nope", true), "unknown tag refused");
+    CHECK(Media_SetTag(&project, "cam002", "broll", true), "apply tag to another media");
+    CHECK(Media_SetTag(&project, "cam002", "broll", false), "remove tag");
+
+    CHECK(Project_Reload(&project), "reload tags");
+    Media *cam = Media_Find(&project, "cam001");
+    CHECK(project.tag_count == 2 && strcmp(project.tags[0].name, "Entrevista") == 0, "tag list survives reload");
+    CHECK(cam != NULL && cam->tag_count == 2 && Media_HasTag(cam, "interview") && Media_HasTag(cam, "broll"), "media tags survive reload");
+    CHECK(!Media_HasTag(Media_Find(&project, "cam002"), "broll"), "removed tag stays removed");
+    CHECK(Tag_UseCount(&project, "broll") == 1, "tag use count");
+
+    CHECK(!Tag_Delete(&project, "broll", false), "deleting a used tag is refused");
+    CHECK(Tag_Delete(&project, "broll", true), "forced delete");
+    CHECK(Project_Reload(&project), "reload after delete");
+    CHECK(Tag_Find(&project, "broll") == NULL && !Media_HasTag(Media_Find(&project, "cam001"), "broll"), "forced delete untags media");
+
+    // A tag written by hand that the project does not list is kept and reported.
+    char ini_path[PATH_LEN];
+    Util_CopyString(ini_path, sizeof(ini_path), Media_Find(&project, "cam002")->ini_path);
+    Ini ini;
+    Ini_LoadOrEmpty(&ini, ini_path);
+    Ini_Set(&ini, "media", "tags", "ghost");
+    Ini_Save(&ini, ini_path);
+    Ini_Free(&ini);
+    CHECK(Project_Reload(&project), "reload with an unknown tag");
+    Project_Issues issues;
+    Project_Validate(&project, &issues);
+    bool reported = false;
+    for (int i = 0; i < issues.count; i++) if (strstr(issues.items[i], "unknown tag 'ghost'") != NULL) reported = true;
+    Project_FreeIssues(&issues);
+    CHECK(reported, "validate reports an unknown tag");
+    CHECK(Media_HasTag(Media_Find(&project, "cam002"), "ghost"), "unknown tag is kept, not dropped");
+
+    CHECK(Project_CheckPasskey(root, "123"), "default passkey is 123");
+    CHECK(!Project_CheckPasskey(root, "124"), "wrong passkey refused");
+    CHECK(!Project_SetPasskey(root, "000", "new"), "changing needs the current passkey");
+    CHECK(Project_SetPasskey(root, "123", "s3cret key"), "change passkey");
+    CHECK(Project_CheckPasskey(root, "s3cret key") && !Project_CheckPasskey(root, "123"), "new passkey replaces the default");
+    char project_ini[PATH_LEN];
+    Util_JoinPath(project_ini, sizeof(project_ini), root, PROJECT_FILE);
+    char *text = Util_ReadFile(project_ini, NULL);
+    CHECK(text != NULL && strstr(text, "s3cret") == NULL && strstr(text, "interview=Entrevista") != NULL, "passkey not stored in clear, tags kept");
+    free(text);
+    Project_Free(&project);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) {
@@ -556,6 +626,7 @@ int main(int argc, char **argv)
     TestViewport();
     TestLayout(argv[1]);
     TestSourcesAndWorkspace(argv[1]);
+    TestTagsAndPasskey(argv[1]);
     printf("%s: %d failure(s)\n", FAILURES ? "FAILED" : "passed", FAILURES);
     return FAILURES ? 1 : 0;
 }

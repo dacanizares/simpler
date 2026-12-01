@@ -84,11 +84,17 @@ video gui my-video
 
 The GUI follows three steps, numbered the same in the menus, windows and inspector:
 
-1. **Media**: import the videos (**Import video**, `Ctrl+I`, or drop files on the window).
+1. **Media**: import the videos (**Import video**, `Ctrl+I`, or drop files on the window). Tag
+   them in the inspector: type a name and press **New tag**, then click the tags that apply
+   (green = applied). The media list shows each video's tags.
 2. **Blocks**: open a video in a player, mark **A** (`I`) and **B** (`O`), press **New block**
    (`B`). A block is a named piece A..B of a video.
 3. **Compositor**: drag blocks into it (or **Add to compositor**), arrange and trim the clips,
    then **Export**. On disk a compositor is a timeline (`timelines/`, `video timeline ...`).
+
+Opening a project asks for its **passkey** (`123` until you change it with File > Change
+passkey, or `video project passkey OLD NEW`). With a wrong passkey the project stays closed.
+It keeps the project from being opened by accident in the editor; it does not encrypt anything.
 
 Every panel is a window: move it by its title bar, resize it from its bottom edge, **Max** fills
 the monitor. **Window** opens more players and toggles panels and the Workspace panel

@@ -5,10 +5,13 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "ffmpeg.h"
+#include "tag.h"
 #include "util.h"
 
+#define MEDIA_MAX_TAGS 32
 
-typedef struct {
+
+struct Media {
     char    id[ID_LEN];
     char    file[PATH_LEN];         // As written in the INI: relative to media/ or absolute
     char    ini_path[PATH_LEN];     // Absolute path of the INI describing this media
@@ -26,7 +29,10 @@ typedef struct {
     char    audio_codec[32];
     int     sample_rate;
     int     channels;
-} Media;
+
+    char    tags[MEDIA_MAX_TAGS][ID_LEN];   // Tag ids, in the order of `tags=` in the INI
+    int     tag_count;
+};
 
 bool    Media_LoadFile(const char *ini_path, Media *media);
 bool    Media_Save(const Media *media);
