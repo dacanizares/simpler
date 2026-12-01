@@ -108,7 +108,8 @@ The viewport only changes what the player shows. Media, blocks and exports never
 | Key | |
 |---|---|
 | `Space` | Play/pause |
-| `←` `→` | Frame step; with `Shift`, one second |
+| `←` `→` | One second back/forward; with `Shift`, ten seconds |
+| `↑` `↓` | Next frame / previous frame (hold to repeat) |
 | `Home` `End` | Start, end |
 | `I` `O` | Mark A, B |
 | `R` | Repeat A..B |

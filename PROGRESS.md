@@ -52,7 +52,7 @@ at 1080p (24 entries 2.0–2.5 GB, 72 entries 3.4 GB).
 
 GUI notes: every panel is a Broky window (`Editor_Win` runtime + `Ws_Window` saved state, looked
 up by id). `make test-gui` drives a scripted session (second player, A/B repeat) and checks the
-saved workspace files. Shortcuts act on the active player (title marked `*`): Space, arrows,
+saved workspace files. Shortcuts act on the active player (title marked `*`): Space, ←/→ one second (Shift: ten), ↑/↓ one frame,
 I/O = A/B, R repeat, M mute, [ ] speed, Ctrl+C copy frame info, 0 reset view, Ctrl+N new player.
 
 ## Docs and acceptance

@@ -3342,12 +3342,12 @@ static void HandleShortcuts(void)
     if (win != NULL && state != NULL) {
         Player *player = win->player;
         if (IsKeyPressed(KEY_SPACE)) Player_Toggle(player);
-        if (IsKeyPressed(KEY_RIGHT) || IsKeyPressedRepeat(KEY_RIGHT)) {
-            if (shift) Player_Seek(player, Player_Position(player) + 1000); else Player_StepFrame(player, +1);
-        }
-        if (IsKeyPressed(KEY_LEFT) || IsKeyPressedRepeat(KEY_LEFT)) {
-            if (shift) Player_Seek(player, Player_Position(player) - 1000); else Player_StepFrame(player, -1);
-        }
+        // Left/right: one second (Shift: ten). Up: next frame, down: previous frame.
+        int64_t jump_ms = shift ? 10000 : 1000;
+        if (IsKeyPressed(KEY_RIGHT) || IsKeyPressedRepeat(KEY_RIGHT)) Player_Seek(player, Player_Position(player) + jump_ms);
+        if (IsKeyPressed(KEY_LEFT) || IsKeyPressedRepeat(KEY_LEFT))   Player_Seek(player, Player_Position(player) - jump_ms);
+        if (IsKeyPressed(KEY_UP) || IsKeyPressedRepeat(KEY_UP))       Player_StepFrame(player, +1);
+        if (IsKeyPressed(KEY_DOWN) || IsKeyPressedRepeat(KEY_DOWN))   Player_StepFrame(player, -1);
         if (IsKeyPressed(KEY_HOME)) Player_Seek(player, 0);
         if (IsKeyPressed(KEY_END))  Player_Seek(player, Player_Duration(player));
         if (!ctrl && IsKeyPressed(KEY_I)) PlayerWin_Mark(win, true);

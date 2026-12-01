@@ -124,8 +124,9 @@ next time ([docs/workspace.md](docs/workspace.md)).
 - **Edit clips**: click the ruler or a clip to move the playhead (it drives the compositor's
   player); **Split clip** (`S`) cuts the clip under the playhead; **Remove clip** (`Del`) takes it
   out of the compositor (the block stays); **Dup. clip** (`Ctrl+D`) duplicates it. The inspector edits names, ranges and export settings.
-- **Keys** (active player): `Space` play/pause, `←`/`→` frame step, `Shift+←/→` one second,
-  `Home`/`End`, `R` repeat, `M` mute, `[`/`]` speed, `0` reset view, `Ctrl+N` new player.
+- **Keys** (active player): `Space` play/pause, `←`/`→` one second back/forward (`Shift`: ten
+  seconds), `↑`/`↓` next/previous frame, `Home`/`End`, `R` repeat, `M` mute, `[`/`]` speed,
+  `0` reset view, `Ctrl+N` new player.
 - **Docking**: drag a window onto the centre of a slot of its monitor's layout to dock it; a
   taken slot swaps. **Desktop mode** spans the editor over all used monitors.
 - **Export**: Export > Export (`Ctrl+E`); progress and Cancel are in the status bar.
