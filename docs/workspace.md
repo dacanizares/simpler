@@ -7,8 +7,8 @@ the timeline zoom, the monitors and their layouts. It is stored next to the proj
 
 ## Windows
 
-Every panel is a window inside the editor: **Library**, **Inspector**, **Timeline** (with the
-toolbar), the **Workspace panel**, and any number of **players** ([player.md](player.md)).
+Every panel is a window inside the editor: **1 Media + 2 Blocks** (the library),
+**Inspector**, **3 Compositor** (the timeline, with its clip toolbar), the **Workspace panel**, and any number of **players** ([player.md](player.md)).
 Windows are moved by their title bar and resized from their bottom edge. **Window** in the menu
 bar opens players and toggles the panels. The first time a project is opened the editor creates
 library, player, inspector and timeline in the classic arrangement.

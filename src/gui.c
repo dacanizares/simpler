@@ -526,20 +526,26 @@ static void SetActivePlayer(const char *id)
     if (new_win != NULL) UpdateTitle(new_win);
 }
 
+// GUI names follow the workflow: media (videos) -> blocks -> compositor (a timeline on disk).
+static const char *SourceLabel(ESource type)
+{
+    return type == ESource_Timeline ? "compositor" : Source_Name(type);
+}
+
 static void UpdateTitle(Editor_Win *win)
 {
     Ws_Window *state = Win_State(win);
     if (state == NULL) return;
     if (win->type != EWs_Player) {
-        const char *names[] = { "Player", "Library", "Inspector", "Timeline", "Workspace" };
+        const char *names[] = { "Player", "1 Media + 2 Blocks", "Inspector", "3 Compositor", "Workspace" };
         Util_CopyString(win->title, sizeof(win->title), names[win->type]);
-        if (win->type == EWs_Timeline && ED.timeline_id[0]) snprintf(win->title, sizeof(win->title), "Timeline - %s", ED.timeline_id);
+        if (win->type == EWs_Timeline && ED.timeline_id[0]) snprintf(win->title, sizeof(win->title), "3 Compositor - %s", ED.timeline_id);
         return;
     }
     const Ws_Player *p = &state->player;
     bool active = strcmp(ED.active_player, win->id) == 0;
     if (p->source_type == ESource_None) snprintf(win->title, sizeof(win->title), "%s%s - empty", active ? "* " : "", win->id);
-    else snprintf(win->title, sizeof(win->title), "%s%s - %s %s", active ? "* " : "", win->id, Source_Name(p->source_type), p->source);
+    else snprintf(win->title, sizeof(win->title), "%s%s - %s %s", active ? "* " : "", win->id, SourceLabel(p->source_type), p->source);
 }
 // < WINDOWS
 
@@ -1454,29 +1460,29 @@ static void ActionSplit(void)
     Timeline *timeline = CurrentTimeline();
     if (timeline == NULL) return;
     int index = EntryUnderPlayhead(timeline);
-    if (index < 0) { SetStatus(true, "Split: put the playhead inside a timeline entry"); return; }
+    if (index < 0) { SetStatus(true, "Split: put the compositor playhead inside a clip"); return; }
     int64_t offset = ED.playhead_ms - Timeline_EntryStart(&ED.project, timeline, index);
     if (!Timeline_SplitEntry(&ED.project, timeline, index, offset)) { SetStatus(true, "Split: %s", Error_Get()); return; }
     AfterEdit();
     SelectEntry(index + 1);
-    SetStatus(false, "Split entry %d at %lld ms", index + 1, (long long)offset);
+    SetStatus(false, "Split clip %d at %lld ms", index + 1, (long long)offset);
 }
 
 static void ActionRemoveEntry(void)
 {
     Timeline *timeline = CurrentTimeline();
-    if (timeline == NULL || ED.selected_entry < 0) { SetStatus(true, "Select a timeline entry first"); return; }
+    if (timeline == NULL || ED.selected_entry < 0) { SetStatus(true, "Select a clip in the compositor first"); return; }
     char removed[ID_LEN];
     Util_CopyString(removed, sizeof(removed), timeline->entries[ED.selected_entry]);
     if (!Timeline_Remove(&ED.project, timeline, ED.selected_entry)) { SetStatus(true, "%s", Error_Get()); return; }
     AfterEdit();
-    SetStatus(false, "Removed '%s' from the timeline (the block is kept)", removed);
+    SetStatus(false, "Removed the clip '%s' from the compositor (the block is kept)", removed);
 }
 
 static void ActionDuplicateEntry(void)
 {
     Timeline *timeline = CurrentTimeline();
-    if (timeline == NULL || ED.selected_entry < 0) { SetStatus(true, "Select a timeline entry first"); return; }
+    if (timeline == NULL || ED.selected_entry < 0) { SetStatus(true, "Select a clip in the compositor first"); return; }
     if (!Timeline_DuplicateEntry(&ED.project, timeline, ED.selected_entry)) { SetStatus(true, "%s", Error_Get()); return; }
     AfterEdit();
     SelectEntry(ED.selected_entry + 1);
@@ -1490,21 +1496,21 @@ static void ActionAddBlock(void)
     Editor_Win *win  = ActivePlayer();
     Ws_Window *state = Win_State(win);
     if (state == NULL || state->player.source_type == ESource_None) {
-        SetStatus(true, "Make Blocks: open a media, block or timeline in a player, then mark A (I) and B (O)");
+        SetStatus(true, "New block: open a video in a player, then mark A (I) and B (O)");
         return;
     }
     Ws_Player *p = &state->player;
-    if (p->a_ms < 0 && p->b_ms < 0) { SetStatus(true, "Make Blocks: mark A (I) and B (O) in %s first", win->id); return; }
+    if (p->a_ms < 0 && p->b_ms < 0) { SetStatus(true, "New block: mark A (I) and B (O) in %s first", win->id); return; }
     int64_t a = p->a_ms >= 0 ? p->a_ms : 0;
     int64_t b = p->b_ms >= 0 ? p->b_ms : Player_Duration(win->player);
     char ids[EDITOR_MAX_NEW_BLOCKS][ID_LEN];
     int created = Source_CreateBlocks(&ED.project, p->source_type, p->source, a, b, NULL, EDITOR_MIN_BLOCK_MS, ids, EDITOR_MAX_NEW_BLOCKS);
-    if (created == 0) { SetStatus(true, "Make Blocks: %s", Error_Get()); return; }
+    if (created == 0) { SetStatus(true, "New block: %s", Error_Get()); return; }
     AfterEdit();
     int last = created < EDITOR_MAX_NEW_BLOCKS ? created - 1 : EDITOR_MAX_NEW_BLOCKS - 1;
     Util_CopyString(ED.selected_block, sizeof(ED.selected_block), ids[last]);
     ED.inspector = EInspector_Block;
-    if (created == 1) SetStatus(false, "Created block '%s' from %s A..B. Drag it into the timeline or press Append.", ids[0], win->id);
+    if (created == 1) SetStatus(false, "Created block '%s' from %s A..B. Next: drag it to the compositor or press Add to compositor.", ids[0], win->id);
     else              SetStatus(false, "Created %d blocks from %s A..B (one per source fragment)", created, win->id);
 }
 
@@ -1512,10 +1518,10 @@ static void ActionAppendBlock(void)
 {
     Timeline *timeline = CurrentTimeline();
     Block *block = SelectedBlock();
-    if (timeline == NULL || block == NULL) { SetStatus(true, "Select a block in the library first"); return; }
+    if (timeline == NULL || block == NULL) { SetStatus(true, "Select a block in the Blocks list first"); return; }
     if (!Timeline_Append(&ED.project, timeline, block->id)) { SetStatus(true, "%s", Error_Get()); return; }
     AfterEdit();
-    SetStatus(false, "Appended '%s' to %s", block->id, timeline->id);
+    SetStatus(false, "Added '%s' to the compositor %s", block->id, timeline->id);
 }
 
 static void ActionDeleteBlock(void)
@@ -1599,7 +1605,7 @@ static void ValidateProject(void)
 {
     Project_Issues issues;
     int count = Project_Validate(&ED.project, &issues);
-    if (count == 0) SetStatus(false, "Validate: no problems (%d media, %d blocks, %d timelines)", ED.project.media_count, ED.project.block_count, ED.project.timeline_count);
+    if (count == 0) SetStatus(false, "Validate: no problems (%d media, %d blocks, %d compositors)", ED.project.media_count, ED.project.block_count, ED.project.timeline_count);
     else            SetStatus(true, "Validate: %d problem(s). First: %s", count, issues.items[0]);
     for (int i = 0; i < issues.count; i++) fprintf(stderr, "validate: %s\n", issues.items[i]);
     Project_FreeIssues(&issues);
@@ -1644,7 +1650,7 @@ static void RunAction(EAction action, Rectangle timeline_area)
         else SetStatus(true, "%s", Error_Get());
         break;
     }
-    case EAction_NewTimeline:       OpenPrompt(EPrompt_NewTimeline, "New timeline id:", ""); break;
+    case EAction_NewTimeline:       OpenPrompt(EPrompt_NewTimeline, "New compositor id:", ""); break;
     case EAction_SwitchTimeline: {
         Util_CopyString(ED.timeline_id, sizeof(ED.timeline_id), ED.action_arg);
         ED.selected_entry = -1;
@@ -1770,7 +1776,7 @@ static void SubmitPrompt(void)
             AfterEdit();
             Util_CopyString(ED.action_arg, sizeof(ED.action_arg), value);
             RunAction(EAction_SwitchTimeline, (Rectangle){ 0 });
-            SetStatus(false, "Created timeline '%s'", value);
+            SetStatus(false, "Created compositor '%s'", value);
         } else {
             SetStatus(true, "%s", Error_Get());
         }
@@ -1803,34 +1809,37 @@ static void Menu_File(void)
     GUI_EndOverlay(GUI_GridBetween(-1, 1, -1, 4));
 }
 
-static void Menu_Edit(void)
-{
-    GUI_BeginOverlay(true, true);
-        MenuItem(1, "Split  S", EAction_Split);
-        MenuItem(2, "Duplicate entry", EAction_DuplicateEntry);
-        MenuItem(3, "Remove entry  Del", EAction_RemoveEntry);
-        MenuItem(4, "Duplicate block", EAction_DuplicateBlock);
-        MenuItem(5, "Delete block", EAction_DeleteBlock);
-    GUI_EndOverlay(GUI_GridBetween(-1, 1, -1, 5));
-}
-
+// Menus follow the workflow: 1 Media (import videos), 2 Blocks (cut A..B from a video in a
+// player), 3 Compositor (arrange blocks as clips, then export).
 static void Menu_Media(void)
 {
     GUI_BeginOverlay(true, true);
-        MenuItem(1, "Import...", EAction_Import);
-        MenuItem(2, "Relink...", EAction_Relink);
+        MenuItem(1, "Import video...  Ctrl+I", EAction_Import);
+        MenuItem(2, "Relink missing file...", EAction_Relink);
         MenuItem(3, "Refresh info", EAction_RefreshMedia);
-        MenuItem(4, "Blocks from A/B  B", EAction_AddBlock);
+    GUI_EndOverlay(GUI_GridBetween(-1, 1, -1, 3));
+}
+
+static void Menu_Blocks(void)
+{
+    GUI_BeginOverlay(true, true);
+        MenuItem(1, "New block from A..B  B", EAction_AddBlock);
+        MenuItem(2, "Add to compositor", EAction_AppendBlock);
+        MenuItem(3, "Duplicate block", EAction_DuplicateBlock);
+        MenuItem(4, "Delete block", EAction_DeleteBlock);
     GUI_EndOverlay(GUI_GridBetween(-1, 1, -1, 4));
 }
 
-static void Menu_Timeline(void)
+static void Menu_Compositor(void)
 {
     GUI_Opt opt = (GUI_Opt){ .colors = GUI_OverlayColors(), .font = EDITOR_FONT };
     GUI_BeginOverlay(true, true);
-        MenuItem(1, "New...", EAction_NewTimeline);
-        MenuItem(2, "Zoom to fit", EAction_ZoomFit);
-        int row = 3;
+        MenuItem(1, "Split clip at playhead  S", EAction_Split);
+        MenuItem(2, "Duplicate clip  Ctrl+D", EAction_DuplicateEntry);
+        MenuItem(3, "Remove clip  Del", EAction_RemoveEntry);
+        MenuItem(4, "Zoom to fit", EAction_ZoomFit);
+        MenuItem(5, "New compositor...", EAction_NewTimeline);
+        int row = 6;
         for (int i = 0; ED.has_project && i < ED.project.timeline_count; i++, row++) {
             Timeline *timeline = &ED.project.timelines[i];
             bool current = strcmp(timeline->id, ED.timeline_id) == 0;
@@ -1859,9 +1868,9 @@ static void Menu_Window(void)
     GUI_BeginOverlay(true, true);
         MenuItem(1, "New player  Ctrl+N", EAction_NewPlayer);
         MenuItem(2, "Duplicate player", EAction_DuplicatePlayer);
-        WindowItem(3, "Library", EWs_Library);
+        WindowItem(3, "1 Media + 2 Blocks", EWs_Library);
         WindowItem(4, "Inspector", EWs_Inspector);
-        WindowItem(5, "Timeline", EWs_Timeline);
+        WindowItem(5, "3 Compositor", EWs_Timeline);
         WindowItem(6, "Workspace panel", EWs_Panel);
         MenuItem(7, "Save preset...", EAction_SavePreset);
         MenuItem(8, "Reload workspace", EAction_ReloadWorkspace);
@@ -1879,16 +1888,16 @@ static void Menu_Export(void)
 
 static void DrawMenuBar(Rectangle bar)
 {
-    static const int file_owner = 0, edit_owner = 0, media_owner = 0, timeline_owner = 0, export_owner = 0, window_owner = 0;
+    static const int file_owner = 0, media_owner = 0, blocks_owner = 0, compositor_owner = 0, export_owner = 0, window_owner = 0;
     GUI_ThemeColors colors = Colors();
     DrawRectangleRec(bar, colors.bg_color_2);
     GUI_GridReset(bar);
     GUI_GridForXY(190 * Scale(), bar.height, 0);
     GUI_ButtonMenu(GUI_MakeBox(GUI_GridNextX()), &file_owner, "File", NULL, Menu_File);
     if (ED.has_project) {
-        GUI_ButtonMenu(GUI_MakeBox(GUI_GridNextX()), &edit_owner, "Edit", NULL, Menu_Edit);
-        GUI_ButtonMenu(GUI_MakeBox(GUI_GridNextX()), &media_owner, "Media", NULL, Menu_Media);
-        GUI_ButtonMenu(GUI_MakeBox(GUI_GridNextX()), &timeline_owner, "Timeline", NULL, Menu_Timeline);
+        GUI_ButtonMenu(GUI_MakeBox(GUI_GridNextX()), &media_owner, "1 Media", NULL, Menu_Media);
+        GUI_ButtonMenu(GUI_MakeBox(GUI_GridNextX()), &blocks_owner, "2 Blocks", NULL, Menu_Blocks);
+        GUI_ButtonMenu(GUI_MakeBox(GUI_GridNextX()), &compositor_owner, "3 Compositor", NULL, Menu_Compositor);
         GUI_ButtonMenu(GUI_MakeBox(GUI_GridNextX()), &export_owner, "Export", NULL, Menu_Export);
         GUI_ButtonMenu(GUI_MakeBox(GUI_GridNextX()), &window_owner, "Window", NULL, Menu_Window);
     }
@@ -1904,6 +1913,14 @@ static void DrawMenuBar(Rectangle bar)
 // < MENUS
 
 // > LIBRARY PANEL
+// Two lines telling what to do next, shown while a list or the compositor is empty.
+static void ListHint(Rectangle area, const char *first, const char *second)
+{
+    GUI_ThemeColors colors = Colors();
+    Label(first,  (Vector2){ area.x + 8 * Scale(), area.y + 6 * Scale() }, colors.tx_color_1, 0.75f);
+    Label(second, (Vector2){ area.x + 8 * Scale(), area.y + 6 * Scale() + RowHeight() * 0.7f }, colors.tx_color_1, 0.75f);
+}
+
 static void DrawListHeader(Rectangle *area, const char *title)
 {
     GUI_ThemeColors colors = Colors();
@@ -1961,12 +1978,15 @@ static void DrawMediaList(Rectangle area)
             TextFormat("%s  %dx%d%s", duration, media->width, media->height, media->has_audio ? "" : "  no audio");
         Label(details, (Vector2){ text_x, item.y + item_h * 0.45f }, media->missing ? RED : colors.tx_color_1, 0.7f);
     }
+    if (ED.project.media_count == 0) {
+        ListHint(area, "Start here: import a video.", "Click it to open it in the player.");
+    }
     EndScissorMode();
 
-    DrawListHeader(&full, TextFormat("MEDIA (%d)", ED.project.media_count));
+    DrawListHeader(&full, TextFormat("1 MEDIA - videos (%d)", ED.project.media_count));
     GUI_GridReset(buttons);
     GUI_GridForXY(buttons.width / 2, buttons.height, 0);
-    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Import", NULL)) ED.action = EAction_Import;
+    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Import video", NULL)) ED.action = EAction_Import;
     if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Relink", NULL)) ED.action = EAction_Relink;
 }
 
@@ -2005,13 +2025,16 @@ static void DrawBlockList(Rectangle area)
         const char *right = TextFormat("%s", duration);
         Label(right, (Vector2){ item.x + item.width - LabelWidth(right, 0.7f) - 10 * Scale(), item.y }, colors.tx_color_1, 0.7f);
     }
+    if (ED.project.block_count == 0) {
+        ListHint(area, "Open a video, mark A and B in the player,", "then press New block.");
+    }
     EndScissorMode();
 
-    DrawListHeader(&full, TextFormat("BLOCKS (%d)", ED.project.block_count));
+    DrawListHeader(&full, TextFormat("2 BLOCKS - pieces A..B (%d)", ED.project.block_count));
     GUI_GridReset(buttons);
     GUI_GridForXY(buttons.width / 2, buttons.height, 0);
-    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Add Block", NULL)) ED.action = EAction_AddBlock;
-    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Append", NULL))    ED.action = EAction_AppendBlock;
+    if (GUI_Button(GUI_MakeBoxColor(GUI_GridNextX(), EGUI_ThemeColor_Red), "New block A..B", NULL)) ED.action = EAction_AddBlock;
+    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Add to compositor", NULL)) ED.action = EAction_AppendBlock;
 }
 
 static void DrawLibrary(Rectangle area)
@@ -2210,11 +2233,21 @@ static void DrawPlayerWindow(Editor_Win *win, GUI_Window *window)
         // Compact: picture, then one row with play, scrub and time.
         Rectangle bar = TakeBottom(&area, row * 0.9f);
         Rectangle play = TakeLeft(&bar, 110 * Scale());
+        Rectangle make = TakeRight(&bar, 150 * Scale());
+        Rectangle mark_b = TakeRight(&bar, 44 * Scale());
+        Rectangle mark_a = TakeRight(&bar, 44 * Scale());
         char now[32];
         FormatShort(now, sizeof(now), Player_Position(win->player));
         Rectangle clock = TakeRight(&bar, LabelWidth(now, 0.7f) + 12);
         PlayerWin_Screen(win, p, area);
         if (GUI_Button(GUI_MakeBoxColor(play, EGUI_ThemeColor_Green), Player_IsPlaying(win->player) ? "Pause" : "Play", NULL)) Player_Toggle(win->player);
+        // Making blocks is step 2 of the workflow, so A, B and New block stay visible here too.
+        if (GUI_Button(GUI_MakeBoxColor(mark_a, EGUI_ThemeColor_Gray), "A", NULL)) PlayerWin_Mark(win, true);
+        if (GUI_Button(GUI_MakeBoxColor(mark_b, EGUI_ThemeColor_Gray), "B", NULL)) PlayerWin_Mark(win, false);
+        if (GUI_Button(GUI_MakeBoxColor(make, EGUI_ThemeColor_Red), "New block", NULL)) {
+            SetActivePlayer(win->id);
+            ED.action = EAction_AddBlock;
+        }
         BeginScissorModeRect(window->workspace);
         PlayerWin_Scrub(win, p, Inset(bar, 3));
         Label(now, (Vector2){ clock.x + 4, clock.y }, Colors().tx_color_0, 0.7f);
@@ -2240,7 +2273,7 @@ static void DrawPlayerWindow(Editor_Win *win, GUI_Window *window)
     if (RowButton("B", EGUI_ThemeColor_Gray))  PlayerWin_Mark(win, false);
     if (RowButton("Repeat", p->repeat ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray)) PlayerWin_ToggleRepeat(win);
     if (RowButton("Clear", EGUI_ThemeColor_Gray)) PlayerWin_ClearMarks(win);
-    if (RowButton("Blocks", EGUI_ThemeColor_Red)) {
+    if (RowButton("New block", EGUI_ThemeColor_Red)) {
         SetActivePlayer(win->id);
         ED.action = EAction_AddBlock;
     }
@@ -2268,7 +2301,7 @@ static void DrawPlayerWindow(Editor_Win *win, GUI_Window *window)
         else                            { win->crop_mode = true; SetStatus(false, "%s: drag a rectangle on the picture to crop the view", win->id); }
     }
     if (RowButton("Reset view", EGUI_ThemeColor_Gray)) { View_Reset(&p->view); p->view.fit = EView_Fit_Contain; MarkWorkspaceDirty(); }
-    if (RowButton("Timeline", EGUI_ThemeColor_Gray)) {
+    if (RowButton("Show comp", EGUI_ThemeColor_Gray)) {
         Timeline *timeline = CurrentTimeline();
         if (timeline != NULL) PlayerWin_SetSource(win, ESource_Timeline, timeline->id, 0);
     }
@@ -2340,7 +2373,7 @@ static void DrawBlockInspector(Rectangle area)
     GUI_ThemeColors colors = Colors();
     Block *block = SelectedBlock();
     if (block == NULL) {
-        InspectorLine(&area, "", "Select a block or entry", colors.tx_color_1);
+        InspectorLine(&area, "", "Select a block or a clip", colors.tx_color_1);
         return;
     }
     LoadBlockFields(block);
@@ -2359,16 +2392,16 @@ static void DrawBlockInspector(Rectangle area)
     FormatShort(media_duration, sizeof(media_duration), media != NULL ? media->duration_ms : 0);
     InspectorLine(&area, "Duration", duration, colors.tx_color_0);
     InspectorLine(&area, "Media len", media_duration, colors.tx_color_1);
-    InspectorLine(&area, "Used", TextFormat("%d time(s) in timelines", uses), colors.tx_color_0);
-    if (ED.selected_entry >= 0) InspectorLine(&area, "Entry", TextFormat("#%d in %s", ED.selected_entry + 1, ED.timeline_id), SKYBLUE);
+    InspectorLine(&area, "Used", TextFormat("%d time(s) in compositors", uses), colors.tx_color_0);
+    if (ED.selected_entry >= 0) InspectorLine(&area, "Clip", TextFormat("#%d in %s", ED.selected_entry + 1, ED.timeline_id), SKYBLUE);
     TakeTop(&area, 6);
 
     bool enter = IsKeyPressed(KEY_ENTER) && (GUI_CTX.temp->control_focus_ptr == ED.field_name ||
                  GUI_CTX.temp->control_focus_ptr == ED.field_start || GUI_CTX.temp->control_focus_ptr == ED.field_end);
     if (InspectorButton(&area, uses > 1 ? "Apply (all uses)" : "Apply", EGUI_ThemeColor_Green) || enter) ApplyBlockFields(block, false);
-    if (ED.selected_entry >= 0 && uses > 1 && InspectorButton(&area, "Apply to this entry only", EGUI_ThemeColor_Abstractica)) ApplyBlockFields(block, true);
+    if (ED.selected_entry >= 0 && uses > 1 && InspectorButton(&area, "Apply to this clip only", EGUI_ThemeColor_Abstractica)) ApplyBlockFields(block, true);
     if (InspectorButton(&area, "Preview block", EGUI_ThemeColor_Gray)) LoadIntoActivePlayer(ESource_Block, block->id);
-    if (InspectorButton(&area, "Append to timeline", EGUI_ThemeColor_Gray)) ED.action = EAction_AppendBlock;
+    if (InspectorButton(&area, "Add to compositor", EGUI_ThemeColor_Gray)) ED.action = EAction_AppendBlock;
     if (InspectorButton(&area, "Duplicate block", EGUI_ThemeColor_Gray)) ED.action = EAction_DuplicateBlock;
     if (InspectorButton(&area, "Delete block", EGUI_ThemeColor_Red)) ED.action = EAction_DeleteBlock;
 }
@@ -2422,8 +2455,8 @@ static void DrawTimelineInspector(Rectangle area)
     }
     char duration[32];
     FormatShort(duration, sizeof(duration), Timeline_Duration(&ED.project, timeline));
-    InspectorLine(&area, "Timeline", timeline->id, colors.tx_color_0);
-    InspectorLine(&area, "Entries", TextFormat("%d", timeline->entry_count), colors.tx_color_0);
+    InspectorLine(&area, "Compositor", timeline->id, colors.tx_color_0);
+    InspectorLine(&area, "Clips", TextFormat("%d", timeline->entry_count), colors.tx_color_0);
     InspectorLine(&area, "Duration", duration, colors.tx_color_0);
     GUI_Input(GUI_MakeBox(InspectorField(&area, "Name")), ED.field_tl_name, ED.field_tl_name, sizeof(ED.field_tl_name), EGUI_Input_Text);
     GUI_Input(GUI_MakeBox(InspectorField(&area, "Width")), ED.field_width, ED.field_width, sizeof(ED.field_width), EGUI_Input_Int);
@@ -2442,12 +2475,12 @@ static void DrawTimelineInspector(Rectangle area)
         else if (!Ffmpeg_ValidateExportSettings(&updated.export)) SetStatus(true, "%s", Error_Get());
         else {
             *timeline = updated;
-            if (Timeline_Save(&ED.project, timeline)) { AfterEdit(); SetStatus(false, "Saved timeline settings"); }
+            if (Timeline_Save(&ED.project, timeline)) { AfterEdit(); SetStatus(false, "Saved compositor settings"); }
             else SetStatus(true, "%s", Error_Get());
         }
     }
     if (InspectorButton(&area, "Export...", EGUI_ThemeColor_Abstractica)) ED.action = EAction_Export;
-    if (InspectorButton(&area, "New timeline...", EGUI_ThemeColor_Gray)) ED.action = EAction_NewTimeline;
+    if (InspectorButton(&area, "New compositor...", EGUI_ThemeColor_Gray)) ED.action = EAction_NewTimeline;
 }
 
 static void DrawInspector(Rectangle area)
@@ -2458,10 +2491,12 @@ static void DrawInspector(Rectangle area)
     Rectangle tabs = TakeTop(&area, RowHeight());
     GUI_GridReset(tabs);
     GUI_GridForXY(tabs.width / 3, tabs.height, 0);
-    const char *names[] = { "Block", "Media", "Timeline" };
+    // Tabs in workflow order.
+    const char *names[] = { "1 Media", "2 Block", "3 Compositor" };
+    const EInspector tabs_order[] = { EInspector_Media, EInspector_Block, EInspector_Timeline };
     for (int i = 0; i < 3; i++) {
-        bool active = (int)ED.inspector == i;
-        if (GUI_Button(GUI_MakeBoxColor(GUI_GridNextX(), active ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray), names[i], NULL)) ED.inspector = (EInspector)i;
+        bool active = ED.inspector == tabs_order[i];
+        if (GUI_Button(GUI_MakeBoxColor(GUI_GridNextX(), active ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray), names[i], NULL)) ED.inspector = tabs_order[i];
     }
     TakeTop(&area, 4);
     BeginScissorModeRect(area);
@@ -2481,17 +2516,17 @@ static void DrawToolbar(Rectangle bar)
     DrawRectangleRec(bar, colors.bg_color_2);
     GUI_GridReset(bar);
     GUI_GridForXY(170 * Scale(), bar.height, 0);
-    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Split", NULL))     ED.action = EAction_Split;
-    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Remove", NULL))    ED.action = EAction_RemoveEntry;
-    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Duplicate", NULL)) ED.action = EAction_DuplicateEntry;
-    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Add Block", NULL)) ED.action = EAction_AddBlock;
+    // Clip tools only: blocks are made in a player (step 2), not here.
+    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Split clip", NULL))  ED.action = EAction_Split;
+    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Remove clip", NULL)) ED.action = EAction_RemoveEntry;
+    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Dup. clip", NULL))   ED.action = EAction_DuplicateEntry;
     if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Zoom -", NULL))    ED.action = EAction_ZoomOut;
     if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Zoom +", NULL))    ED.action = EAction_ZoomIn;
     if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Fit", NULL))       ED.action = EAction_ZoomFit;
     Timeline *timeline = CurrentTimeline();
     if (timeline != NULL) {
-        const char *text = TextFormat("Timeline: %s  \"%s\"", timeline->id, timeline->name);
-        float buttons_end = bar.x + 7 * 170 * Scale();
+        const char *text = TextFormat("Compositor: %s  \"%s\"", timeline->id, timeline->name);
+        float buttons_end = bar.x + 6 * 170 * Scale();
         if (bar.x + bar.width - LabelWidth(text, 0.8f) - 12 > buttons_end) Label(text, (Vector2){ bar.x + bar.width - LabelWidth(text, 0.8f) - 12, bar.y + 2 }, SKYBLUE, 0.8f);
     }
 }
@@ -2611,6 +2646,10 @@ static void DrawTimeline(Rectangle area)
     Rectangle ruler = TakeTop(&area, 18 * Scale());
     Rectangle scrollbar = TakeBottom(&area, 10 * Scale());
     Rectangle track = Inset(area, 4);
+    if (timeline->entry_count == 0) {
+        ListHint(track, "Last step: drag blocks here (or select one and press Add to compositor).",
+                 "Then Export > Export... to render the video.");
+    }
 
     if (ED.fit_pending && track.width > 0) {
         ED.px_per_ms   = (track.width - 20) / (float)(total > 1000 ? total : 1000);
@@ -2786,7 +2825,7 @@ static void DrawTimeline(Rectangle area)
             int index = DropIndex(timeline, XToTime(track, mouse.x));
             int target = index > ED.drag_entry ? index - 1 : index;
             if (target != ED.drag_entry) {
-                if (Timeline_Move(&ED.project, timeline, ED.drag_entry, target)) { AfterEdit(); SelectEntry(target); SetStatus(false, "Moved entry %d to %d", ED.drag_entry + 1, target + 1); }
+                if (Timeline_Move(&ED.project, timeline, ED.drag_entry, target)) { AfterEdit(); SelectEntry(target); SetStatus(false, "Moved clip %d to %d", ED.drag_entry + 1, target + 1); }
                 else SetStatus(true, "%s", Error_Get());
             }
         }

@@ -69,52 +69,62 @@ video gui my-video
 
 ```text
 +----------------------------------------------------------------+
-| File  Edit  Media  Timeline  Export  Window          project    |
+| File  1 Media  2 Blocks  3 Compositor  Export  Window  project  |
 +-----------+-------------------------------+--------------------+
-| Library   | * player001 - timeline main   | Inspector          |
-| media     |   picture, A/B, frame number  | Block/Media/       |
-| blocks    |   transport, volume, speed    | Timeline           |
+| 1 Media   | * player001 - compositor main | Inspector          |
+| 2 Blocks  |   picture, A/B, New block     | 1 Media / 2 Block /|
+|           |   transport, volume, speed    | 3 Compositor       |
 +-----------+-------------------------------+--------------------+
-| Timeline - main: Split Remove Duplicate Add Block Zoom          |
-| ruler / entries / playhead / A-B of its player                  |
+| 3 Compositor - main: Split clip  Remove clip  Dup. clip  Zoom   |
+| ruler / clips / playhead / A-B of its player                    |
 +----------------------------------------------------------------+
 | status                                              position    |
 +----------------------------------------------------------------+
 ```
+
+The GUI follows three steps, numbered the same in the menus, windows and inspector:
+
+1. **Media**: import the videos (**Import video**, `Ctrl+I`, or drop files on the window).
+2. **Blocks**: open a video in a player, mark **A** (`I`) and **B** (`O`), press **New block**
+   (`B`). A block is a named piece A..B of a video.
+3. **Compositor**: drag blocks into it (or **Add to compositor**), arrange and trim the clips,
+   then **Export**. On disk a compositor is a timeline (`timelines/`, `video timeline ...`).
 
 Every panel is a window: move it by its title bar, resize it from its bottom edge, **Max** fills
 the monitor. **Window** opens more players and toggles panels and the Workspace panel
 (monitors, layouts, desktop mode, presets). The arrangement is saved in `workspace/` and restored
 next time ([docs/workspace.md](docs/workspace.md)).
 
-- **Import**: Media > Import, or drop files on the window. Drop a folder to open it as a project.
+- **Import**: 1 Media > Import video, or drop files on the window. Drop a folder to open it as a project.
 - **Players**: up to 10, each with its own source, volume, mute, speed and A/B repeat. Clicking a
   media or block in the library loads it into the active player (title marked `*`). Players
   switch between **Compact** and **Edit** mode on their title bar; **Dup** copies one
   ([docs/player.md](docs/player.md)).
-- **Make blocks**: in a player mark **A** (`I`) and **B** (`O`), press **Blocks** (`B`). For a
-  timeline player it makes one block per entry the range crosses; the source does not change.
+- **New block**: in a player mark **A** (`I`) and **B** (`O`), press **New block** (`B`); the
+  buttons are there in both Compact and Edit mode. For a compositor player it makes one block per
+  clip the range crosses; the source does not change.
 - **Exact frames**: the player shows the real frame number; **Copy info** (`Ctrl+C`) copies the
   frame's media, timestamp and index as text.
 - **View**: wheel zooms at the cursor, right/middle drag pans, double click resets, **Crop** shows
   part of the picture. Only the view changes.
-- **Assemble**: drag a block from the library into the timeline, or select it and press
-  **Append**. Drag entries to reorder. Drag an entry's left/right edge to trim it.
-- **Edit**: click the ruler or an entry to move the playhead (it drives the timeline's player);
-  **Split** (`S`) cuts the entry under the playhead; **Remove** (`Del`) removes the selected entry
-  (the block stays); `Ctrl+D` duplicates it. The inspector edits names, ranges and export settings.
+- **Assemble**: drag a block from the Blocks list into the compositor, or select it and press
+  **Add to compositor**. Each use of a block is a clip. Drag clips to reorder; drag a clip's
+  left/right edge to trim it.
+- **Edit clips**: click the ruler or a clip to move the playhead (it drives the compositor's
+  player); **Split clip** (`S`) cuts the clip under the playhead; **Remove clip** (`Del`) takes it
+  out of the compositor (the block stays); **Dup. clip** (`Ctrl+D`) duplicates it. The inspector edits names, ranges and export settings.
 - **Keys** (active player): `Space` play/pause, `←`/`→` frame step, `Shift+←/→` one second,
   `Home`/`End`, `R` repeat, `M` mute, `[`/`]` speed, `0` reset view, `Ctrl+N` new player.
 - **Docking**: drag a window onto the centre of a slot of its monitor's layout to dock it; a
   taken slot swaps. **Desktop mode** spans the editor over all used monitors.
 - **Export**: Export > Export (`Ctrl+E`); progress and Cancel are in the status bar.
-- **Zoom**: `Ctrl`+wheel or `+`/`-`; wheel scrolls; **Fit** shows the whole timeline. Zoom and
+- **Zoom**: `Ctrl`+wheel or `+`/`-`; wheel scrolls; **Fit** shows the whole compositor. Zoom and
   scroll are saved.
 - `F5` reloads from disk; `F7`/`F8` change the GUI scale.
 - `video gui` without a directory opens the project in the current directory, or else the last
   opened one (stored in `~/.config/flat-video-editor/last_project`).
 
-Edits are saved immediately. Trimming or splitting a timeline entry whose block is used elsewhere
+Edits are saved immediately. Trimming or splitting a clip whose block is used elsewhere
 creates a new block, so other uses do not change; editing a block in the inspector with
 **Apply (all uses)** changes every use.
 

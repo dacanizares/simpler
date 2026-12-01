@@ -65,6 +65,14 @@ I/O = A/B, R repeat, M mute, [ ] speed, Ctrl+C copy frame info, 0 reset view, Ct
       real 1920x1080 monitors (KDE Wayland/XWayland granted 3840x1036 for the span: the work
       area height, as documented). Two runs in a row, both green.
 
+## Workflow naming
+
+- [x] GUI follows three numbered steps: 1 Media (import videos), 2 Blocks (A..B in a player,
+      **New block**), 3 Compositor (the timeline window; its uses of blocks are "clips"). Menus
+      File / 1 Media / 2 Blocks / 3 Compositor / Export / Window; the Edit menu is gone. A, B and
+      New block are on the Compact player bar; the compositor toolbar has clip tools only. Empty
+      lists show what to do next. Files and CLI keep "timeline".
+
 ## Possible follow-ups
 
 - Pause players whose window is fully covered (performance).

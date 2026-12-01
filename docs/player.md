@@ -21,7 +21,8 @@ range (see [playback.md](playback.md#several-players)).
 
 The title-bar button switches between:
 
-- **Compact**: picture, play/pause, position bar and time. For watching.
+- **Compact**: picture, play/pause, position bar, time, and A, B, New block. For watching and
+  cutting blocks.
 - **Edit**: adds the A/B line, exact frame number, and two rows of controls:
 
 | Row 1 | |
@@ -30,7 +31,7 @@ The title-bar button switches between:
 | A, B | Mark A at the shown frame; mark B at the end of the shown frame |
 | Repeat | Loop A..B (A inclusive, B exclusive). With only A or B set, the other end is the start/end of the source |
 | Clear | Forget A and B |
-| Blocks | Create blocks from A..B (below) |
+| New block | Create blocks from A..B (below) |
 
 | Row 2 | |
 |---|---|
@@ -41,12 +42,13 @@ The title-bar button switches between:
 | Fit | Cycle `contain` (whole picture), `cover` (fill, edges cut), `original` (1:1 pixels) |
 | Crop / Uncrop | Arm crop drawing, or remove the crop |
 | Reset view | Zoom 100 %, centred, `contain` |
-| Timeline | Show the current timeline in this player |
+| Show comp | Show the current compositor (timeline) in this player |
 
 ## A/B and blocks
 
 A and B are times of the player's source: media time, time inside the block, or timeline time.
-Marking the same frame as A and B selects exactly that frame. **Blocks** (`B`) creates:
+Marking the same frame as A and B selects exactly that frame. **New block** (`B`) creates (A, B
+and New block are also on the Compact bar):
 
 - one block for a media or block source, a new range of the same media;
 - one block per timeline entry the range crosses for a timeline source, each a range of that
