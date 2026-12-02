@@ -45,6 +45,7 @@ a small engine that edits those files, a CLI and a GUI that call the engine, and
 | `layout.c` | Monitors, desktop/canvas coordinates, monitor matching, layouts and slots (pure geometry) |
 | `workspace.c` | Workspace files: windows, players, monitors, layouts, presets, validation |
 | `player.c` | Threaded playback of a segment list; independent instances (see [playback.md](playback.md)) |
+| `x11win.c` | X11 fullscreen over several monitors for desktop mode (Xlib apart from raylib headers) |
 | `cli.c` | Argument parsing and output for every engine operation |
 | `gui.c` | Broky windows (library, inspector, timeline, players, workspace panel), docking, desktop mode, dialogs |
 | `main.c` | `video gui ...` opens the GUI, anything else is the CLI |

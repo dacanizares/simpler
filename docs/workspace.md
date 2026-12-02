@@ -42,7 +42,9 @@ autosave never touches them.
 ## Desktop mode
 
 **Desktop mode** (Window menu or Workspace panel) turns the editor into one borderless window
-that covers every monitor marked **Used**. Each monitor is then a region: windows belong to the
+that covers every monitor marked **Used**. On X11 it is fullscreen over them
+(`_NET_WM_FULLSCREEN_MONITORS`, `src/x11win.c`): it covers the panels and stays above them while
+it is the active window; the launcher (Start / Meta) still opens on top. Each monitor is then a region: windows belong to the
 monitor they overlap most and are stored relative to it, so they keep their place when monitors
 are rearranged. The menu bar and status bar go to the monitor the editor window is on when
 desktop mode starts; windows that belonged to the previous editor monitor go with them.
@@ -70,9 +72,9 @@ layout lacks stay where they are, floating.
   before opening the window). On native Wayland a window cannot be positioned, so desktop mode
   cannot work, and GLFW reports monitor sizes unrotated and unscaled (the Steam Deck screen as
   800x1280) beside logical positions. `VIDEO_WAYLAND=1` keeps native Wayland.
-- Desktop mode depends on the window manager accepting a window larger than one monitor. KDE
-  Plasma (X11 and XWayland) keeps windows inside the work area, so the span may be smaller than
-  requested (panels excluded); the editor uses the size it actually gets.
+- Without X11 fullscreen, desktop mode depends on the window manager accepting a window larger
+  than one monitor; KDE keeps normal windows inside the work area (panels excluded). The editor
+  always uses the size it actually gets.
 - Multi-monitor behaviour is tested with synthetic monitor configurations (`tst/test_engine.c`)
   and was verified on a Steam Deck screen (1280x800, 100%) beside a 1920x1080 monitor (125%):
   under XWayland they are 1600x1000 and 1920x1080 at different heights.

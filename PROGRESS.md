@@ -107,6 +107,8 @@ I/O = A/B, R repeat, M mute, [ ] speed, Ctrl+C copy frame info, 0 reset view, Ct
       sizes). Autotest screenshot cropped to the framebuffer (raylib 5.5 reads size x DPI).
       Verified on the real Deck + 1920x1080 desk: `make test-gui`, `tst/run_acceptance.sh`
       (28/28, desktop span 3520x1018), normal window restored on each monitor and when gone.
+- [x] Desktop mode fullscreen over the used monitors on X11 (`src/x11win.c`): covers the KDE
+      panel and stays above it; the launcher still opens on top. Span now 3520x1080.
 
 ## Possible follow-ups
 

@@ -22,6 +22,7 @@
 #include "project.h"
 #include "source.h"
 #include "workspace.h"
+#include "x11win.h"
 
 #define EDITOR_THUMB_WIDTH      160
 #define EDITOR_THUMB_MAX        512
@@ -1018,8 +1019,10 @@ static void PlaceWindow(View_Rect rect)
     SetWindowPosition((int)rect.x, (int)rect.y);
 }
 
-// One borderless raylib window covering the enabled monitors. The window manager may grant less
-// (KDE keeps windows inside the work area); regions are computed from the size really granted.
+// One borderless raylib window covering the enabled monitors. On X11 it is fullscreen over them:
+// it covers the panels and stays above them while it is the active window (the launcher still
+// opens on top). Otherwise the window manager may grant less (KDE keeps normal windows inside
+// the work area); regions are always computed from the size really granted.
 static void SpanDesktop(void)
 {
     View_Rect bounds = Layout_DesktopBounds(ED.ws.monitors, ED.ws.monitor_count);
@@ -1027,10 +1030,17 @@ static void SpanDesktop(void)
     SetWindowState(FLAG_WINDOW_UNDECORATED);
     SetWindowPosition((int)bounds.x, (int)bounds.y);
     SetWindowSize((int)bounds.width, (int)bounds.height);
+    View_Rect used[LAYOUT_MAX_MONITORS];
+    int used_count = 0;
+    for (int i = 0; i < ED.ws.monitor_count; i++) {
+        if (ED.ws.monitors[i].connected && ED.ws.monitors[i].enabled) used[used_count++] = ED.ws.monitors[i].desktop;
+    }
+    X11Win_SpanFullscreen(used, used_count);
 }
 
 static void RestoreNormalWindow(void)
 {
+    X11Win_LeaveFullscreen();
     ClearWindowState(FLAG_WINDOW_UNDECORATED);
     View_Rect normal = ED.ws.normal_window;
     if (normal.width >= 320 && normal.height >= 240) {
