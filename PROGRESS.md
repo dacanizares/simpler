@@ -102,7 +102,11 @@ I/O = A/B, R repeat, M mute, [ ] speed, Ctrl+C copy frame info, 0 reset view, Ct
 - [x] Normal window restored onto a connected monitor (moved and shrunk to fit); first window
       90% of a monitor smaller than 1600x900; window left off screen after a monitor change is
       moved back; desktop mode puts the bars on the monitor the editor is on now (was: the one
-      it started on). Not verified on screen from the agent sandbox (no X display).
+      it started on). Window moved before it is resized (KWin fits a resize to the current
+      monitor). XWayland forced (native Wayland: no window positioning, unrotated monitor
+      sizes). Autotest screenshot cropped to the framebuffer (raylib 5.5 reads size x DPI).
+      Verified on the real Deck + 1920x1080 desk: `make test-gui`, `tst/run_acceptance.sh`
+      (28/28, desktop span 3520x1018), normal window restored on each monitor and when gone.
 
 ## Possible follow-ups
 

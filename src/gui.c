@@ -1009,6 +1009,15 @@ static void FollowEditorMonitor(void)
     }
 }
 
+// The window manager fits a window to the monitor it is on when resized: move it to its
+// monitor first, then resize, then move again (the resize may have pushed it).
+static void PlaceWindow(View_Rect rect)
+{
+    SetWindowPosition((int)rect.x, (int)rect.y);
+    SetWindowSize((int)rect.width, (int)rect.height);
+    SetWindowPosition((int)rect.x, (int)rect.y);
+}
+
 // One borderless raylib window covering the enabled monitors. The window manager may grant less
 // (KDE keeps windows inside the work area); regions are computed from the size really granted.
 static void SpanDesktop(void)
@@ -1026,8 +1035,7 @@ static void RestoreNormalWindow(void)
     View_Rect normal = ED.ws.normal_window;
     if (normal.width >= 320 && normal.height >= 240) {
         FitOnMonitors(normal, &normal);
-        SetWindowSize((int)normal.width, (int)normal.height);
-        SetWindowPosition((int)normal.x, (int)normal.y);
+        PlaceWindow(normal);
     }
 }
 
@@ -1038,8 +1046,7 @@ static void KeepNormalWindowVisible(void)
     Vector2 position = GetWindowPosition();
     View_Rect window = { position.x, position.y, (float)GetScreenWidth(), (float)GetScreenHeight() }, fitted;
     if (IsWindowMinimized() || !FitOnMonitors(window, &fitted)) return;
-    SetWindowSize((int)fitted.width, (int)fitted.height);
-    SetWindowPosition((int)fitted.x, (int)fitted.y);
+    PlaceWindow(fitted);
 }
 
 // Per frame: applies desktop mode changes, notices monitor changes (every 2 s) and keeps the
@@ -3895,6 +3902,11 @@ static GUI_Setup LoadBrokySetup(void)
 
 int Editor_Run(const char *project_dir)
 {
+    // GLFW prefers native Wayland when it can, but there a window cannot be positioned (no
+    // desktop mode), monitor sizes are unrotated physical modes mixed with logical positions,
+    // and fractional scaling draws offset. XWayland gives one consistent desktop: use it when
+    // an X display exists (VIDEO_WAYLAND=1 keeps Wayland).
+    if (getenv("DISPLAY") != NULL && getenv("VIDEO_WAYLAND") == NULL) setenv("XDG_SESSION_TYPE", "x11", 1);
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_MSAA_4X_HINT);
     SetTraceLogLevel(LOG_WARNING);
     InitWindow(1600, 900, "Flat Video Editor");
@@ -4006,6 +4018,9 @@ int Editor_Run(const char *project_dir)
             }
             if (frame_number == 140) {
                 Image shot = LoadImageFromScreen();    // TakeScreenshot() ignores directories
+                // raylib 5.5 reads render size x DPI scale; keep the real framebuffer (bottom-left).
+                int shot_w = GetRenderWidth(), shot_h = GetRenderHeight();
+                if (shot.width > shot_w || shot.height > shot_h) ImageCrop(&shot, (Rectangle){ 0, (float)(shot.height - shot_h), (float)shot_w, (float)shot_h });
                 ExportImage(shot, autotest);
                 UnloadImage(shot);
 

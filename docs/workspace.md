@@ -66,10 +66,14 @@ layout lacks stay where they are, floating.
 
 ## Limitations
 
+- The editor runs through XWayland when an X display exists (it sets `XDG_SESSION_TYPE=x11`
+  before opening the window). On native Wayland a window cannot be positioned, so desktop mode
+  cannot work, and GLFW reports monitor sizes unrotated and unscaled (the Steam Deck screen as
+  800x1280) beside logical positions. `VIDEO_WAYLAND=1` keeps native Wayland.
 - Desktop mode depends on the window manager accepting a window larger than one monitor. KDE
   Plasma (X11 and XWayland) keeps windows inside the work area, so the span may be smaller than
   requested (panels excluded); the editor uses the size it actually gets.
-- Multi-monitor behaviour was tested with synthetic monitor configurations
-  (`tst/test_engine.c`) and on a single real display; it has not been verified on a real
-  multi-monitor desk.
+- Multi-monitor behaviour is tested with synthetic monitor configurations (`tst/test_engine.c`)
+  and was verified on a Steam Deck screen (1280x800, 100%) beside a 1920x1080 monitor (125%):
+  under XWayland they are 1600x1000 and 1920x1080 at different heights.
 - A window can be shown on one monitor at a time; there are no separate OS windows.
