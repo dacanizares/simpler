@@ -969,6 +969,46 @@ static uint64_t HashBytes(uint64_t hash, const void *data, size_t size)
 }
 
 // > DESKTOP MODE
+// A normal window rectangle (desktop coordinates) moved and shrunk onto the monitor it overlaps
+// most, or onto the editor's current monitor when it is on none (monitors differ in size, and a
+// saved rectangle can belong to a monitor that is gone). Returns false when it already fits.
+static bool FitOnMonitors(View_Rect rect, View_Rect *out)
+{
+    Layout_Monitor detected[LAYOUT_MAX_MONITORS];
+    int count = DetectMonitors(detected);
+    int best = -1;
+    float best_area = 0;
+    for (int i = 0; i < count; i++) {
+        View_Rect overlap = View_Intersect(rect, detected[i].desktop);
+        float area = overlap.width * overlap.height;
+        if (area > best_area) { best = i; best_area = area; }
+    }
+    if (best < 0) {
+        int current = GetCurrentMonitor();
+        best = current >= 0 && current < count ? current : 0;
+    }
+    if (count == 0) { *out = rect; return false; }
+    *out = Layout_KeepInside(rect, detected[best].desktop);
+    return memcmp(out, &rect, sizeof(View_Rect)) != 0;
+}
+
+// The editor's monitor follows the window: the monitor it is on when desktop mode starts gets
+// the bars, and the windows that lived in the editor window go there with them.
+static void FollowEditorMonitor(void)
+{
+    int current = GetCurrentMonitor();
+    for (int i = 0; i < ED.ws.monitor_count; i++) {
+        Layout_Monitor *m = &ED.ws.monitors[i];
+        if (!m->connected || m->index != current || strcmp(m->id, ED.monitor_id) == 0) continue;
+        for (int w = 0; w < ED.ws.window_count; w++) {
+            Ws_Window *state = &ED.ws.windows[w];
+            if (!state->monitor[0] || strcmp(state->monitor, ED.monitor_id) == 0) Util_CopyString(state->monitor, sizeof(state->monitor), m->id);
+        }
+        Util_CopyString(ED.monitor_id, sizeof(ED.monitor_id), m->id);
+        return;
+    }
+}
+
 // One borderless raylib window covering the enabled monitors. The window manager may grant less
 // (KDE keeps windows inside the work area); regions are computed from the size really granted.
 static void SpanDesktop(void)
@@ -985,9 +1025,21 @@ static void RestoreNormalWindow(void)
     ClearWindowState(FLAG_WINDOW_UNDECORATED);
     View_Rect normal = ED.ws.normal_window;
     if (normal.width >= 320 && normal.height >= 240) {
+        FitOnMonitors(normal, &normal);
         SetWindowSize((int)normal.width, (int)normal.height);
         SetWindowPosition((int)normal.x, (int)normal.y);
     }
+}
+
+// After a monitor change: a normal window left off screen, or larger than the monitor it is now
+// on, is moved onto a connected monitor.
+static void KeepNormalWindowVisible(void)
+{
+    Vector2 position = GetWindowPosition();
+    View_Rect window = { position.x, position.y, (float)GetScreenWidth(), (float)GetScreenHeight() }, fitted;
+    if (IsWindowMinimized() || !FitOnMonitors(window, &fitted)) return;
+    SetWindowSize((int)fitted.width, (int)fitted.height);
+    SetWindowPosition((int)fitted.x, (int)fitted.y);
 }
 
 // Per frame: applies desktop mode changes, notices monitor changes (every 2 s) and keeps the
@@ -1008,6 +1060,7 @@ static void UpdateDesktop(void)
         if (ED.monitor_hash != 0 && hash != ED.monitor_hash) {
             RefreshMonitors();
             if (ED.ws.desktop_mode) SpanDesktop();
+            else                    KeepNormalWindowVisible();
             SetStatus(false, "Monitors changed: %d connected. Windows of missing monitors are shown here until they return.", count);
             MarkWorkspaceDirty();
         }
@@ -1033,6 +1086,7 @@ static void ToggleDesktopMode(void)
     if (!ED.ws.desktop_mode) {
         Vector2 position = GetWindowPosition();
         ED.ws.normal_window = (View_Rect){ position.x, position.y, (float)GetScreenWidth(), (float)GetScreenHeight() };
+        FollowEditorMonitor();
         // Windows keep their place on the editor's monitor.
         for (int i = 0; i < ED.ws.window_count; i++) {
             if (!ED.ws.windows[i].monitor[0]) Util_CopyString(ED.ws.windows[i].monitor, sizeof(ED.ws.windows[i].monitor), ED.monitor_id);
@@ -3851,6 +3905,15 @@ int Editor_Run(const char *project_dir)
 
     int monitor = GetCurrentMonitor();
     Vector2 screen_max = { (float)GetMonitorWidth(monitor), (float)GetMonitorHeight(monitor) };
+    // Small monitors (the Steam Deck's 1280x800): the first window takes 90% of the monitor,
+    // centred, instead of 1600x900. A saved normal window replaces it once the workspace loads.
+    if (screen_max.x > 0 && screen_max.y > 0 && (screen_max.x < 1600 || screen_max.y < 900)) {
+        int width  = (int)FloatMin(1600, screen_max.x * 0.9f);
+        int height = (int)FloatMin(900, screen_max.y * 0.9f);
+        Vector2 origin = GetMonitorPosition(monitor);
+        SetWindowSize(width, height);
+        SetWindowPosition((int)origin.x + ((int)screen_max.x - width) / 2, (int)origin.y + ((int)screen_max.y - height) / 2);
+    }
     if (screen_max.x < 1600) screen_max.x = 1600;
     if (screen_max.y < 900)  screen_max.y = 900;
 
@@ -3990,6 +4053,7 @@ int Editor_Run(const char *project_dir)
             geometry = HashBytes(geometry, ED.ws.monitors[i].layout, strlen(ED.ws.monitors[i].layout));
         }
         if (ED.has_ws) geometry = HashBytes(geometry, &ED.ws.desktop_mode, sizeof(bool));
+        geometry = HashBytes(geometry, ED.monitor_id, strlen(ED.monitor_id));
         if (geometry != ED.geometry_hash) {
             ED.geometry_hash = geometry;
             ApplyAllShapes();

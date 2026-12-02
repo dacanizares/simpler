@@ -44,8 +44,12 @@ autosave never touches them.
 **Desktop mode** (Window menu or Workspace panel) turns the editor into one borderless window
 that covers every monitor marked **Used**. Each monitor is then a region: windows belong to the
 monitor they overlap most and are stored relative to it, so they keep their place when monitors
-are rearranged. The menu bar and status bar stay on the monitor the editor was on.
-Leaving desktop mode restores the normal window's position and size.
+are rearranged. The menu bar and status bar go to the monitor the editor window is on when
+desktop mode starts; windows that belonged to the previous editor monitor go with them.
+Leaving desktop mode restores the normal window's position and size, moved and shrunk onto a
+connected monitor when monitors differ in size or the saved one is gone. On a monitor smaller
+than 1600x900 (the Steam Deck's 1280x800) the first window takes 90% of it. When monitors change
+in normal mode, a window left off screen or larger than its monitor is moved onto one.
 
 Monitors are checked every 2 seconds. When one disappears, its windows are shown on the main
 monitor but keep their assignment and go back when it returns. A new monitor gets a new id

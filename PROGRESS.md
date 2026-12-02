@@ -97,7 +97,16 @@ I/O = A/B, R repeat, M mute, [ ] speed, Ctrl+C copy frame info, 0 reset view, Ct
 - [x] The system cursor is hidden and Broky draws its own each frame (`GUI_DrawCursor`, as in
       Broky's smoke example); the compositor's trim edges use Broky's resize cursor.
 
+## Monitors of different sizes (Steam Deck 1280x800 + 1920x1080)
+
+- [x] Normal window restored onto a connected monitor (moved and shrunk to fit); first window
+      90% of a monitor smaller than 1600x900; window left off screen after a monitor change is
+      moved back; desktop mode puts the bars on the monitor the editor is on now (was: the one
+      it started on). Not verified on screen from the agent sandbox (no X display).
+
 ## Possible follow-ups
+
+- UI scale (F7/F8) is one value for every monitor and is not saved; persist it in the workspace.
 
 - Pause players whose window is fully covered (performance).
 - Keyboard shortcut to dock the focused window into the next free slot.
