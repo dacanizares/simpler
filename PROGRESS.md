@@ -118,6 +118,9 @@ I/O = A/B, R repeat, M mute, [ ] speed, Ctrl+C copy frame info, 0 reset view, Ct
 - [x] Presets: any name (made into a valid id), empty = next free `presetNN` (prefilled in the
       prompt; `video workspace preset save` without a name too); saving an existing name
       updates it; the Window menu lists the first 8 to load, the Workspace panel all that fit.
+- [x] Current preset (`[workspace] preset`): Save preset overwrites it, Save preset as... asks;
+      Rename and Delete (second click confirms) in the Workspace panel;
+      `video workspace preset rename|delete`. Old-format presets (players/) load and delete.
 
 ## Possible follow-ups
 

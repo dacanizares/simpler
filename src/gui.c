@@ -52,6 +52,7 @@ typedef enum {
     EPrompt_NewTimeline,
     EPrompt_Export,
     EPrompt_SavePreset,
+    EPrompt_RenamePreset,       // ED.prompt_target: the preset's current name
     EPrompt_Passkey,            // Before opening ED.pending_root
     EPrompt_PasskeyOld,         // Change passkey: current one...
     EPrompt_PasskeyNew,         // ...then the new one
@@ -95,8 +96,11 @@ typedef enum {
     EAction_NewPlayer,
     EAction_DuplicatePlayer,
     EAction_ToggleWindow,       // action_arg: library, inspector, timeline, panel
-    EAction_SavePreset,
+    EAction_SavePreset,         // Overwrites ED.ws.preset (asks for a name when there is none)
+    EAction_SavePresetAs,
     EAction_LoadPreset,         // action_arg: preset name
+    EAction_RenamePreset,       // action_arg: preset name
+    EAction_DeletePreset,       // action_arg: preset name (after its Delete was confirmed)
     EAction_ReloadWorkspace,
     EAction_ToggleDesktop,
     EAction_ToggleMonitor,      // action_arg: monitor id
@@ -225,6 +229,7 @@ typedef struct {
     char        prompt_target[ID_LEN];
     char        pending_root[PATH_LEN];     // Project waiting for its passkey
     char        old_passkey[256];           // Between the two change-passkey prompts
+    char        confirm_preset[ID_LEN];     // Preset whose Delete was clicked once (asks again)
 
     // Export
     Ffmpeg_Export   export_job;
@@ -1222,6 +1227,18 @@ static void SaveWorkspace(void)
     ED.ws_dirty     = false;
 }
 
+// Snapshots the workspace into the preset `name`, which becomes the current preset.
+static void SavePresetNamed(const char *wanted)
+{
+    char name[ID_LEN];
+    Util_CopyString(name, sizeof(name), wanted);         // `wanted` may be ED.ws.preset itself
+    bool replaced = Workspace_PresetExists(&ED.project, name);
+    Util_CopyString(ED.ws.preset, sizeof(ED.ws.preset), name);
+    SaveWorkspace();
+    if (Workspace_SavePreset(&ED.project, &ED.ws, name)) SetStatus(false, "%s preset '%s'", replaced ? "Updated" : "Saved", name);
+    else SetStatus(true, "Preset: %s", Error_Get());
+}
+
 // > DOCKING
 // Slot under the mouse while a window is dragged: only the small target in the middle of a slot
 // docks, so ordinary moves never snap by accident. Shift disables docking.
@@ -1928,17 +1945,39 @@ static void RunAction(EAction action, Rectangle timeline_area)
         AddWindow(type, rect);
         break;
     }
-    case EAction_SavePreset: {
+    case EAction_SavePreset:
+        // Overwrites the current preset; with none yet it asks for a name like Save as.
+        if (ED.ws.preset[0] != '\0' && Workspace_PresetExists(&ED.project, ED.ws.preset)) {
+            SavePresetNamed(ED.ws.preset);
+            break;
+        }
+        // fallthrough
+    case EAction_SavePresetAs: {
         char suggested[ID_LEN];
         Workspace_NextPresetName(&ED.project, suggested, sizeof(suggested));
         OpenPrompt(EPrompt_SavePreset, "Save the workspace as preset (any name; empty = default):", suggested);
         break;
     }
+    case EAction_RenamePreset:
+        Util_CopyString(ED.prompt_target, sizeof(ED.prompt_target), ED.action_arg);
+        OpenPrompt(EPrompt_RenamePreset, TextFormat("Rename preset '%s' to (any name):", ED.action_arg), ED.action_arg);
+        break;
+    case EAction_DeletePreset:
+        ED.confirm_preset[0] = '\0';
+        if (Workspace_DeletePreset(&ED.project, ED.action_arg)) {
+            if (strcmp(ED.ws.preset, ED.action_arg) == 0) ED.ws.preset[0] = '\0';
+            SaveWorkspace();
+            SetStatus(false, "Deleted preset '%s'", ED.action_arg);
+        } else {
+            SetStatus(true, "Preset: %s", Error_Get());
+        }
+        break;
     case EAction_LoadPreset:
         SaveWorkspace();
         {
             Workspace preset;
             if (!Workspace_LoadPreset(&ED.project, ED.action_arg, &preset)) { SetStatus(true, "Preset: %s", Error_Get()); break; }
+            Util_CopyString(preset.preset, sizeof(preset.preset), ED.action_arg);
             bool saved = Workspace_Save(&preset, ED.ws_dir);
             Workspace_Free(&preset);
             if (!saved) { SetStatus(true, "Preset: %s", Error_Get()); break; }
@@ -2034,14 +2073,23 @@ static void SubmitPrompt(void)
         }
         break;
     case EPrompt_Export: StartExport(value); break;
+    case EPrompt_RenamePreset: {
+        char name[ID_LEN];
+        Workspace_PresetNameFrom(&ED.project, value, name, sizeof(name));
+        if (Workspace_RenamePreset(&ED.project, ED.prompt_target, name)) {
+            if (strcmp(ED.ws.preset, ED.prompt_target) == 0) Util_CopyString(ED.ws.preset, sizeof(ED.ws.preset), name);
+            SaveWorkspace();
+            SetStatus(false, "Renamed preset '%s' to '%s'", ED.prompt_target, name);
+        } else {
+            SetStatus(true, "Preset: %s", Error_Get());
+        }
+        break;
+    }
     case EPrompt_SavePreset: {
         // Any text is accepted: it becomes a valid preset name, and an empty one a default name.
         char name[ID_LEN];
         Workspace_PresetNameFrom(&ED.project, value, name, sizeof(name));
-        bool replaced = Workspace_PresetExists(&ED.project, name);
-        SaveWorkspace();
-        if (Workspace_SavePreset(&ED.project, &ED.ws, name)) SetStatus(false, "%s preset '%s'", replaced ? "Updated" : "Saved", name);
-        else SetStatus(true, "Preset: %s", Error_Get());
+        SavePresetNamed(name);
         break;
     }
     case EPrompt_DeleteTag:
@@ -2138,16 +2186,19 @@ static void Menu_Window(void)
         WindowItem(4, "Inspector", EWs_Inspector);
         WindowItem(5, "3 Compositor", EWs_Timeline);
         WindowItem(6, "Workspace panel", EWs_Panel);
-        MenuItem(7, "Save preset...", EAction_SavePreset);
-        MenuItem(8, "Reload workspace", EAction_ReloadWorkspace);
-        MenuItem(9, ED.ws.desktop_mode ? "Leave desktop mode" : "Desktop mode (all monitors)", EAction_ToggleDesktop);
-        // Saved presets in name order, to load one.
-        int row = 10;
+        MenuItem(7, ED.ws.preset[0] ? TextFormat("Save preset: %s", ED.ws.preset) : "Save preset...", EAction_SavePreset);
+        MenuItem(8, "Save preset as...", EAction_SavePresetAs);
+        MenuItem(9, "Reload workspace", EAction_ReloadWorkspace);
+        MenuItem(10, ED.ws.desktop_mode ? "Leave desktop mode" : "Desktop mode (all monitors)", EAction_ToggleDesktop);
+        // Saved presets in name order, to load one; the current one is green.
+        int row = 11;
         char **names = NULL;
         int count = Workspace_ListPresets(&ED.project, &names);
         GUI_Opt opt = (GUI_Opt){ .colors = GUI_OverlayColors(), .font = EDITOR_FONT };
         for (int i = 0; i < count && i < WINDOW_MENU_PRESETS; i++, row++) {
-            if (GUI_Button(GUI_MakeBoxEx(GUI_GridAt(-1, row), opt), TextFormat("Load preset: %s", names[i]), NULL)) {
+            GUI_Opt item_opt = opt;
+            if (strcmp(names[i], ED.ws.preset) == 0) item_opt.colors = EGUI_ThemeColor_Green;
+            if (GUI_Button(GUI_MakeBoxEx(GUI_GridAt(-1, row), item_opt), TextFormat("Load preset: %s", names[i]), NULL)) {
                 ED.action = EAction_LoadPreset;
                 Util_CopyString(ED.action_arg, sizeof(ED.action_arg), names[i]);
             }
@@ -3243,10 +3294,11 @@ static void DrawWorkspacePanel(Rectangle area)
 
     Rectangle buttons = TakeTop(&area, row);
     GUI_GridReset(buttons);
-    GUI_GridForXY(buttons.width / 3.0f, buttons.height, 0);
-    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "New player", NULL))  ED.action = EAction_NewPlayer;
-    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Save preset", NULL)) ED.action = EAction_SavePreset;
-    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Reload", NULL))      ED.action = EAction_ReloadWorkspace;
+    GUI_GridForXY(buttons.width / 4.0f, buttons.height, 0);
+    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "New player", NULL))   ED.action = EAction_NewPlayer;
+    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Save preset", NULL))  ED.action = EAction_SavePreset;
+    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Save as...", NULL))   ED.action = EAction_SavePresetAs;
+    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Reload", NULL))       ED.action = EAction_ReloadWorkspace;
     Rectangle options = TakeTop(&area, row);
     const char *restore = ED.ws.restore_playback ? "Resume playing players on open: ON" : "Resume playing players on open: OFF";
     if (GUI_Button(GUI_MakeBoxColor(options, ED.ws.restore_playback ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray), restore, NULL)) {
@@ -3288,15 +3340,38 @@ static void DrawWorkspacePanel(Rectangle area)
         BeginScissorModeRect(area);
     }
 
-    Label("PRESETS", (Vector2){ area.x + 4, area.y }, colors.tx_color_1, 0.7f);
+    Label(ED.ws.preset[0] ? TextFormat("PRESETS  (current: %s; Save preset overwrites it)", ED.ws.preset) : "PRESETS  (none current: Save preset asks for a name)",
+          (Vector2){ area.x + 4, area.y }, colors.tx_color_1, 0.7f);
     TakeTop(&area, row * 0.8f);
     char **names = NULL;
     int count = Workspace_ListPresets(&ED.project, &names);
+    // One row per preset: Load (wide), Rename, Delete. Delete asks for a second click.
     for (int i = 0; i < count && area.height >= row; i++) {
         Rectangle item = TakeTop(&area, row);
-        if (GUI_Button(GUI_MakeBox(item), TextFormat("Load: %s", names[i]), NULL)) {
+        float small = FloatMin(item.width * 0.22f, 130 * Scale());
+        Rectangle load   = { item.x, item.y, item.width - 2 * small, item.height };
+        Rectangle rename = { load.x + load.width, item.y, small, item.height };
+        Rectangle remove = { rename.x + small, item.y, small, item.height };
+        bool confirming = strcmp(ED.confirm_preset, names[i]) == 0;
+        bool current = strcmp(names[i], ED.ws.preset) == 0;
+        if (GUI_Button(GUI_MakeBoxColor(load, current ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray), TextFormat("Load: %s", names[i]), NULL)) {
             ED.action = EAction_LoadPreset;
             Util_CopyString(ED.action_arg, sizeof(ED.action_arg), names[i]);
+            ED.confirm_preset[0] = '\0';
+        }
+        if (GUI_Button(GUI_MakeBox(rename), "Rename", NULL)) {
+            ED.action = EAction_RenamePreset;
+            Util_CopyString(ED.action_arg, sizeof(ED.action_arg), names[i]);
+            ED.confirm_preset[0] = '\0';
+        }
+        if (GUI_Button(GUI_MakeBoxColor(remove, confirming ? EGUI_ThemeColor_Red : EGUI_ThemeColor_Gray), confirming ? "Sure?" : "Delete", NULL)) {
+            if (confirming) {
+                ED.action = EAction_DeletePreset;
+                Util_CopyString(ED.action_arg, sizeof(ED.action_arg), names[i]);
+            } else {
+                Util_CopyString(ED.confirm_preset, sizeof(ED.confirm_preset), names[i]);
+                SetStatus(false, "Click 'Sure?' to delete preset '%s'", names[i]);
+            }
         }
         BeginScissorModeRect(area);
     }

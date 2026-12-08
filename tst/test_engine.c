@@ -535,6 +535,13 @@ static void TestSourcesAndWorkspace(const char *work_dir)
     CHECK(Util_IsValidId(preset_name), "unsafe text becomes a safe name (%s)", preset_name);
     CHECK(Workspace_PresetExists(&project, "editing") && Workspace_PresetExists(&project, "preset01") && !Workspace_PresetExists(&project, "nope"),
           "preset exists");
+    CHECK(Workspace_RenamePreset(&project, "preset01", "review") && Workspace_PresetExists(&project, "review") && !Workspace_PresetExists(&project, "preset01"),
+          "rename preset");
+    CHECK(!Workspace_RenamePreset(&project, "review", "editing"), "rename refuses a name in use: %s", Error_Get());
+    CHECK(!Workspace_RenamePreset(&project, "review", "../x") && Workspace_PresetExists(&project, "review"), "rename refuses an invalid name");
+    CHECK(Workspace_DeletePreset(&project, "review") && !Workspace_PresetExists(&project, "review"), "delete preset");
+    CHECK(!Workspace_DeletePreset(&project, "review"), "deleting a missing preset fails: %s", Error_Get());
+    CHECK(Workspace_PresetExists(&project, "editing"), "other presets are kept");
     Workspace_Free(&preset);
 
     // External edit changes the signature; validation reports missing media and bad ranges.

@@ -24,6 +24,7 @@ normal_x=100
 normal_y=80
 normal_width=1600
 normal_height=900
+preset=editing
 
 [monitor.monitor01]
 name=DP-3
@@ -41,6 +42,7 @@ height=1440
 | `desktop_mode` | false | One window over all used monitors ([workspace.md](workspace.md#desktop-mode)) |
 | `restore_playback` | false | Players that were playing start again on open |
 | `normal_x/y/width/height` | none | Editor window geometry in normal mode (desktop pixels) |
+| `preset` | empty | Current preset: the last one loaded or saved; **Save preset** overwrites it |
 
 `[monitor.<id>]`: `name` as the OS reports it, `layout` (default `free`), `enabled` (used in
 desktop mode, default true), and the last known desktop geometry `x y width height`. Monitors

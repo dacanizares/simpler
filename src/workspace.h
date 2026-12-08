@@ -73,6 +73,7 @@ typedef struct {
     bool            desktop_mode;
     bool            restore_playback;   // Resume players that were playing when saved
     View_Rect       normal_window;      // Desktop geometry of the normal window (0 size: default)
+    char            preset[ID_LEN];     // Preset last loaded or saved ("" = none): Save overwrites it
 
     Layout_Monitor  monitors[LAYOUT_MAX_MONITORS];
     int             monitor_count;
@@ -114,6 +115,11 @@ void        Workspace_PresetNameFrom(const Project *project, const char *text, c
 bool        Workspace_PresetExists(const Project *project, const char *name);
 bool        Workspace_SavePreset(const Project *project, const Workspace *ws, const char *name);
 bool        Workspace_LoadPreset(const Project *project, const char *name, Workspace *out);
+// Removes the preset's workspace files (active.ini, windows/, legacy players/) and its folders
+// when they are left empty; other files in the folder are not touched.
+bool        Workspace_DeletePreset(const Project *project, const char *name);
+// Renames the preset folder; the new name must be a valid id not used by another preset.
+bool        Workspace_RenamePreset(const Project *project, const char *name, const char *new_name);
 
 Ws_Window  *Workspace_Find(Workspace *ws, const char *id);
 Ws_Window  *Workspace_Add(Workspace *ws, EWs_Type type, const char *wanted_id);

@@ -2,6 +2,7 @@
 #include "ini.h"
 
 #include <dirent.h>
+#include <errno.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -295,6 +296,9 @@ bool Workspace_Load(Workspace *ws, const char *dir, const char *layouts_dir)
     ws->normal_window.y      = GetFloatOr(&ini, "workspace", "normal_y", 0);
     ws->normal_window.width  = GetFloatOr(&ini, "workspace", "normal_width", 0);
     ws->normal_window.height = GetFloatOr(&ini, "workspace", "normal_height", 0);
+    const char *preset       = Ini_GetOr(&ini, "workspace", "preset", "");
+    if (preset[0] != '\0' && !Util_IsValidId(preset)) AddIssue(&ws->issues, "%s: invalid preset name '%s'", path, preset);
+    else Util_CopyString(ws->preset, sizeof(ws->preset), preset);
 
     for (int i = 0; i < ini.count && ws->monitor_count < LAYOUT_MAX_MONITORS; i++) {
         const Ini_Line *line = &ini.lines[i];
@@ -451,6 +455,7 @@ bool Workspace_Save(const Workspace *ws, const char *dir)
     SetFloat(&ini, "workspace", "normal_y", ws->normal_window.y);
     SetFloat(&ini, "workspace", "normal_width", ws->normal_window.width);
     SetFloat(&ini, "workspace", "normal_height", ws->normal_window.height);
+    Ini_Set(&ini, "workspace", "preset", ws->preset);
     for (int i = 0; i < ws->monitor_count; i++) {
         const Layout_Monitor *monitor = &ws->monitors[i];
         char section[ID_LEN + 16];
@@ -591,6 +596,76 @@ bool Workspace_LoadPreset(const Project *project, const char *name, Workspace *o
     }
     Workspace_LayoutsDir(project, layouts, sizeof(layouts));
     return Workspace_Load(out, dir, layouts);
+}
+
+// Keeps [workspace] preset of the active workspace pointing at a renamed or deleted preset.
+static void UpdateActivePreset(const Project *project, const char *name, const char *new_name)
+{
+    char dir[PATH_LEN], path[PATH_LEN];
+    Workspace_Dir(project, dir, sizeof(dir));
+    Util_JoinPath(path, sizeof(path), dir, WORKSPACE_FILE);
+    if (!Util_FileExists(path)) return;
+    Ini ini;
+    if (!Ini_Load(&ini, path)) return;
+    if (strcmp(Ini_GetOr(&ini, "workspace", "preset", ""), name) == 0) {
+        Ini_Set(&ini, "workspace", "preset", new_name);
+        Ini_Save(&ini, path);
+    }
+    Ini_Free(&ini);
+}
+
+static void RemoveIniFiles(const char *folder)
+{
+    char **names = NULL;
+    int count = Util_ListFiles(folder, ".ini", &names);
+    for (int i = 0; i < count; i++) {
+        char path[PATH_LEN];
+        Util_JoinPath(path, sizeof(path), folder, names[i]);
+        Util_RemoveFile(path);
+    }
+    Util_FreeList(names, count);
+    rmdir(folder);                          // Only succeeds when the folder is empty
+}
+
+bool Workspace_DeletePreset(const Project *project, const char *name)
+{
+    char dir[PATH_LEN], path[PATH_LEN];
+    if (!Workspace_PresetDir(project, name, dir, sizeof(dir))) return false;
+    if (!Workspace_PresetExists(project, name)) {
+        Error_Set("no preset '%s'", name);
+        return false;
+    }
+    Util_JoinPath(path, sizeof(path), dir, WINDOWS_DIR);
+    RemoveIniFiles(path);
+    Util_JoinPath(path, sizeof(path), dir, LEGACY_PLAYERS_DIR);
+    RemoveIniFiles(path);
+    Util_JoinPath(path, sizeof(path), dir, WORKSPACE_FILE);
+    if (!Util_RemoveFile(path)) return false;
+    rmdir(dir);
+    UpdateActivePreset(project, name, "");
+    return true;
+}
+
+bool Workspace_RenamePreset(const Project *project, const char *name, const char *new_name)
+{
+    char dir[PATH_LEN], new_dir[PATH_LEN];
+    if (!Workspace_PresetDir(project, name, dir, sizeof(dir))) return false;
+    if (!Workspace_PresetDir(project, new_name, new_dir, sizeof(new_dir))) return false;
+    if (!Workspace_PresetExists(project, name)) {
+        Error_Set("no preset '%s'", name);
+        return false;
+    }
+    if (strcmp(name, new_name) == 0) return true;
+    if (Util_DirExists(new_dir) || Util_FileExists(new_dir)) {
+        Error_Set("a preset named '%s' already exists", new_name);
+        return false;
+    }
+    if (rename(dir, new_dir) != 0) {
+        Error_Set("cannot rename preset '%s': %s", name, strerror(errno));
+        return false;
+    }
+    UpdateActivePreset(project, name, new_name);
+    return true;
 }
 // < PRESETS
 

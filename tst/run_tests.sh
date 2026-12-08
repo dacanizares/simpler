@@ -375,6 +375,22 @@ check "preset list" sh -c "'$V' workspace preset list | grep -q '^analysis$'"
 check "preset saved without a name gets a default one" sh -c "'$V' workspace preset save | grep -q '^saved preset preset01$'"
 check "several presets are listed" sh -c "'$V' workspace preset save review >/dev/null && [ \"\$('$V' workspace preset list | tr '\\n' ' ')\" = 'analysis preset01 review ' ]"
 expect_code 1 "preset name must be an id" "$V" workspace preset save "../x"
+check "saved preset becomes the current one" sh -c "'$V' workspace show | grep -q '^preset=review$'"
+expect_code 0 "rename preset" "$V" workspace preset rename review final
+check "renaming the current preset follows it" sh -c "'$V' workspace show | grep -q '^preset=final$'"
+expect_code 1 "rename to a name in use refused" "$V" workspace preset rename final analysis
+expect_code 0 "load preset makes it current" "$V" workspace preset load preset01
+check "loaded preset is current" sh -c "'$V' workspace show | grep -q '^preset=preset01$'"
+expect_code 0 "delete preset" "$V" workspace preset delete preset01
+check "deleting the current preset clears it" sh -c "'$V' workspace show | grep -q '^preset=$'"
+check "presets after rename and delete" sh -c "[ \"\$('$V' workspace preset list | tr '\\n' ' ')\" = 'analysis final ' ]"
+check "deleted preset folder is gone" test ! -e workspace/presets/preset01
+mkdir -p workspace/presets/old/players
+printf '[workspace]\nname=Old\n' > workspace/presets/old/active.ini
+printf '[player]\nid=player001\nsource_type=media\nsource=cam_one\n' > workspace/presets/old/players/player001.ini
+check "preset in the old players/ format loads" sh -c "'$V' workspace preset load old | grep -q loaded && '$V' workspace show | grep -q 'player001 .*source=media:cam_one'"
+expect_code 0 "delete a preset in the old format" "$V" workspace preset delete old
+check "old-format preset folder is gone" test ! -e workspace/presets/old
 printf '[player]\nsource_type=media\nsource=ghost\n' > workspace/windows/ghost.ini
 expect_code 3 "validate reports a player with an unknown source" "$V" workspace validate
 check "invalid player is kept, not dropped" sh -c "'$V' workspace show | grep -q 'ghost'"
