@@ -36,6 +36,12 @@ static const char *USAGE =
     "media thumb ID [TIME] [OUT.png]      extract a thumbnail (cached in cache/)\n"
     "\n"
     "tag list                             project tags and how many media use each\n"
+    "album create ID [--name NAME]        an ordered collection of media (album, folder)\n"
+    "album list | show ID | delete ID     delete keeps the media\n"
+    "album add ID MEDIA...                append media to the album\n"
+    "album remove ID POS | move ID FROM TO\n"
+    "album rename ID NAME | position ID POS   POS among the albums (1 = first)\n"
+    "\n"
     "tag create ID [--name NAME]\n"
     "tag rename ID NAME\n"
     "tag delete ID [--force]              --force also takes it off every media\n"
@@ -364,6 +370,69 @@ static int CmdMedia(Project *project, Args *args)
 // < MEDIA
 
 // > TAGS
+#define ALBUM_USAGE "album create ID [--name NAME] | list | show ID | add ID MEDIA... | remove ID POS | move ID FROM TO | rename ID NAME | position ID POS | delete ID"
+
+static void PrintAlbum(Project *project, const Album *album)
+{
+    printf("album %s \"%s\": %d item(s)\n", album->id, album->name, album->item_count);
+    for (int i = 0; i < album->item_count; i++) {
+        Media *media = Media_Find(project, album->items[i]);
+        char duration[32];
+        FormatTime(duration, sizeof(duration), media != NULL ? media->duration_ms : 0);
+        printf("%4d  %-20s %s%s\n", i + 1, album->items[i], duration, media == NULL ? "  UNKNOWN MEDIA" : media->has_video ? "" : "  audio");
+    }
+}
+
+static int CmdAlbum(Project *project, Args *args)
+{
+    if (args->count < 1) return Usage(ALBUM_USAGE);
+    const char *sub = args->items[0];
+    Args rest = { args->count - 1, args->items + 1 };
+    if (strcmp(sub, "list") == 0) {
+        for (int i = 0; i < project->album_count; i++) {
+            printf("%-16s %3d item(s)  %s\n", project->albums[i].id, project->albums[i].item_count, project->albums[i].name);
+        }
+        return CLI_OK;
+    }
+    if (strcmp(sub, "create") == 0) {
+        const char *name = TakeOption(&rest, "--name", true);
+        if (HasUnknownOption(&rest) || rest.count != 1) return Usage(ALBUM_USAGE);
+        if (!Album_Create(project, rest.items[0], name)) return FailEngine();
+        printf("created album '%s'\n", rest.items[0]);
+        return CLI_OK;
+    }
+    if (rest.count < 1) return Usage(ALBUM_USAGE);
+    const char *id = rest.items[0];
+    int a = 0, b = 0;
+    bool ok = true;
+    if (strcmp(sub, "show") == 0 && rest.count == 1) {
+        ok = Album_Find(project, id) != NULL;
+        if (!ok) Error_Set("album '%s' not found", id);
+    } else if (strcmp(sub, "delete") == 0 && rest.count == 1) {
+        if (!Album_Delete(project, id)) return FailEngine();
+        printf("deleted album '%s' (its media stay in the library)\n", id);
+        return CLI_OK;
+    } else if (strcmp(sub, "add") == 0 && rest.count >= 2) {
+        for (int i = 1; i < rest.count && ok; i++) ok = Album_Add(project, id, rest.items[i]);
+    } else if (strcmp(sub, "remove") == 0 && rest.count == 2) {
+        if (!ParsePosition(rest.items[1], &a)) return CLI_USAGE;
+        ok = Album_RemoveItem(project, id, a);
+    } else if (strcmp(sub, "move") == 0 && rest.count == 3) {
+        if (!ParsePosition(rest.items[1], &a) || !ParsePosition(rest.items[2], &b)) return CLI_USAGE;
+        ok = Album_MoveItem(project, id, a, b);
+    } else if (strcmp(sub, "rename") == 0 && rest.count == 2) {
+        ok = Album_Rename(project, id, rest.items[1]);
+    } else if (strcmp(sub, "position") == 0 && rest.count == 2) {
+        if (!ParsePosition(rest.items[1], &a)) return CLI_USAGE;
+        ok = Album_MoveAlbum(project, id, a);
+    } else {
+        return Usage(ALBUM_USAGE);
+    }
+    if (!ok) return FailEngine();
+    PrintAlbum(project, Album_Find(project, id));
+    return CLI_OK;
+}
+
 static int CmdTag(Project *project, Args *args)
 {
     if (args->count < 1) return Usage("tag list|create|rename|delete ...");
@@ -1181,6 +1250,7 @@ int Cli_Run(int argc, char **argv)
 
     bool known = is_project || strcmp(command, "import") == 0 || strcmp(command, "media") == 0 ||
                  strcmp(command, "tag") == 0 || strcmp(command, "block") == 0 || strcmp(command, "timeline") == 0 || strcmp(command, "export") == 0 ||
+                 strcmp(command, "album") == 0 ||
                  strcmp(command, "frame") == 0 || strcmp(command, "workspace") == 0;
     if (!known) {
         fprintf(stderr, "video: unknown command '%s' (try 'video help')\n", command);
@@ -1204,6 +1274,7 @@ int Cli_Run(int argc, char **argv)
     else if (strcmp(command, "import") == 0)    code = CmdImport(&project, &rest);
     else if (strcmp(command, "media") == 0)     code = CmdMedia(&project, &rest);
     else if (strcmp(command, "tag") == 0)       code = CmdTag(&project, &rest);
+    else if (strcmp(command, "album") == 0)     code = CmdAlbum(&project, &rest);
     else if (strcmp(command, "block") == 0)     code = CmdBlock(&project, &rest);
     else if (strcmp(command, "timeline") == 0)  code = CmdTimeline(&project, &rest);
     else if (strcmp(command, "export") == 0)    code = CmdExport(&project, &rest);

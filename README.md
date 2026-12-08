@@ -106,6 +106,13 @@ next time ([docs/workspace.md](docs/workspace.md)).
   project. The 1 Media menu lists every media; the inspector can **Replace file** (a better encode;
   blocks keep their times), **Rename id**, **Move / rename file** and **Reimport**; **Find missing**
   relinks files moved inside the project.
+- **Albums**: in the media inspector, **New album** and one toggle per album add or take out the
+  selected media; the media list has **All media** and one button per album (album order).
+- **Minimal audio player**: Window > Minimal audio player hides the editor windows and shows
+  albums (Up/Down order them, New album), the chosen album's items (click plays, Up/Down/Out) or
+  every audio file (**+ album** adds to the last album chosen), and a transport (previous, play,
+  next, Repeat/Once, volume, seek bar). It plays the list in order. `Space`, `←`/`→`, `↑`/`↓`.
+  **Editor** goes back. Saved as `minimal` in `workspace/active.ini`.
 - **Windows** menu: every window front to back, a click brings it to the front; **Reorder and edit
   windows...** opens the Windows manager (Front/Up/Down/Back and each window's properties).
 - **Players**: up to 10, each with its own source, volume, mute, speed and A/B repeat. Every video and

@@ -14,6 +14,8 @@ my-video/
     scene01.ini
   timelines/            one INI per timeline
     main.ini
+  albums/               ordered collections of media (created with the first album)
+    trip.ini
   cache/                generated (thumbnails, export log); safe to delete
   export/               default export location
   .gitignore            ignores cache/ and export/
@@ -227,6 +229,24 @@ volume=0.6
 All `[export]` keys are optional. `max_inputs` and `memory_limit_mb` are only written when they
 differ from the default (or were already in the file).
 
+## albums/*.ini
+
+```ini
+[album]
+name=Road trip
+order=1
+
+[items]
+0001=song_one
+0002=song_two
+```
+
+An album is an ordered list of media IDs, like a folder or a music album. Its ID is the file
+name without `.ini`. `order` places it among the albums (lower first, then by ID). `[items]` keys
+are numbers, played in ascending order and renumbered on save, like a timeline `[sequence]`; a
+media can be in any number of albums, more than once. Deleting an album never touches its media.
+A media in an album cannot be removed from the library; renaming a media updates the albums.
+
 ## Validation
 
 `video project validate` (exit code 3 when problems are found) reports:
@@ -237,6 +257,7 @@ differ from the default (or were already in the file).
 - media tagged with a tag that is not in `project.ini [tags]`,
 - blocks with unknown media, negative or reversed ranges, or ranges past the media end,
 - timeline entries that reference unknown blocks,
+- album items that reference unknown media,
 - invalid export settings, and a `default_timeline` that does not exist.
 
 Export refuses timelines with any of these problems in their entries.

@@ -80,6 +80,17 @@ Media IDs are derived from file names (`My Camera 01.MP4` → `my_camera_01`) an
 | `block from-range TYPE ID A B [--name NAME]` | Blocks from the range `[A, B)` of a `media`, `block` or `timeline` (times of that source): one block, or one per timeline entry crossed. The source does not change. IDs `<base>_ab` |
 | `block delete ID [--force]` | Delete the definition. Refused while timelines use it; `--force` also removes those entries |
 
+## Albums
+
+| Command | Effect |
+|---|---|
+| `album create ID [--name NAME]` | New album (an ordered collection of media), placed after the others |
+| `album list` / `album show ID` | Albums in their order / one album's items |
+| `album add ID MEDIA...` | Append media to the album |
+| `album remove ID POS` / `album move ID FROM TO` | Take an item out / reorder (1-based) |
+| `album rename ID NAME` / `album position ID POS` | Display name / place among the albums (1 = first) |
+| `album delete ID` | Delete the album file; its media stay |
+
 ## Timelines
 
 | Command | Description |

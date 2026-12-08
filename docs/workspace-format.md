@@ -41,6 +41,7 @@ height=1440
 | `name` | Workspace | Display name |
 | `desktop_mode` | false | One window over all used monitors ([workspace.md](workspace.md#desktop-mode)) |
 | `restore_playback` | false | Players that were playing start again on open |
+| `minimal` | false | Open the minimal audio player (albums and a music player) instead of the editor windows |
 | `normal_x/y/width/height` | none | Editor window geometry in normal mode (desktop pixels) |
 | `preset` | empty | Current preset: the last one loaded or saved; **Save preset** overwrites it |
 

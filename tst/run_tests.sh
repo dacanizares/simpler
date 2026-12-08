@@ -494,6 +494,23 @@ expect_code 0 "an empty track is removed" "$V" -C "$T" timeline track main remov
 check "a removed track leaves no section" sh -c "! grep -q 'track.over' '$T/timelines/main.ini' && grep -q '^tracks=main,music$' '$T/timelines/main.ini'"
 expect_code 0 "layered project validates" "$V" -C "$T" project validate
 
+echo "# albums"
+expect_code 0 "create an album" "$V" -C "$T" album create trip --name "Road trip"
+expect_code 0 "add media to an album" "$V" -C "$T" album add trip song red blue
+expect_code 1 "adding unknown media is refused" "$V" -C "$T" album add trip nothing
+expect_code 0 "reorder an album" "$V" -C "$T" album move trip 3 1
+check "album items in the new order" sh -c "grep -q '^0001=blue$' '$T/albums/trip.ini' && grep -q '^0002=song$' '$T/albums/trip.ini' && grep -q '^0003=red$' '$T/albums/trip.ini'"
+expect_code 0 "a second album" "$V" -C "$T" album create chill
+expect_code 0 "move the second album first" "$V" -C "$T" album position chill 1
+check "albums listed in their order" sh -c "[ \"\$('$V' -C '$T' album list | awk '{print \$1}' | tr '\n' ' ')\" = 'chill trip ' ]"
+expect_code 1 "media in an album cannot be removed" "$V" -C "$T" media remove blue
+expect_code 0 "rename a media in an album" "$V" -C "$T" media rename song tune
+check "albums follow a renamed media" grep -q "^0002=tune$" "$T/albums/trip.ini"
+expect_code 0 "remove an album item" "$V" -C "$T" album remove trip 1
+expect_code 0 "delete an album" "$V" -C "$T" album delete chill
+check "deleting an album keeps its media" sh -c "test ! -e '$T/albums/chill.ini' && '$V' -C '$T' media list | grep -q '^tune '"
+expect_code 0 "project with albums validates" "$V" -C "$T" project validate
+
 echo "# cancellation"
 "$V" timeline create long >/dev/null
 for i in 1 2 3 4 5 6 7 8; do "$V" timeline append long intro scene01 scene02 >/dev/null; done

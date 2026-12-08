@@ -292,6 +292,7 @@ bool Workspace_Load(Workspace *ws, const char *dir, const char *layouts_dir)
     Util_CopyString(ws->name, sizeof(ws->name), Ini_GetOr(&ini, "workspace", "name", "Workspace"));
     ws->desktop_mode         = ParseBool(Ini_Get(&ini, "workspace", "desktop_mode"), false);
     ws->restore_playback     = ParseBool(Ini_Get(&ini, "workspace", "restore_playback"), false);
+    ws->minimal              = ParseBool(Ini_Get(&ini, "workspace", "minimal"), false);
     ws->normal_window.x      = GetFloatOr(&ini, "workspace", "normal_x", 0);
     ws->normal_window.y      = GetFloatOr(&ini, "workspace", "normal_y", 0);
     ws->normal_window.width  = GetFloatOr(&ini, "workspace", "normal_width", 0);
@@ -451,6 +452,7 @@ bool Workspace_Save(const Workspace *ws, const char *dir)
     Ini_Set(&ini, "workspace", "name", ws->name);
     SetBool(&ini, "workspace", "desktop_mode", ws->desktop_mode);
     SetBool(&ini, "workspace", "restore_playback", ws->restore_playback);
+    SetBool(&ini, "workspace", "minimal", ws->minimal);
     SetFloat(&ini, "workspace", "normal_x", ws->normal_window.x);
     SetFloat(&ini, "workspace", "normal_y", ws->normal_window.y);
     SetFloat(&ini, "workspace", "normal_width", ws->normal_window.width);

@@ -2,6 +2,7 @@
 #include "ini.h"
 #include "project.h"
 
+#include "album.h"
 #include "block.h"
 
 #include <dirent.h>
@@ -302,6 +303,10 @@ bool Media_Remove(Project *project, const char *id)
         Error_Set("media '%s' is used by %d block(s); delete those blocks first", id, users);
         return false;
     }
+    if (Album_UseCount(project, id) > 0) {
+        Error_Set("media '%s' is in %d album place(s); take it out of those albums first", id, Album_UseCount(project, id));
+        return false;
+    }
     if (!Util_RemoveFile(media->ini_path)) return false;
     int index = (int)(media - project->media);
     memmove(&project->media[index], &project->media[index + 1], (size_t)(project->media_count - index - 1) * sizeof(Media));
@@ -462,6 +467,7 @@ bool Media_Rename(Project *project, const char *id, const char *new_id)
         Util_CopyString(block->media_id, sizeof(block->media_id), new_id);
         ok = Block_Save(project, block);
     }
+    if (ok) ok = Album_RenameMedia(project, id, new_id);
     if (ok) ok = Util_RemoveFile(old_ini);
     return ok;
 }

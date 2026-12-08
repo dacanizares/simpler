@@ -2,9 +2,10 @@
 // A project is a directory. The filesystem is the source of truth; this struct
 // is just a cache of it that can be thrown away and reloaded at any time.
 //
-//   project.ini  media/*.ini  blocks/*.ini  timelines/*.ini  cache/  export/
+//   project.ini  media/*.ini  blocks/*.ini  timelines/*.ini  albums/*.ini  cache/  export/
 
 #include <stdbool.h>
+#include "album.h"
 #include "block.h"
 #include "media.h"
 #include "tag.h"
@@ -27,6 +28,10 @@ struct Project {
     Timeline    *timelines;
     int         timeline_count;
     int         timeline_cap;
+
+    Album       *albums;                // Sorted by order
+    int         album_count;
+    int         album_cap;
 
     Tag         *tags;                  // project.ini [tags], in file order
     int         tag_count;

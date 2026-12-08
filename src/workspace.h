@@ -73,6 +73,7 @@ typedef struct {
     char            name[NAME_LEN];
     bool            desktop_mode;
     bool            restore_playback;   // Resume players that were playing when saved
+    bool            minimal;            // Minimal audio player instead of the editor windows
     View_Rect       normal_window;      // Desktop geometry of the normal window (0 size: default)
     char            preset[ID_LEN];     // Preset last loaded or saved ("" = none): Save overwrites it
 

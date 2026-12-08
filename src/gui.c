@@ -126,7 +126,10 @@ typedef enum {
     EAction_FillSlots,          // action_arg: monitor id
     EAction_ChangePasskey,
     EAction_CreateTag,          // name in field_tag
-    EAction_ToggleTag,          // action_arg: tag id, on the selected media
+    EAction_ToggleTag,
+    EAction_CreateAlbum,        // Name in ED.field_album; the selected media goes in (editor)
+    EAction_ToggleAlbum,        // action_arg: album id; adds / removes the selected media
+    EAction_ToggleMinimal,          // action_arg: tag id, on the selected media
     EAction_DeleteTag
 } EAction;
 
@@ -247,6 +250,18 @@ typedef struct {
     char        field_fps[32];
     char        field_crf[8];
     char        field_tag[NAME_LEN];
+    char        field_album[NAME_LEN];
+    char        library_album[ID_LEN];      // Album shown in the media list ("" = all media)
+
+    // Minimal audio player (ED.ws.minimal)
+    Player      *music;
+    char        music_album[ID_LEN];        // List shown: an album, or "" = every audio-only media
+    char        music_target[ID_LEN];       // Last album chosen: "+ album" in the All list adds there
+    char        music_media[ID_LEN];        // What plays
+    int         music_index;                // Its position in the list
+    bool        music_repeat;
+    float       music_volume;
+    float       music_scroll;
 
     // Prompt dialog
     EPrompt     prompt;
@@ -1722,6 +1737,9 @@ static bool OpenUnlockedProject(const char *root)
     if (ED.has_project) {
         SaveWorkspace();
         CloseAllWindows();
+        if (ED.music != NULL) Player_Destroy(ED.music);
+        ED.music = NULL;
+        ED.music_album[0] = ED.music_target[0] = ED.music_media[0] = ED.library_album[0] = '\0';
         Project_Free(&ED.project);
     }
     ED.project          = project;
@@ -1899,6 +1917,40 @@ static void ActionCreateTag(void)
     else SetStatus(false, "Created tag '%s'", trimmed);
 }
 
+// A new album; in the editor the selected media goes in, in the minimal player it opens.
+static void ActionCreateAlbum(void)
+{
+    char name[NAME_LEN], id[ID_LEN];
+    Util_CopyString(name, sizeof(name), ED.field_album);
+    char *trimmed = Util_Trim(name);
+    if (trimmed[0] == '\0') { SetStatus(true, "Type an album name first"); return; }
+    Util_MakeIdFrom(id, sizeof(id), trimmed);
+    if (!Album_Create(&ED.project, id, trimmed)) { SetStatus(true, "New album: %s", Error_Get()); return; }
+    ED.field_album[0] = '\0';
+    GUI_CTX.temp->control_focus_ptr = NULL;
+    AfterEdit();
+    Media *media = SelectedMedia();
+    if (!ED.ws.minimal && media != NULL && Album_Add(&ED.project, id, media->id)) SetStatus(false, "Created album '%s' with %s", trimmed, media->id);
+    else SetStatus(false, "Created album '%s'", trimmed);
+    if (ED.ws.minimal) {
+        Util_CopyString(ED.music_album, sizeof(ED.music_album), id);
+        Util_CopyString(ED.music_target, sizeof(ED.music_target), id);
+    }
+}
+
+static void ActionToggleAlbum(void)
+{
+    Media *media = SelectedMedia();
+    Album *album = Album_Find(&ED.project, ED.action_arg);
+    if (media == NULL || album == NULL) return;
+    int at = -1;
+    for (int i = 0; i < album->item_count && at < 0; i++) if (strcmp(album->items[i], media->id) == 0) at = i;
+    bool ok = at >= 0 ? Album_RemoveItem(&ED.project, album->id, at) : Album_Add(&ED.project, album->id, media->id);
+    if (!ok) { SetStatus(true, "%s", Error_Get()); return; }
+    AfterEdit();
+    SetStatus(false, at >= 0 ? "Took %s out of album '%s'" : "Added %s to album '%s'", media->id, album->name);
+}
+
 static void ActionToggleTag(void)
 {
     Media *media = SelectedMedia();
@@ -2051,6 +2103,18 @@ static void RunAction(EAction action, Rectangle timeline_area)
     case EAction_ChangePasskey:     OpenPrompt(EPrompt_PasskeyOld, "Current passkey:", ""); break;
     case EAction_CreateTag:         ActionCreateTag(); break;
     case EAction_ToggleTag:         ActionToggleTag(); break;
+    case EAction_CreateAlbum:       ActionCreateAlbum(); break;
+    case EAction_ToggleAlbum:       ActionToggleAlbum(); break;
+    case EAction_ToggleMinimal:
+        ED.ws.minimal = !ED.ws.minimal;
+        // The editor's players stop while the music player is in front, and the reverse.
+        for (int i = 0; i < GUI_MAX_OPEN_WINS; i++) {
+            if (ED.wins[i].used && ED.wins[i].player != NULL) Player_Pause(ED.wins[i].player);
+        }
+        if (!ED.ws.minimal && ED.music != NULL) Player_Pause(ED.music);
+        MarkWorkspaceDirty();
+        SetStatus(false, ED.ws.minimal ? "Minimal audio player (Window > Editor windows to go back)" : "Editor windows");
+        break;
     case EAction_DeleteTag:         OpenPrompt(EPrompt_DeleteTag, "Delete tag (id; it must not be applied to any video):", ""); break;
     case EAction_AppendBlock:       ActionAppendBlock(); break;
     case EAction_DeleteBlock:       ActionDeleteBlock(); break;
@@ -2483,8 +2547,9 @@ static void Menu_Window(void)
         MenuItem(8, "Save preset as...", EAction_SavePresetAs);
         MenuItem(9, "Reload workspace", EAction_ReloadWorkspace);
         MenuItem(10, ED.ws.desktop_mode ? "Leave desktop mode" : "Desktop mode (all monitors)", EAction_ToggleDesktop);
+        MenuItem(11, ED.ws.minimal ? "Editor windows" : "Minimal audio player", EAction_ToggleMinimal);
         // Saved presets in name order, to load one; the current one is green.
-        int row = 11;
+        int row = 12;
         char **names = NULL;
         int count = Workspace_ListPresets(&ED.project, &names);
         GUI_Opt opt = (GUI_Opt){ .colors = GUI_OverlayColors(), .font = EDITOR_FONT };
@@ -2606,18 +2671,42 @@ static bool ListScroll(Rectangle area, float *scroll, float content_height)
 
 // Broky controls end the scissor mode themselves, so list items re-apply the clip after each
 // control, and the header and buttons are drawn last, on top of any overflow.
+// "All" and one button per album: an album shows its media in album order.
+static void DrawAlbumFilter(Rectangle row)
+{
+    if (ED.library_album[0] && Album_Find(&ED.project, ED.library_album) == NULL) ED.library_album[0] = '\0';
+    int buttons = ED.project.album_count + 1;
+    float width = FloatMax(row.width / (float)buttons, 110 * Scale());
+    BeginScissorModeRect(row);
+    for (int i = 0; i < buttons; i++) {
+        Rectangle cell = { row.x + width * (float)i, row.y, width, row.height };
+        const char *id = i == 0 ? "" : ED.project.albums[i - 1].id;
+        const char *label = i == 0 ? "All media" : ED.project.albums[i - 1].name;
+        bool current = strcmp(ED.library_album, id) == 0;
+        if (GUI_Button(GUI_MakeBoxColor(Inset(cell, 1), current ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray), label, NULL)) {
+            Util_CopyString(ED.library_album, sizeof(ED.library_album), id);
+            ED.media_scroll = 0;
+        }
+    }
+    EndScissorMode();
+}
+
 static void DrawMediaList(Rectangle area)
 {
     Rectangle full    = area;
     TakeTop(&area, RowHeight() * 0.8f);
     Rectangle buttons = TakeBottom(&area, RowHeight());
+    if (ED.project.album_count > 0) DrawAlbumFilter(TakeTop(&area, RowHeight()));
+    Album *album = ED.library_album[0] ? Album_Find(&ED.project, ED.library_album) : NULL;
+    int shown = album != NULL ? album->item_count : ED.project.media_count;
 
     float item_h = RowHeight() * 1.6f;
-    ListScroll(area, &ED.media_scroll, item_h * (float)ED.project.media_count);
+    ListScroll(area, &ED.media_scroll, item_h * (float)shown);
     GUI_ThemeColors colors = Colors();
     BeginScissorModeRect(area);
-    for (int i = 0; i < ED.project.media_count; i++) {
-        Media *media = &ED.project.media[i];
+    for (int i = 0; i < shown; i++) {
+        Media *media = album != NULL ? Media_Find(&ED.project, album->items[i]) : &ED.project.media[i];
+        if (media == NULL) continue;
         Rectangle item = { area.x, area.y + item_h * (float)i - ED.media_scroll, area.width, item_h - 2 };
         if (item.y + item.height < area.y || item.y > area.y + area.height) continue;
         bool selected = strcmp(media->id, ED.selected_media) == 0;
@@ -3159,6 +3248,35 @@ static void DrawBlockInspector(Rectangle area)
 
 // Tags: every project tag is a toggle (green = applied to this video), three per row; below,
 // a field to create a new tag (it is applied to this video right away).
+// Albums: every album is a toggle (green = this media is in it, appended at the end).
+static void DrawMediaAlbums(Rectangle *area, Media *media)
+{
+    GUI_ThemeColors colors = Colors();
+    float row = RowHeight();
+    TakeTop(area, 4);
+    InspectorLine(area, "Albums", ED.project.album_count == 0 ? "none yet: create one below" : "click to add / take out", colors.tx_color_1);
+    for (int i = 0; i < ED.project.album_count; i += 3) {
+        Rectangle line = TakeTop(area, row);
+        GUI_GridReset(line);
+        GUI_GridForXY(line.width / 3, row, 0);
+        for (int j = i; j < i + 3 && j < ED.project.album_count; j++) {
+            const Album *album = &ED.project.albums[j];
+            bool in = false;
+            for (int k = 0; k < album->item_count && !in; k++) in = strcmp(album->items[k], media->id) == 0;
+            if (GUI_Button(GUI_MakeBoxColor(Inset(GUI_GridNextX(), 1), in ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray), album->name, NULL)) {
+                ED.action = EAction_ToggleAlbum;
+                Util_CopyString(ED.action_arg, sizeof(ED.action_arg), album->id);
+            }
+        }
+    }
+    Rectangle line  = TakeTop(area, row);
+    Rectangle input = Inset(line, 1);
+    Rectangle add   = TakeRight(&input, 170 * Scale());
+    GUI_Input(GUI_MakeBox(input), ED.field_album, ED.field_album, sizeof(ED.field_album) - 1, EGUI_Input_Text);
+    bool enter = IsKeyPressed(KEY_ENTER) && GUI_CTX.temp->control_focus_ptr == ED.field_album;
+    if (GUI_Button(GUI_MakeBoxColor(add, EGUI_ThemeColor_Abstractica), "New album", NULL) || enter) ED.action = EAction_CreateAlbum;
+}
+
 static void DrawMediaTags(Rectangle *area, Media *media)
 {
     GUI_ThemeColors colors = Colors();
@@ -3210,6 +3328,7 @@ static void DrawMediaInspector(Rectangle area)
     InspectorLine(&area, "Audio", media->has_audio ? TextFormat("%s %d Hz %dch", media->audio_codec, media->sample_rate, media->channels) : "none", colors.tx_color_0);
     TakeTop(&area, 6);
     DrawMediaTags(&area, media);
+    DrawMediaAlbums(&area, media);
     TakeTop(&area, 6);
     PlayButtons(TakeTop(&area, RowHeight()), ESource_Media, media->id, false, true);
     if (media->missing && InspectorButton(&area, "Relink...", EGUI_ThemeColor_Abstractica)) ED.action = EAction_Relink;
@@ -3937,6 +4056,208 @@ static void DrawWorkspacePanel(Rectangle area)
 }
 // < WORKSPACE PANEL
 
+// > MINIMAL AUDIO PLAYER
+// A music player over the library: albums on the left (and "All audio"), the chosen list on the
+// right, transport at the bottom. It plays one item after the other; the editor windows stay
+// closed until Window > Editor windows.
+// The current list: an album's items in album order, or every audio-only media.
+static int Music_Count(void)
+{
+    Album *album = ED.music_album[0] ? Album_Find(&ED.project, ED.music_album) : NULL;
+    if (album != NULL) return album->item_count;
+    int count = 0;
+    for (int i = 0; i < ED.project.media_count; i++) count += !ED.project.media[i].has_video;
+    return count;
+}
+
+static const char *Music_Item(int index)
+{
+    Album *album = ED.music_album[0] ? Album_Find(&ED.project, ED.music_album) : NULL;
+    if (album != NULL) return index >= 0 && index < album->item_count ? album->items[index] : NULL;
+    for (int i = 0, n = 0; i < ED.project.media_count; i++) {
+        if (ED.project.media[i].has_video) continue;
+        if (n++ == index) return ED.project.media[i].id;
+    }
+    return NULL;
+}
+
+static void Music_Play(int index)
+{
+    const char *id = Music_Item(index);
+    Media *media = id != NULL ? Media_Find(&ED.project, id) : NULL;
+    if (media == NULL) return;
+    Source_Info info;
+    if (!Source_Build(&ED.project, ESource_Media, media->id, &info)) { SetStatus(true, "%s", Error_Get()); return; }
+    if (ED.music == NULL) ED.music = Player_Create();
+    Player_Config config = { .width = 64, .height = 36, .fps = 25, .audio_output = true };
+    Player_SetSource(ED.music, info.segments, info.count, config);
+    Source_Free(&info);
+    Player_SetVolume(ED.music, ED.music_volume);
+    Player_Play(ED.music);
+    Util_CopyString(ED.music_media, sizeof(ED.music_media), media->id);
+    ED.music_index = index;
+    SetStatus(false, "Playing %s", media->id);
+}
+
+static void Music_Toggle(void)
+{
+    if (ED.music == NULL || !Player_HasSource(ED.music)) { Music_Play(0); return; }
+    if (!Player_IsPlaying(ED.music) && Player_Position(ED.music) >= Player_Duration(ED.music)) Player_Seek(ED.music, 0);
+    Player_Toggle(ED.music);
+}
+
+static void Music_Step(int direction)
+{
+    int count = Music_Count();
+    if (count == 0) return;
+    int next = ED.music_index + direction;
+    if (next >= count) next = ED.music_repeat ? 0 : -1;
+    if (next < 0 && direction < 0) next = 0;
+    if (next >= 0) Music_Play(next);
+}
+
+// Next item when one ends (the whole list repeats with Repeat on).
+static void Music_Update(void)
+{
+    if (ED.music == NULL) return;
+    bool was_playing = Player_IsPlaying(ED.music);
+    Player_Update(ED.music);
+    bool ended = was_playing && !Player_IsPlaying(ED.music) && Player_Position(ED.music) >= Player_Duration(ED.music);
+    if (ended && ED.ws.minimal) {
+        int count = Music_Count();
+        if (ED.music_index + 1 < count) Music_Play(ED.music_index + 1);
+        else if (ED.music_repeat && count > 0) Music_Play(0);
+    }
+}
+
+static void DrawMusicAlbums(Rectangle area)
+{
+    GUI_ThemeColors colors = Colors();
+    float row = RowHeight();
+    Label("ALBUMS", (Vector2){ area.x + 6, area.y + 2 }, colors.tx_color_0, 0.75f);
+    TakeTop(&area, row);
+    Rectangle add = TakeBottom(&area, row);
+    Rectangle button = TakeRight(&add, 150 * Scale());
+    GUI_Input(GUI_MakeBox(Inset(add, 1)), ED.field_album, ED.field_album, sizeof(ED.field_album) - 1, EGUI_Input_Text);
+    bool enter = IsKeyPressed(KEY_ENTER) && GUI_CTX.temp->control_focus_ptr == ED.field_album;
+    if (AtButton(Inset(button, 1), "New album", EGUI_ThemeColor_Abstractica) || enter) ED.action = EAction_CreateAlbum;
+
+    BeginScissorModeRect(area);
+    Rectangle all = TakeTop(&area, row);
+    if (AtButton(Inset(all, 1), "All audio", ED.music_album[0] ? EGUI_ThemeColor_Gray : EGUI_ThemeColor_Green)) { ED.music_album[0] = '\0'; ED.music_scroll = 0; }
+    for (int i = 0; i < ED.project.album_count && area.height >= row; i++) {
+        Album *album = &ED.project.albums[i];
+        Rectangle line = TakeTop(&area, row);
+        float small = FloatMin(line.width * 0.15f, 70 * Scale());
+        Rectangle down = TakeRight(&line, small), up = TakeRight(&line, small);
+        bool current = strcmp(ED.music_album, album->id) == 0;
+        if (AtButton(Inset(line, 1), TextFormat("%s  (%d)", album->name, album->item_count), current ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray)) {
+            Util_CopyString(ED.music_album, sizeof(ED.music_album), album->id);
+            Util_CopyString(ED.music_target, sizeof(ED.music_target), album->id);
+            ED.music_scroll = 0;
+        }
+        char id[ID_LEN];
+        Util_CopyString(id, sizeof(id), album->id);
+        bool moved = false, ok = true;
+        if (AtButton(Inset(up, 1), "Up", EGUI_ThemeColor_Gray) && i > 0)                              { ok = Album_MoveAlbum(&ED.project, id, i - 1); moved = true; }
+        if (AtButton(Inset(down, 1), "Down", EGUI_ThemeColor_Gray) && i < ED.project.album_count - 1) { ok = Album_MoveAlbum(&ED.project, id, i + 1); moved = true; }
+        if (moved) { if (ok) AfterEdit(); else SetStatus(true, "%s", Error_Get()); break; }
+    }
+    EndScissorMode();
+}
+
+static void DrawMusicList(Rectangle area)
+{
+    GUI_ThemeColors colors = Colors();
+    float row = RowHeight();
+    Album *album = ED.music_album[0] ? Album_Find(&ED.project, ED.music_album) : NULL;
+    Album *target = ED.music_target[0] ? Album_Find(&ED.project, ED.music_target) : NULL;
+    int count = Music_Count();
+    Label(album != NULL ? TextFormat("%s - %d item(s); Up/Down reorder, Out takes one out", album->name, count)
+                        : TextFormat("All audio - %d file(s)%s", count, target != NULL ? TextFormat("; + adds to '%s'", target->name) : ""),
+          (Vector2){ area.x + 6, area.y + 2 }, colors.tx_color_0, 0.75f);
+    TakeTop(&area, row);
+    ListScroll(area, &ED.music_scroll, row * (float)count);
+    BeginScissorModeRect(area);
+    for (int i = 0; i < count; i++) {
+        Rectangle line = { area.x, area.y + row * (float)i - ED.music_scroll, area.width, row };
+        if (line.y + line.height < area.y || line.y > area.y + area.height) continue;
+        const char *id = Music_Item(i);
+        Media *media = id != NULL ? Media_Find(&ED.project, id) : NULL;
+        char duration[32];
+        FormatShort(duration, sizeof(duration), media != NULL ? media->duration_ms : 0);
+        bool playing = strcmp(ED.music_media, id != NULL ? id : "") == 0 && ED.music_index == i;
+        float small = FloatMin(line.width * 0.1f, 70 * Scale());
+        char item[ID_LEN];
+        Util_CopyString(item, sizeof(item), id != NULL ? id : "");
+        bool changed = false, ok = true;
+        if (album != NULL) {
+            Rectangle out = TakeRight(&line, small), down = TakeRight(&line, small), up = TakeRight(&line, small);
+            if (AtButton(Inset(up, 1), "Up", EGUI_ThemeColor_Gray) && i > 0)            { ok = Album_MoveItem(&ED.project, album->id, i, i - 1); changed = true; }
+            if (AtButton(Inset(down, 1), "Down", EGUI_ThemeColor_Gray) && i < count - 1) { ok = Album_MoveItem(&ED.project, album->id, i, i + 1); changed = true; }
+            if (AtButton(Inset(out, 1), "Out", EGUI_ThemeColor_Red))                     { ok = Album_RemoveItem(&ED.project, album->id, i); changed = true; }
+        } else if (target != NULL) {
+            Rectangle plus = TakeRight(&line, small * 1.5f);
+            if (AtButton(Inset(plus, 1), "+ album", EGUI_ThemeColor_Abstractica)) { ok = Album_Add(&ED.project, target->id, item); changed = true; }
+        }
+        const char *text = TextFormat("%d  %s  %s%s", i + 1, item, duration, media == NULL ? "  (unknown)" : media->missing ? "  (missing)" : "");
+        if (AtButton(Inset(line, 1), text, playing ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray)) Music_Play(i);
+        if (changed) {
+            if (!ok) { SetStatus(true, "%s", Error_Get()); break; }
+            AfterEdit();
+            // Keep the playing item marked when the list moved under it.
+            for (int k = 0; k < Music_Count(); k++) if (strcmp(Music_Item(k), ED.music_media) == 0) { ED.music_index = k; break; }
+            break;
+        }
+    }
+    EndScissorMode();
+}
+
+static void DrawMusicTransport(Rectangle bar)
+{
+    GUI_ThemeColors colors = Colors();
+    DrawRectangleRec(bar, colors.bg_color_2);
+    Rectangle buttons = TakeLeft(&bar, FloatMin(bar.width * 0.55f, 640 * Scale()));
+    float cell = buttons.width / 7.0f;
+    bool has = ED.music != NULL && Player_HasSource(ED.music);
+    if (ED.music == NULL && ED.music_volume <= 0) ED.music_volume = 1.0f;     // First use
+    if (AtButton(Inset(TakeLeft(&buttons, cell), 1), "|<", EGUI_ThemeColor_Gray)) Music_Step(-1);
+    if (AtButton(Inset(TakeLeft(&buttons, cell), 1), has && Player_IsPlaying(ED.music) ? "Pause" : "Play", EGUI_ThemeColor_Green)) Music_Toggle();
+    if (AtButton(Inset(TakeLeft(&buttons, cell), 1), ">|", EGUI_ThemeColor_Gray)) Music_Step(+1);
+    if (AtButton(Inset(TakeLeft(&buttons, cell), 1), ED.music_repeat ? "Repeat" : "Once", ED.music_repeat ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray)) ED.music_repeat = !ED.music_repeat;
+    if (AtButton(Inset(TakeLeft(&buttons, cell), 1), "Vol -", EGUI_ThemeColor_Gray)) ED.music_volume = ClampFloat(ED.music_volume - 0.1f, 0, 2);
+    if (AtButton(Inset(TakeLeft(&buttons, cell), 1), "Vol +", EGUI_ThemeColor_Gray)) ED.music_volume = ClampFloat(ED.music_volume + 0.1f, 0, 2);
+    if (AtButton(Inset(buttons, 1), "Editor", EGUI_ThemeColor_Abstractica)) ED.action = EAction_ToggleMinimal;
+    if (ED.music != NULL) Player_SetVolume(ED.music, ED.music_volume);
+
+    // Seek bar and times.
+    int64_t position = has ? Player_Position(ED.music) : 0, duration = has ? Player_Duration(ED.music) : 0;
+    char now[32], total[32];
+    FormatShort(now, sizeof(now), position);
+    FormatShort(total, sizeof(total), duration);
+    const char *text = TextFormat("%s  %s / %s  vol %.0f%%", ED.music_media[0] ? ED.music_media : "-", now, total, (double)ED.music_volume * 100);
+    Label(text, (Vector2){ bar.x + 8, bar.y + 2 }, colors.tx_color_0, 0.7f);
+    Rectangle seek = { bar.x + 8, bar.y + bar.height * 0.65f, bar.width - 16, 6 * Scale() };
+    DrawRectangleRec(seek, DARKGRAY);
+    if (duration > 0) DrawRectangleRec((Rectangle){ seek.x, seek.y, seek.width * (float)position / (float)duration, seek.height }, GOLD);
+    Rectangle hit = { seek.x, seek.y - 8 * Scale(), seek.width, seek.height + 16 * Scale() };
+    if (has && WindowPointer(hit) && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        Player_Seek(ED.music, (int64_t)((GetMousePosition().x - seek.x) / seek.width * (float)duration));
+    }
+}
+
+static void DrawMinimalPlayer(Rectangle area)
+{
+    GUI_ThemeColors colors = Colors();
+    DrawRectangleRec(area, colors.bg_color_3);
+    Rectangle transport = TakeBottom(&area, RowHeight() * 2.2f);
+    Rectangle albums = TakeLeft(&area, FloatMax(area.width * 0.3f, FloatMin(area.width, 260 * Scale())));
+    DrawMusicAlbums(Inset(albums, 4));
+    DrawMusicList(Inset(area, 4));
+    DrawMusicTransport(transport);
+}
+// < MINIMAL AUDIO PLAYER
+
 // > WINDOW MANAGER
 // Next monitor id after `current` (wraps), for the Monitor button.
 static const char *NextMonitorId(const char *current)
@@ -4197,6 +4518,14 @@ static void HandleShortcuts(void)
     bool ctrl  = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
     bool shift = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
     // Transport keys act on the active player (the last focused player window, marked "*").
+    if (ED.ws.minimal) {
+        if (IsKeyPressed(KEY_SPACE)) Music_Toggle();
+        if (IsKeyPressed(KEY_RIGHT) && ED.music != NULL) Player_Seek(ED.music, Player_Position(ED.music) + (shift ? 10000 : 1000));
+        if (IsKeyPressed(KEY_LEFT) && ED.music != NULL) Player_Seek(ED.music, Player_Position(ED.music) - (shift ? 10000 : 1000) > 0 ? Player_Position(ED.music) - (shift ? 10000 : 1000) : 0);
+        if (IsKeyPressed(KEY_DOWN)) Music_Step(+1);
+        if (IsKeyPressed(KEY_UP))   Music_Step(-1);
+        return;
+    }
     Editor_Win *win = ActivePlayer();
     Ws_Window *state = Win_State(win);
     if (win != NULL && state != NULL) {
@@ -4820,7 +5149,7 @@ int Editor_Run(const char *project_dir)
                 Util_CopyString(ED.action_arg, sizeof(ED.action_arg), Ws_TypeName(EWs_Manager));
                 ED.action = EAction_ToggleWindow;
             }
-            if (frame_number == 130 && ED.has_ws) {
+            if (frame_number == 130 && ED.has_ws && !ED.ws.minimal && Win_ZCount() > 0) {
                 int count = Win_ZCount();
                 Editor_Win *last = Win_ByBroky(GUI_CTX.state->z_index[count - 1]);
                 Win_SetZ(last, 0);
@@ -4863,6 +5192,7 @@ int Editor_Run(const char *project_dir)
         CheckExternalChanges();
         PollExport();
         UpdatePlayers();
+        if (ED.has_project) Music_Update();
         Editor_Win *timeline_player = TimelineWindowPlayer(false);
         if (PlayerShowsTimeline(timeline_player)) ED.playhead_ms = Player_Position(timeline_player->player);
 
@@ -4901,8 +5231,9 @@ int Editor_Run(const char *project_dir)
             ED.modal = ED.prompt != EPrompt_None;
             Vector2 cursor = GUI_CTX.temp->cursor_current;
             if (ED.modal) GUI_CTX.temp->cursor_current = (Vector2){ -10000, -10000 };
-            if (ED.has_project) GUI_UpdateAndDrawWindows(window_limits);
-            if (ED.has_project) DrawDockPreview();
+            if (ED.has_project && ED.ws.minimal) DrawMinimalPlayer(screen);
+            if (ED.has_project && !ED.ws.minimal) GUI_UpdateAndDrawWindows(window_limits);
+            if (ED.has_project && !ED.ws.minimal) DrawDockPreview();
             DrawStatusBar(status);
             GUI_GridReset(menu);
             DrawMenuBar(menu);

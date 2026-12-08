@@ -153,6 +153,13 @@ I/O = A/B, R repeat, M mute, [ ] speed, Ctrl+C copy frame info, 0 reset view, Ct
       dragged in time or to another track, Delete removes. Preview: one synced player per track,
       drawn bottom to top where each track has a picture (checked on screen).
 
+## Albums and minimal audio player
+
+- [x] `albums/<id>.ini`: ordered media lists with an album order; `video album ...`; media
+      rename/remove respect albums; validate reports unknown items.
+- [x] GUI: album toggles + New album in the media inspector, album filter in the media list.
+- [x] Minimal audio player (`[workspace] minimal`): albums, list, transport, auto-advance, repeat.
+
 ## Possible follow-ups
 
 - UI scale (F7/F8) is one value for every monitor and is not saved; persist it in the workspace.

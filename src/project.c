@@ -152,6 +152,24 @@ static void LoadTimelines(Project *project)
     Util_FreeList(names, count);
 }
 
+static void LoadAlbums(Project *project)
+{
+    char dir[PATH_LEN];
+    Project_Path(project, "albums", dir, sizeof(dir));
+    char **names = NULL;
+    int count = Util_ListFiles(dir, ".ini", &names);
+    for (int i = 0; i < count; i++) {
+        char path[PATH_LEN];
+        Util_JoinPath(path, sizeof(path), dir, names[i]);
+        Album album;
+        if (!Album_LoadFile(path, &album)) { AddLoadIssue(project, Error_Get()); continue; }
+        ARRAY_RESERVE_ONE(project->albums, project->album_count, project->album_cap);
+        project->albums[project->album_count++] = album;
+    }
+    Util_FreeList(names, count);
+    Album_Sort(project);
+}
+
 // project.ini [tags]: one `id=name` per tag. Bad ids are reported and left in the file.
 static void LoadTags(Project *project, const Ini *ini)
 {
@@ -194,6 +212,7 @@ bool Project_Open(Project *project, const char *dir)
     LoadMedia(project);
     LoadBlocks(project);
     LoadTimelines(project);
+    LoadAlbums(project);
     return true;
 }
 
@@ -201,6 +220,8 @@ void Project_Free(Project *project)
 {
     for (int i = 0; i < project->timeline_count; i++) Timeline_FreeEntries(&project->timelines[i]);
     free(project->timelines);
+    for (int i = 0; i < project->album_count; i++) Album_Free(&project->albums[i]);
+    free(project->albums);
     free(project->blocks);
     free(project->media);
     free(project->tags);
@@ -223,7 +244,7 @@ bool Project_Reload(Project *project)
 // Cheap fingerprint of the project files (names + mtimes) used to notice external edits.
 int64_t Project_Signature(const Project *project)
 {
-    static const char *dirs[] = { "", "media", "blocks", "timelines" };
+    static const char *dirs[] = { "", "media", "blocks", "timelines", "albums" };
     int64_t signature = 1469598103934665603LL;
     for (size_t d = 0; d < sizeof(dirs) / sizeof(dirs[0]); d++) {
         char dir[PATH_LEN];
@@ -297,6 +318,12 @@ int Project_Validate(Project *project, Project_Issues *issues)
             }
         }
         if (!Ffmpeg_ValidateExportSettings(&timeline->export)) AddIssue(issues, "timeline '%s': %s", timeline->id, Error_Get());
+    }
+    for (int a = 0; a < project->album_count; a++) {
+        const Album *album = &project->albums[a];
+        for (int i = 0; i < album->item_count; i++) {
+            if (Media_Find(project, album->items[i]) == NULL) AddIssue(issues, "album '%s' position %d: unknown media '%s'", album->id, i + 1, album->items[i]);
+        }
     }
     if (project->timeline_count > 0 && Timeline_Find(project, project->default_timeline) == NULL) {
         AddIssue(issues, "project.ini: default_timeline '%s' does not exist", project->default_timeline);
