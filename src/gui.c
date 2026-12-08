@@ -33,6 +33,7 @@
 #define EDITOR_MIN_BLOCK_MS     40
 #define EDITOR_FONT             EGUI_Font_ShareTech     // Smooth TTF atlas shipped with Broky
 #define EDITOR_MAX_PLAYERS      10                      // Broky has 16 windows; 4 are panels
+#define WINDOW_MENU_PRESETS     8                       // Presets listed in the Window menu
 #define EDITOR_SAVE_DELAY       0.8                     // Seconds of quiet before the workspace autosave
 #define EDITOR_MAX_NEW_BLOCKS   64
 
@@ -1927,7 +1928,12 @@ static void RunAction(EAction action, Rectangle timeline_area)
         AddWindow(type, rect);
         break;
     }
-    case EAction_SavePreset:        OpenPrompt(EPrompt_SavePreset, "Save the workspace as preset (name):", ""); break;
+    case EAction_SavePreset: {
+        char suggested[ID_LEN];
+        Workspace_NextPresetName(&ED.project, suggested, sizeof(suggested));
+        OpenPrompt(EPrompt_SavePreset, "Save the workspace as preset (any name; empty = default):", suggested);
+        break;
+    }
     case EAction_LoadPreset:
         SaveWorkspace();
         {
@@ -2008,7 +2014,7 @@ static void SubmitPrompt(void)
     }
 
     char *value = Util_Trim(text);
-    if (value[0] == '\0') return;
+    if (value[0] == '\0' && prompt != EPrompt_SavePreset) return;
 
     switch (prompt) {
     case EPrompt_OpenProject: OpenProject(value); break;
@@ -2028,11 +2034,16 @@ static void SubmitPrompt(void)
         }
         break;
     case EPrompt_Export: StartExport(value); break;
-    case EPrompt_SavePreset:
+    case EPrompt_SavePreset: {
+        // Any text is accepted: it becomes a valid preset name, and an empty one a default name.
+        char name[ID_LEN];
+        Workspace_PresetNameFrom(&ED.project, value, name, sizeof(name));
+        bool replaced = Workspace_PresetExists(&ED.project, name);
         SaveWorkspace();
-        if (Workspace_SavePreset(&ED.project, &ED.ws, value)) SetStatus(false, "Saved preset '%s'", value);
+        if (Workspace_SavePreset(&ED.project, &ED.ws, name)) SetStatus(false, "%s preset '%s'", replaced ? "Updated" : "Saved", name);
         else SetStatus(true, "Preset: %s", Error_Get());
         break;
+    }
     case EPrompt_DeleteTag:
         if (Tag_Delete(&ED.project, value, false)) { AfterEdit(); SetStatus(false, "Deleted tag '%s'", value); }
         else SetStatus(true, "Delete tag: %s", Error_Get());
@@ -2130,7 +2141,28 @@ static void Menu_Window(void)
         MenuItem(7, "Save preset...", EAction_SavePreset);
         MenuItem(8, "Reload workspace", EAction_ReloadWorkspace);
         MenuItem(9, ED.ws.desktop_mode ? "Leave desktop mode" : "Desktop mode (all monitors)", EAction_ToggleDesktop);
-    GUI_EndOverlay(GUI_GridBetween(-1, 1, -1, 9));
+        // Saved presets in name order, to load one.
+        int row = 10;
+        char **names = NULL;
+        int count = Workspace_ListPresets(&ED.project, &names);
+        GUI_Opt opt = (GUI_Opt){ .colors = GUI_OverlayColors(), .font = EDITOR_FONT };
+        for (int i = 0; i < count && i < WINDOW_MENU_PRESETS; i++, row++) {
+            if (GUI_Button(GUI_MakeBoxEx(GUI_GridAt(-1, row), opt), TextFormat("Load preset: %s", names[i]), NULL)) {
+                ED.action = EAction_LoadPreset;
+                Util_CopyString(ED.action_arg, sizeof(ED.action_arg), names[i]);
+            }
+        }
+        // More presets than fit: the item opens the Workspace panel, which lists them all.
+        if (count > WINDOW_MENU_PRESETS) {
+            const char *label = TextFormat("%d more in the Workspace panel", count - WINDOW_MENU_PRESETS);
+            bool clicked = GUI_Button(GUI_MakeBoxEx(GUI_GridAt(-1, row++), opt), label, NULL);
+            if (clicked && Win_OfType(EWs_Panel) == NULL) {
+                ED.action = EAction_ToggleWindow;
+                Util_CopyString(ED.action_arg, sizeof(ED.action_arg), Ws_TypeName(EWs_Panel));
+            }
+        }
+        Util_FreeList(names, count);
+    GUI_EndOverlay(GUI_GridBetween(-1, 1, -1, row - 1));
 }
 
 static void Menu_Export(void)

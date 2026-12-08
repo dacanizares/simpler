@@ -137,7 +137,7 @@ These commands edit the files; an open editor reloads them within a second.
 | `workspace remove WINDOW_ID` | Remove a window (its file is deleted) |
 | `workspace set KEY VALUE` | `name`, `desktop_mode`, `restore_playback` |
 | `workspace monitor ID KEY VALUE` | `name`, `layout`, `enabled`, `x`, `y`, `width`, `height` |
-| `workspace preset list` / `save NAME` / `load NAME` | Named snapshots in `workspace/presets/NAME/`; `load` replaces the active workspace |
+| `workspace preset list` / `save [NAME]` / `load NAME` | Named snapshots in `workspace/presets/NAME/`; `save` without a name uses the next free `preset01`, `preset02`, ...; `load` replaces the active workspace |
 
 `--preset NAME` on `show`, `validate`, `add-player`, `remove`, `set` and `monitor` works on that
 preset instead of the active workspace.

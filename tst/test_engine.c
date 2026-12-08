@@ -519,6 +519,22 @@ static void TestSourcesAndWorkspace(const char *work_dir)
     CHECK(count == 1 && strcmp(names[0], "editing") == 0, "preset list");
     Util_FreeList(names, count);
     CHECK(!Workspace_SavePreset(&project, &again, "../escape"), "preset names must be ids");
+
+    // Any text gives a preset name; an empty one the next free default name.
+    char preset_name[ID_LEN];
+    Workspace_PresetNameFrom(&project, "", preset_name, sizeof(preset_name));
+    CHECK(strcmp(preset_name, "preset01") == 0, "empty preset name gives preset01 (%s)", preset_name);
+    CHECK(Workspace_SavePreset(&project, &again, preset_name), "save default-named preset");
+    Workspace_NextPresetName(&project, preset_name, sizeof(preset_name));
+    CHECK(strcmp(preset_name, "preset02") == 0, "next default preset name skips used ones (%s)", preset_name);
+    Workspace_PresetNameFrom(&project, "My Edit", preset_name, sizeof(preset_name));
+    CHECK(strcmp(preset_name, "my_edit") == 0, "free text becomes a preset name (%s)", preset_name);
+    Workspace_PresetNameFrom(&project, "Review-2", preset_name, sizeof(preset_name));
+    CHECK(strcmp(preset_name, "Review-2") == 0, "a valid name is kept as typed (%s)", preset_name);
+    Workspace_PresetNameFrom(&project, "../escape", preset_name, sizeof(preset_name));
+    CHECK(Util_IsValidId(preset_name), "unsafe text becomes a safe name (%s)", preset_name);
+    CHECK(Workspace_PresetExists(&project, "editing") && Workspace_PresetExists(&project, "preset01") && !Workspace_PresetExists(&project, "nope"),
+          "preset exists");
     Workspace_Free(&preset);
 
     // External edit changes the signature; validation reports missing media and bad ranges.

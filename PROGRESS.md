@@ -115,6 +115,9 @@ I/O = A/B, R repeat, M mute, [ ] speed, Ctrl+C copy frame info, 0 reset view, Ct
 - [x] Players and windows in one folder: `workspace/windows/<id>.ini` with `[window] type=player`
       (was `players/<id>.ini`). Old `players/` files are still read and moved on the next save,
       comments kept; files that do not read as a window are never removed.
+- [x] Presets: any name (made into a valid id), empty = next free `presetNN` (prefilled in the
+      prompt; `video workspace preset save` without a name too); saving an existing name
+      updates it; the Window menu lists the first 8 to load, the Workspace panel all that fit.
 
 ## Possible follow-ups
 

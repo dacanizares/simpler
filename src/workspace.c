@@ -549,6 +549,30 @@ int Workspace_ListPresets(const Project *project, char ***out_names)
     return count;
 }
 
+bool Workspace_PresetExists(const Project *project, const char *name)
+{
+    char dir[PATH_LEN], file[PATH_LEN];
+    if (!Util_IsValidId(name) || !Workspace_PresetDir(project, name, dir, sizeof(dir))) return false;
+    Util_JoinPath(file, sizeof(file), dir, WORKSPACE_FILE);
+    return Util_FileExists(file);
+}
+
+void Workspace_NextPresetName(const Project *project, char *out, size_t size)
+{
+    for (int n = 1; ; n++) {
+        snprintf(out, size, "preset%02d", n);
+        if (!Workspace_PresetExists(project, out)) return;
+    }
+}
+
+void Workspace_PresetNameFrom(const Project *project, const char *text, char *out, size_t size)
+{
+    while (*text == ' ' || *text == '\t') text++;
+    if (text[0] == '\0') Workspace_NextPresetName(project, out, size);
+    else if (Util_IsValidId(text)) Util_CopyString(out, size, text);
+    else Util_MakeIdFrom(out, size, text);
+}
+
 bool Workspace_SavePreset(const Project *project, const Workspace *ws, const char *name)
 {
     char dir[PATH_LEN];

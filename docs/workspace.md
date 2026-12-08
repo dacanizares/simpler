@@ -35,9 +35,16 @@ Title-bar buttons:
 ## Presets
 
 A preset is a named snapshot of the workspace in `workspace/presets/<name>/`, with the same
-files. **Save preset** (Window menu or Workspace panel) writes one; **Load** in the Workspace
-panel replaces the active workspace with it. Presets change only when saved explicitly; the
-autosave never touches them.
+files. Keep as many as you like.
+
+- **Save preset...** (Window menu or Workspace panel) asks for a name, filled in with the next
+  free default (`preset01`, `preset02`, ...): press Enter to take it, or type any name. A name
+  that is not a valid id becomes one (`My edit` is saved as `my_edit`); an empty name takes the
+  default. Saving with the name of an existing preset updates it.
+- **Load preset: NAME** in the Window menu (the first 8) and **Load: NAME** in the Workspace
+  panel (as many as its height fits; make it taller to see more) replace the active workspace
+  with that preset.
+- Presets change only when saved explicitly; the autosave never touches them.
 
 ## Desktop mode
 

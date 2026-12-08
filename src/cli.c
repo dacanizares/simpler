@@ -72,7 +72,7 @@ static const char *USAGE =
     "workspace remove WINDOW_ID\n"
     "workspace set KEY VALUE              name, desktop_mode, restore_playback\n"
     "workspace monitor ID KEY VALUE       name, layout, enabled, x, y, width, height\n"
-    "workspace preset list | save NAME | load NAME\n"
+    "workspace preset list | save [NAME] | load NAME\n"
     "    (--preset NAME on show/validate/add-player/remove/set/monitor edits that preset)\n"
     "\n"
     "gui [PROJECT_DIR]                    open the graphical editor\n"
@@ -902,7 +902,7 @@ static int CmdWorkspace(Project *project, Args *args)
     const char *preset = TakeOption(&rest, "--preset", true);
 
     if (strcmp(sub, "preset") == 0) {
-        if (rest.count < 1) return Usage("workspace preset list | save NAME | load NAME");
+        if (rest.count < 1) return Usage("workspace preset list | save [NAME] | load NAME");
         if (strcmp(rest.items[0], "list") == 0) {
             char **names = NULL;
             int count = Workspace_ListPresets(project, &names);
@@ -910,20 +910,24 @@ static int CmdWorkspace(Project *project, Args *args)
             Util_FreeList(names, count);
             return CLI_OK;
         }
-        if (rest.count != 2) return Usage("workspace preset save NAME | load NAME");
+        // save without a name takes the next free default name (preset01, preset02, ...)
+        char name[ID_LEN];
+        if (rest.count == 1 && strcmp(rest.items[0], "save") == 0) Workspace_NextPresetName(project, name, sizeof(name));
+        else if (rest.count == 2) Util_CopyString(name, sizeof(name), rest.items[1]);
+        else return Usage("workspace preset save [NAME] | load NAME");
         char dir[PATH_LEN], layouts[PATH_LEN];
         Workspace_Dir(project, dir, sizeof(dir));
         Workspace_LayoutsDir(project, layouts, sizeof(layouts));
         Workspace ws;
         bool ok = false;
         if (strcmp(rest.items[0], "save") == 0) {
-            ok = Workspace_Load(&ws, dir, layouts) && Workspace_SavePreset(project, &ws, rest.items[1]);
-            if (ok) printf("saved preset %s\n", rest.items[1]);
+            ok = Workspace_Load(&ws, dir, layouts) && Workspace_SavePreset(project, &ws, name);
+            if (ok) printf("saved preset %s\n", name);
         } else if (strcmp(rest.items[0], "load") == 0) {
-            ok = Workspace_LoadPreset(project, rest.items[1], &ws) && Workspace_Save(&ws, dir);
-            if (ok) printf("loaded preset %s into the active workspace\n", rest.items[1]);
+            ok = Workspace_LoadPreset(project, name, &ws) && Workspace_Save(&ws, dir);
+            if (ok) printf("loaded preset %s into the active workspace\n", name);
         } else {
-            return Usage("workspace preset list | save NAME | load NAME");
+            return Usage("workspace preset list | save [NAME] | load NAME");
         }
         Workspace_Free(&ws);
         return ok ? CLI_OK : FailEngine();

@@ -372,6 +372,8 @@ check "moved player file names its type" grep -q "^type=player$" workspace/windo
 expect_code 0 "load preset" "$V" workspace preset load analysis
 check "preset restored the player" sh -c "'$V' workspace show | grep -q 'player001 .*ab=1000..2000 repeat'"
 check "preset list" sh -c "'$V' workspace preset list | grep -q '^analysis$'"
+check "preset saved without a name gets a default one" sh -c "'$V' workspace preset save | grep -q '^saved preset preset01$'"
+check "several presets are listed" sh -c "'$V' workspace preset save review >/dev/null && [ \"\$('$V' workspace preset list | tr '\\n' ' ')\" = 'analysis preset01 review ' ]"
 expect_code 1 "preset name must be an id" "$V" workspace preset save "../x"
 printf '[player]\nsource_type=media\nsource=ghost\n' > workspace/windows/ghost.ini
 expect_code 3 "validate reports a player with an unknown source" "$V" workspace validate

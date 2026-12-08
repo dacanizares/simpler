@@ -106,6 +106,12 @@ void        Workspace_Dir(const Project *project, char *out, size_t size);
 void        Workspace_LayoutsDir(const Project *project, char *out, size_t size);
 bool        Workspace_PresetDir(const Project *project, const char *name, char *out, size_t size);
 int         Workspace_ListPresets(const Project *project, char ***out_names);
+// First free default preset name: preset01, preset02, ...
+void        Workspace_NextPresetName(const Project *project, char *out, size_t size);
+// Preset name from free text: kept when it is already a valid id, otherwise made into one
+// ("My edit" -> "my_edit"); empty text gives the next default name.
+void        Workspace_PresetNameFrom(const Project *project, const char *text, char *out, size_t size);
+bool        Workspace_PresetExists(const Project *project, const char *name);
 bool        Workspace_SavePreset(const Project *project, const Workspace *ws, const char *name);
 bool        Workspace_LoadPreset(const Project *project, const char *name, Workspace *out);
 
