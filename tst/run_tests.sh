@@ -326,6 +326,10 @@ expect_code 1 "unknown layout refused" "$V" workspace monitor monitor02 layout n
 check "player file written" grep -q "^a_ms=1000$" workspace/windows/player001.ini
 check "player mode and slot" sh -c "grep -q '^mode=edit$' workspace/windows/player001.ini && grep -q '^slot=top_left$' workspace/windows/player001.ini"
 check "per-player volume" grep -q "^volume=0.3500$" workspace/windows/player002.ini
+check "new players start muted and repeating" sh -c "grep -q '^muted=true$' workspace/windows/player002.ini && grep -q '^enabled=true$' workspace/windows/player002.ini"
+expect_code 0 "add a player with sound, no repeat" "$V" workspace add-player media cam_one --id loud --sound --no-repeat
+check "--sound and --no-repeat saved" sh -c "grep -q '^muted=false$' workspace/windows/loud.ini && grep -q '^enabled=false$' workspace/windows/loud.ini"
+expect_code 0 "remove that player" "$V" workspace remove loud
 check "monitor layout in active.ini" sh -c "sed -n '/\[monitor.monitor02\]/,/^\[/p' workspace/active.ini | grep -q '^layout=grid_2x2$'"
 expect_code 0 "workspace validates" "$V" workspace validate
 mkdir -p workspace/layouts

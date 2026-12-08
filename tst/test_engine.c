@@ -551,6 +551,12 @@ static void TestSourcesAndWorkspace(const char *work_dir)
     CHECK(Workspace_Signature(dir) != signature, "external workspace edit changes the signature");
     Workspace edited_ws;
     Workspace_Load(&edited_ws, dir, layouts);
+    const Ws_Window *hand_written = Workspace_Find(&edited_ws, "player002");
+    CHECK(hand_written != NULL && hand_written->player.muted && hand_written->player.repeat,
+          "a player file without muted/repeat keys loads muted and repeating");
+    Ws_Window fresh = Ws_DefaultWindow(EWs_Player);
+    CHECK(fresh.player.muted && fresh.player.repeat && fresh.player.a_ms == -1 && fresh.player.b_ms == -1,
+          "new players start muted, repeating the whole source");
     Project_Issues issues;
     int problems = Workspace_Validate(&project, &edited_ws, &issues);
     bool saw_ghost = false, saw_missing = false;

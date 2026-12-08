@@ -158,7 +158,7 @@ These commands edit the files; an open editor reloads them within a second.
 | `workspace show` | One line per monitor and window |
 | `workspace validate` | Unknown sources, invalid A/B, unknown monitors/layouts/slots; exit 3 when problems are found |
 | `workspace layouts` | Built-in and custom layouts with their slots |
-| `workspace add-player TYPE ID [--id ID] [--at TIME] [--mode compact\|edit] [--monitor ID] [--slot SLOT] [--volume V] [--a TIME --b TIME [--repeat]]` | New player window showing a media, block or timeline |
+| `workspace add-player TYPE ID [--id ID] [--at TIME] [--mode compact\|edit] [--monitor ID] [--slot SLOT] [--volume V] [--sound] [--a TIME --b TIME] [--no-repeat]` | New player window showing a media, block or timeline. It starts muted and repeating (A..B, or the whole source): `--sound` unmutes it, `--no-repeat` turns repeat off |
 | `workspace remove WINDOW_ID` | Remove a window (its file is deleted) |
 | `workspace set KEY VALUE` | `name`, `desktop_mode`, `restore_playback` |
 | `workspace monitor ID KEY VALUE` | `name`, `layout`, `enabled`, `x`, `y`, `width`, `height` |

@@ -32,7 +32,9 @@ bool Ws_ParseType(const char *text, EWs_Type *out)
 Ws_Window Ws_DefaultWindow(EWs_Type type)
 {
     Ws_Window window = { .type = type, .rect = { 0.25f, 0.2f, 0.5f, 0.5f } };
-    window.player = (Ws_Player){ .speed = 1.0, .volume = 1.0f, .a_ms = -1, .b_ms = -1, .view = View_Default() };
+    // New players start muted, repeating their whole source (no A/B marks yet).
+    window.player = (Ws_Player){ .speed = 1.0, .volume = 1.0f, .muted = true, .repeat = true, .a_ms = -1, .b_ms = -1,
+                                 .view = View_Default() };
     return window;
 }
 // < TYPES
@@ -147,8 +149,8 @@ static bool LoadPlayer(const Ini *ini, Ws_Window *window, Project_Issues *issues
     player->playing     = ParseBool(Ini_Get(ini, "playback", "playing"), false);
     player->speed       = ParseDouble(Ini_Get(ini, "playback", "speed"), 1.0);
     player->volume      = (float)ParseDouble(Ini_Get(ini, "playback", "volume"), 1.0);
-    player->muted       = ParseBool(Ini_Get(ini, "playback", "muted"), false);
-    player->repeat      = ParseBool(Ini_Get(ini, "repeat", "enabled"), false);
+    player->muted       = ParseBool(Ini_Get(ini, "playback", "muted"), true);
+    player->repeat      = ParseBool(Ini_Get(ini, "repeat", "enabled"), true);
     player->a_ms        = GetInt64Or(ini, "repeat", "a_ms", -1);
     player->b_ms        = GetInt64Or(ini, "repeat", "b_ms", -1);
     if (player->speed < 0.25 || player->speed > 4)   player->speed = 1.0;

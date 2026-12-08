@@ -775,6 +775,17 @@ static void FitPreviewSize(int source_w, int source_h, int *out_w, int *out_h)
     *out_h = h & ~1;
 }
 
+// Repeat loops A..B; an unset mark is the start or the end of the source, so with no marks the
+// whole source repeats. Returns false (repeat left as is) when the range is invalid.
+static bool PlayerWin_ApplyLoop(Editor_Win *win, const Ws_Player *p)
+{
+    int64_t duration = Player_Duration(win->player);
+    int64_t a = p->a_ms >= 0 ? p->a_ms : 0;
+    int64_t b = p->b_ms >= 0 ? p->b_ms : duration;
+    if (!p->repeat) return Player_SetLoop(win->player, 0, 1, false);
+    return Player_SetLoop(win->player, a, b, true);
+}
+
 // Rebuilds the player from its saved source: segments, speed, volume, A/B repeat, position.
 static void PlayerWin_Apply(Editor_Win *win, int64_t seek_ms, bool play)
 {
@@ -801,7 +812,7 @@ static void PlayerWin_Apply(Editor_Win *win, int64_t seek_ms, bool play)
     Player_SetSpeed(win->player, p->speed > 0 ? p->speed : 1.0);
     Player_SetVolume(win->player, p->volume);
     Player_SetMuted(win->player, p->muted);
-    if (p->a_ms >= 0 && p->b_ms > p->a_ms && !Player_SetLoop(win->player, p->a_ms, p->b_ms, p->repeat)) p->repeat = false;
+    if (!PlayerWin_ApplyLoop(win, p)) p->repeat = false;
     if (seek_ms > 0) Player_Seek(win->player, seek_ms);
     if (play) Player_Play(win->player);
     UpdateTitle(win);
@@ -814,9 +825,8 @@ static void PlayerWin_SetSource(Editor_Win *win, ESource type, const char *id, i
     Ws_Player *p = &state->player;
     bool same = p->source_type == type && strcmp(p->source, id) == 0;
     if (!same) {
-        // A/B are times of the old source: they mean nothing for the new one.
+        // A/B are times of the old source: they mean nothing for the new one. Repeat stays.
         p->a_ms = p->b_ms = -1;
-        p->repeat = false;
     }
     p->source_type = type;
     Util_CopyString(p->source, sizeof(p->source), id);
@@ -841,9 +851,9 @@ static void PlayerWin_Mark(Editor_Win *win, bool is_a)
         // Marking B before A (or A after B) starts a new range at this point.
         if (is_a) p->b_ms = -1; else p->a_ms = -1;
     }
-    if (p->repeat) {
-        bool ok = p->a_ms >= 0 && p->b_ms > p->a_ms && Player_SetLoop(win->player, p->a_ms, p->b_ms, true);
-        if (!ok) { p->repeat = false; Player_SetLoop(win->player, 0, 1, false); }
+    if (p->repeat && !PlayerWin_ApplyLoop(win, p)) {
+        p->repeat = false;
+        PlayerWin_ApplyLoop(win, p);
     }
     char text[32];
     FormatShort(text, sizeof(text), is_a ? p->a_ms : p->b_ms);
@@ -853,11 +863,18 @@ static void PlayerWin_Mark(Editor_Win *win, bool is_a)
 
 static void AfterEdit(void);
 
-// A--/A++ and B--/B++ move an edge by one frame of the source. With A/B repeat on they move the
-// marks; otherwise, on a block, they trim the block itself (every use of it changes).
+// A--/A++ and B--/B++ move an edge by one frame of the source. With repeat on they move the
+// marks, except on a block without marks: there (and with repeat off) they trim the block itself
+// (every use of it changes).
 static bool PlayerWin_CanNudge(const Ws_Player *p)
 {
     return p->repeat || p->source_type == ESource_Block;
+}
+
+static bool PlayerWin_NudgesMarks(const Ws_Player *p)
+{
+    bool has_marks = p->a_ms >= 0 || p->b_ms >= 0;
+    return p->repeat && (has_marks || p->source_type != ESource_Block);
 }
 
 static void PlayerWin_Nudge(Editor_Win *win, bool is_a, int direction)
@@ -870,7 +887,7 @@ static void PlayerWin_Nudge(Editor_Win *win, bool is_a, int direction)
     int64_t step = frame * direction;
     char text[32];
 
-    if (p->repeat) {
+    if (PlayerWin_NudgesMarks(p)) {
         int64_t duration = Player_Duration(win->player);
         int64_t a = p->a_ms >= 0 ? p->a_ms : 0;
         int64_t b = p->b_ms >= 0 ? p->b_ms : duration;
@@ -906,26 +923,29 @@ static void PlayerWin_ToggleRepeat(Editor_Win *win)
     Ws_Window *state = Win_State(win);
     if (state == NULL) return;
     Ws_Player *p = &state->player;
-    int64_t duration = Player_Duration(win->player);
-    int64_t a = p->a_ms >= 0 ? p->a_ms : 0;
-    int64_t b = p->b_ms >= 0 ? p->b_ms : duration;
-    if (!p->repeat && !Player_SetLoop(win->player, a, b, true)) {
+    p->repeat = !p->repeat;
+    if (!PlayerWin_ApplyLoop(win, p)) {
         SetStatus(true, "Repeat: %s", Error_Get());
+        p->repeat = false;
+        PlayerWin_ApplyLoop(win, p);
         return;
     }
-    if (p->repeat) Player_SetLoop(win->player, a, b, false);
-    p->repeat = !p->repeat;
-    if (p->repeat) { p->a_ms = a; p->b_ms = b; }
     MarkWorkspaceDirty();
+}
+
+static void PlayerWin_SetRepeat(Editor_Win *win, bool on)
+{
+    Ws_Window *state = Win_State(win);
+    if (state != NULL && state->player.repeat != on) PlayerWin_ToggleRepeat(win);
 }
 
 static void PlayerWin_ClearMarks(Editor_Win *win)
 {
     Ws_Window *state = Win_State(win);
     if (state == NULL) return;
+    // Repeat stays on or off; without marks it covers the whole source.
     state->player.a_ms = state->player.b_ms = -1;
-    state->player.repeat = false;
-    Player_SetLoop(win->player, 0, 1, false);
+    if (!PlayerWin_ApplyLoop(win, &state->player)) state->player.repeat = false;
     MarkWorkspaceDirty();
 }
 
@@ -4395,9 +4415,9 @@ static void DrawWindowProperties(Rectangle area, Editor_Win *win)
     GUI_Float(GUI_MakeBox(InspectorField(&area, "Speed")), &speed, (float)PLAYER_MIN_SPEED, (float)PLAYER_MAX_SPEED);
     p->speed = speed;
     GUI_Check(GUI_MakeBox(InspectorField(&area, "Muted")), &p->muted, "Muted", "Sound on");
-    if (p->a_ms >= 0 && p->b_ms > p->a_ms) {
+    {
         bool repeat = p->repeat;
-        GUI_Check(GUI_MakeBox(InspectorField(&area, "A/B repeat")), &repeat, "On", "Off");
+        GUI_Check(GUI_MakeBox(InspectorField(&area, "Repeat")), &repeat, "On", "Off");
         if (repeat != p->repeat) PlayerWin_ToggleRepeat(win);
     }
     if (before.player.volume != p->volume) Player_SetVolume(win->player, p->volume);
@@ -4858,7 +4878,7 @@ static void Acc_Phase1(void)
     case 12:
         p = Acc_Player("player003", &win);
         PlayerWin_Mark(win, false);
-        PlayerWin_ToggleRepeat(win);
+        PlayerWin_SetRepeat(win, true);
         Acc_Check(p->a_ms == 600 && p->b_ms == 1133, "11 A and B marked", "A=%lld B=%lld (expected 600, 1133)", (long long)p->a_ms, (long long)p->b_ms);
         Acc_Check(Player_LoopEnabled(win->player) && p->repeat, "12 A/B repeat on", "");
         Player_Play(win->player);
@@ -4891,7 +4911,8 @@ static void Acc_Phase1(void)
         {
             Editor_Win *original = NULL;
             Acc_Player("player003", &original);
-            Acc_Check(p->a_ms < 0 && !Player_LoopEnabled(win->player) && Player_Position(win->player) >= 1400, "14 duplicate edited on its own",
+            // Clear forgets A and B; repeat stays on, now over the whole source.
+            Acc_Check(p->a_ms < 0 && p->b_ms < 0 && Player_Position(win->player) >= 1400, "14 duplicate edited on its own",
                 "player004 at %lld ms, no A/B", (long long)Player_Position(win->player));
             Acc_Check(Player_LoopEnabled(original->player) && ACC.wraps >= 2 && ACC.samples_min >= 600 && ACC.samples_max < 1133,
                 "15 original keeps looping A..B", "%d wrap(s), positions %lld..%lld", ACC.wraps, (long long)ACC.samples_min, (long long)ACC.samples_max);
@@ -5021,8 +5042,11 @@ static void Acc_Phase2(void)
         Ini_GetInt64(&expect, section, "zoom_pct", &zoom);
         bool looping = strcmp(Ini_GetOr(&expect, section, "repeat", ""), "true") == 0;
         int64_t now = Player_Position(win->player);
-        // A looping player resumes inside its loop; others exactly where they were.
-        bool position_ok = looping ? now >= a && now < b : llabs(now - position) <= 40;
+        // A looping player resumes inside its loop (an unset mark is the start/end of the source);
+        // others exactly where they were.
+        int64_t loop_a = a >= 0 ? a : 0;
+        int64_t loop_b = b >= 0 ? b : Player_Duration(win->player);
+        bool position_ok = looping ? now >= loop_a && now < loop_b : llabs(now - position) <= 40;
         if (!position_ok) MISMATCH("%s position %lld (saved %lld)", win->id, (long long)now, (long long)position);
         if (lroundf(Player_Volume(win->player) * 100) != volume) MISMATCH("%s volume", win->id);
         if (Player_IsMuted(win->player) != (strcmp(Ini_GetOr(&expect, section, "muted", ""), "true") == 0)) MISMATCH("%s mute", win->id);
@@ -5177,7 +5201,7 @@ int Editor_Run(const char *project_dir)
             Editor_Win *second = PlayerCount() > 1 ? ActivePlayer() : NULL;
             if (frame_number == 45 && second != NULL) { Win_State(second)->player.edit_mode = true; Player_Play(second->player); }
             if (frame_number == 90 && second != NULL)  PlayerWin_Mark(second, true);
-            if (frame_number == 110 && second != NULL) { PlayerWin_Mark(second, false); PlayerWin_ToggleRepeat(second); }
+            if (frame_number == 110 && second != NULL) { PlayerWin_Mark(second, false); PlayerWin_SetRepeat(second, true); }
             // A++ then B-- move the repeat marks by exactly one frame each.
             if (frame_number == 115 && second != NULL) {
                 Ws_Player *sp = &Win_State(second)->player;
@@ -5192,7 +5216,7 @@ int Editor_Run(const char *project_dir)
             // Without repeat, on a block, A++ trims the block start; A-- puts it back.
             if (frame_number == 117 && second != NULL && Win_State(second)->player.source_type == ESource_Block) {
                 Ws_Player *sp = &Win_State(second)->player;
-                PlayerWin_ToggleRepeat(second);
+                PlayerWin_SetRepeat(second, false);
                 char id[ID_LEN];
                 Util_CopyString(id, sizeof(id), sp->source);
                 Block *block = Block_Find(&ED.project, id);
@@ -5203,7 +5227,7 @@ int Editor_Run(const char *project_dir)
                 PlayerWin_Nudge(second, true, -1);
                 block = Block_Find(&ED.project, id);
                 bool restored = block != NULL && block->start_ms == start;
-                PlayerWin_ToggleRepeat(second);
+                PlayerWin_SetRepeat(second, true);
                 printf("%s gui A++/A-- on a block trim its start and back (%lld)\n", trimmed && restored ? "ok  " : "FAIL", (long long)start);
                 fflush(stdout);
             }

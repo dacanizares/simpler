@@ -116,8 +116,8 @@ next time ([docs/workspace.md](docs/workspace.md)).
   **Editor** goes back. Saved as `minimal` in `workspace/active.ini`.
 - **Windows** menu: every window front to back, a click brings it to the front; **Reorder and edit
   windows...** opens the Windows manager (Front/Up/Down/Back and each window's properties).
-- **Players**: up to 10, each with its own source, volume, mute, speed and A/B repeat. Every video and
-  block has **Play Active** (load into the active player, title marked `*`, and play) and
+- **Players**: up to 10, each with its own source, volume, mute, speed and A/B repeat. New players
+  start muted and repeating (the whole source until A/B are marked). Every video and block has **Play Active** (load into the active player, title marked `*`, and play) and
   **Play New** (open a new player and play), in its list row and in the inspector. Clicking a row
   only selects it. Players
   switch between **Compact** and **Edit** mode on their title bar; **Dup** copies one
@@ -125,9 +125,10 @@ next time ([docs/workspace.md](docs/workspace.md)).
 - **New block**: in a player mark **A** (`I`) and **B** (`O`), press **New block** (`B`); the
   buttons are there in both Compact and Edit mode. For a compositor player it makes one block per
   clip the range crosses; the source does not change.
-- **Fine-tune by one frame**: with A/B repeat on, or when the player shows a block, small
+- **Fine-tune by one frame**: with repeat on, or when the player shows a block, small
   **A--** **A++** **B--** **B++** buttons appear next to A and B. With repeat they move the marks;
-  on a block without repeat they trim the block's start/end (every use of the block changes).
+  on a block without repeat or without marks they trim the block's start/end (every use of the
+  block changes).
 - **Exact frames**: the player shows the real frame number; **Copy info** (`Ctrl+C`) copies the
   frame's media, timestamp and index as text.
 - **View**: wheel zooms at the cursor, right/middle drag pans, double click resets, **Crop** shows

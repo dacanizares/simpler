@@ -161,6 +161,9 @@ I/O = A/B, R repeat, M mute, [ ] speed, Ctrl+C copy frame info, 0 reset view, Ct
 - [x] Minimal audio player (`[workspace] minimal`): albums, list, transport, auto-advance, repeat.
 - [x] Blocks like media in the library: block tags (`tags=`, `video block tag|untag`, kept by
       split/trim forks), albums hold `block:<id>` items (library list, minimal player, inspector).
+- [x] New players start muted and repeating (whole source until A/B are marked; Clear keeps
+      repeat). `add-player --sound --no-repeat`. A frame step right after a seek no longer repeats
+      the shown frame (steps wait for the seek's frames).
 
 ## Possible follow-ups
 

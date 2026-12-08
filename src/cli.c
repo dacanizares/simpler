@@ -88,7 +88,7 @@ static const char *USAGE =
     "\n"
     "workspace show | validate | layouts  the GUI workspace (workspace/active.ini ...)\n"
     "workspace add-player TYPE ID [--id ID] [--at TIME] [--mode compact|edit]\n"
-    "          [--monitor ID] [--slot SLOT] [--volume V] [--a TIME --b TIME [--repeat]]\n"
+    "          [--monitor ID] [--slot SLOT] [--volume V] [--sound] [--a TIME --b TIME] [--no-repeat]\n"
     "workspace remove WINDOW_ID\n"
     "workspace set KEY VALUE              name, desktop_mode, restore_playback\n"
     "workspace monitor ID KEY VALUE       name, layout, enabled, x, y, width, height\n"
@@ -1035,7 +1035,8 @@ static void PrintWorkspace(const Workspace *ws)
             const Ws_Player *p = &w->player;
             printf(" source=%s:%s at=%lld %s speed=%.2f volume=%.2f%s", Source_Name(p->source_type), p->source,
                 (long long)p->position_ms, p->edit_mode ? "edit" : "compact", p->speed, p->volume, p->muted ? " muted" : "");
-            if (p->a_ms >= 0 || p->b_ms >= 0) printf(" ab=%lld..%lld%s", (long long)p->a_ms, (long long)p->b_ms, p->repeat ? " repeat" : "");
+            if (p->a_ms >= 0 || p->b_ms >= 0) printf(" ab=%lld..%lld", (long long)p->a_ms, (long long)p->b_ms);
+            if (p->repeat) printf(" repeat");
             if (p->view.crop_enabled) printf(" crop=%.2f,%.2f,%.2f,%.2f", p->view.crop.x, p->view.crop.y, p->view.crop.width, p->view.crop.height);
             if (p->view.zoom != 1.0f) printf(" zoom=%.2f", p->view.zoom);
         }
@@ -1065,10 +1066,12 @@ static int CmdWorkspaceAddPlayer(Project *project, Workspace *ws, Args *rest)
     const char *volume  = TakeOption(rest, "--volume", true);
     const char *mark_a  = TakeOption(rest, "--a", true);
     const char *mark_b  = TakeOption(rest, "--b", true);
-    bool repeat         = TakeOption(rest, "--repeat", false) != NULL;
+    bool repeat_on      = TakeOption(rest, "--repeat", false) != NULL;     // The default; still accepted
+    bool repeat_off     = TakeOption(rest, "--no-repeat", false) != NULL;
+    bool sound          = TakeOption(rest, "--sound", false) != NULL;
     if (HasUnknownOption(rest)) return CLI_USAGE;
-    if (rest->count != 2 || (mark_a == NULL) != (mark_b == NULL) || (repeat && mark_a == NULL)) {
-        return Usage("workspace add-player media|block|timeline ID [--id ID] [--at TIME] [--mode compact|edit] [--monitor ID] [--slot SLOT] [--volume V] [--a TIME --b TIME [--repeat]]");
+    if (rest->count != 2 || (mark_a == NULL) != (mark_b == NULL) || (repeat_on && repeat_off)) {
+        return Usage("workspace add-player media|block|timeline ID [--id ID] [--at TIME] [--mode compact|edit] [--monitor ID] [--slot SLOT] [--volume V] [--sound] [--a TIME --b TIME] [--no-repeat]");
     }
     ESource type;
     if (!Source_Parse(rest->items[0], &type)) return FailEngine();
@@ -1091,8 +1094,10 @@ static int CmdWorkspaceAddPlayer(Project *project, Workspace *ws, Args *rest)
             Error_Set("invalid A/B range: A must be before B, inside 0..%lld ms", (long long)duration);
             return FailEngine();
         }
-        window->player.repeat = repeat;
     }
+    // New players start muted and repeating (Ws_DefaultWindow).
+    if (repeat_off) window->player.repeat = false;
+    if (sound)      window->player.muted  = false;
     if (monitor != NULL) Util_CopyString(window->monitor, sizeof(window->monitor), monitor);
     if (slot != NULL) {
         Util_CopyString(window->slot, sizeof(window->slot), slot);
