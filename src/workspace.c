@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 // > TYPES
 static const char *TYPE_NAMES[EWs_Count] = { "player", "library", "inspector", "timeline", "panel" };
@@ -180,8 +181,33 @@ static void LoadTimeline(const Ini *ini, Ws_Window *window)
     if (timeline->playhead_ms < 0) timeline->playhead_ms = 0;
 }
 
+// Reads the type and id of a window file. A file without [window] type is a player when it has
+// a [player] section, and always in the legacy players/ folder. Returns false (with Error_Set)
+// for an unknown type or an invalid id.
+static bool ReadWindowIdentity(const Ini *ini, const char *stem, bool legacy_players, EWs_Type *out_type, const char **out_id)
+{
+    EWs_Type type = EWs_Player;
+    const char *type_name = Ini_Get(ini, "window", "type");
+    bool implicit_player = type_name == NULL && (legacy_players || Ini_HasSection(ini, "player"));
+    if (!implicit_player && !Ws_ParseType(type_name, &type)) {
+        Error_Set("unknown window type '%s'", type_name != NULL ? type_name : "");
+        return false;
+    }
+    const char *id = Ini_Get(ini, "window", "id");
+    if (id == NULL && type == EWs_Player) id = Ini_Get(ini, "player", "id");
+    if (id == NULL) id = stem;
+    if (!Util_IsValidId(id)) {
+        Error_Set("invalid window id '%s'", id);
+        return false;
+    }
+    *out_type = type;
+    *out_id = id;
+    return true;
+}
+
 static void LoadWindowFiles(Workspace *ws, const char *dir, const char *sub)
 {
+    bool legacy_players = strcmp(sub, LEGACY_PLAYERS_DIR) == 0;
     char folder[PATH_LEN];
     Util_JoinPath(folder, sizeof(folder), dir, sub);
     char **names = NULL;
@@ -195,16 +221,15 @@ static void LoadWindowFiles(Workspace *ws, const char *dir, const char *sub)
             AddIssue(&ws->issues, "unreadable workspace file %s: %s", path, Error_Get());
             continue;
         }
-        bool is_player = strcmp(sub, "players") == 0;
-        EWs_Type type = EWs_Player;
-        if (!is_player && !Ws_ParseType(Ini_Get(&ini, "window", "type"), &type)) {
-            AddIssue(&ws->issues, "%s: unknown window type '%s'", path, Ini_GetOr(&ini, "window", "type", ""));
+        EWs_Type type;
+        const char *id;
+        if (!ReadWindowIdentity(&ini, stem, legacy_players, &type, &id)) {
+            AddIssue(&ws->issues, "%s: %s", path, Error_Get());
             Ini_Free(&ini);
             continue;
         }
-        const char *id = Ini_GetOr(&ini, is_player ? "player" : "window", "id", stem);
-        if (!Util_IsValidId(id) || Workspace_Find(ws, id) != NULL) {
-            AddIssue(&ws->issues, "%s: invalid or duplicate window id '%s'", path, id);
+        if (Workspace_Find(ws, id) != NULL) {
+            AddIssue(&ws->issues, "%s: duplicate window id '%s'", path, id);
             Ini_Free(&ini);
             continue;
         }
@@ -293,8 +318,8 @@ bool Workspace_Load(Workspace *ws, const char *dir, const char *layouts_dir)
     }
     Ini_Free(&ini);
 
-    LoadWindowFiles(ws, dir, "players");
-    LoadWindowFiles(ws, dir, "windows");
+    LoadWindowFiles(ws, dir, WINDOWS_DIR);
+    LoadWindowFiles(ws, dir, LEGACY_PLAYERS_DIR);
     if (ws->window_count > 1) qsort(ws->windows, (size_t)ws->window_count, sizeof(Ws_Window), CompareOrder);
     return true;
 }
@@ -303,10 +328,8 @@ bool Workspace_Load(Workspace *ws, const char *dir, const char *layouts_dir)
 // > SAVE
 static void SaveWindowSection(Ini *ini, const Ws_Window *window)
 {
-    if (window->type != EWs_Player) {
-        Ini_Set(ini, "window", "id", window->id);
-        Ini_Set(ini, "window", "type", Ws_TypeName(window->type));
-    }
+    Ini_Set(ini, "window", "id", window->id);
+    Ini_Set(ini, "window", "type", Ws_TypeName(window->type));
     Ini_Set(ini, "window", "monitor", window->monitor);
     SetBool(ini, "window", "docked", window->docked);
     Ini_Set(ini, "window", "slot", window->slot);
@@ -321,7 +344,7 @@ static void SaveWindowSection(Ini *ini, const Ws_Window *window)
 static void SavePlayer(Ini *ini, const Ws_Window *window)
 {
     const Ws_Player *player = &window->player;
-    Ini_Set(ini, "player", "id", window->id);
+    Ini_Remove(ini, "player", "id");      // [window] id names every window
     Ini_Set(ini, "player", "source_type", Source_Name(player->source_type));
     Ini_Set(ini, "player", "source", player->source);
     Ini_Set(ini, "player", "mode", player->edit_mode ? "edit" : "compact");
@@ -357,24 +380,37 @@ static void SaveTimeline(Ini *ini, const Ws_Window *window)
 static bool SaveWindow(const Ws_Window *window, const char *dir)
 {
     char folder[PATH_LEN], name[ID_LEN + 8], path[PATH_LEN];
-    Util_JoinPath(folder, sizeof(folder), dir, window->type == EWs_Player ? "players" : "windows");
+    Util_JoinPath(folder, sizeof(folder), dir, WINDOWS_DIR);
     if (!Util_MakeDirs(folder)) return false;
     snprintf(name, sizeof(name), "%s.ini", window->id);
     Util_JoinPath(path, sizeof(path), folder, name);
 
+    // A player still in the legacy players/ folder moves here with its comments and unknown keys.
+    char base[PATH_LEN];
+    Util_CopyString(base, sizeof(base), path);
+    if (window->type == EWs_Player && !Util_FileExists(path)) {
+        char legacy[PATH_LEN];
+        Util_JoinPath(legacy, sizeof(legacy), dir, LEGACY_PLAYERS_DIR);
+        Util_JoinPath(legacy, sizeof(legacy), legacy, name);
+        if (Util_FileExists(legacy)) Util_CopyString(base, sizeof(base), legacy);
+    }
+
     Ini ini;
-    Ini_LoadOrEmpty(&ini, path);
-    if (window->type == EWs_Player)   SavePlayer(&ini, window);
+    Ini_LoadOrEmpty(&ini, base);
     SaveWindowSection(&ini, window);
+    if (window->type == EWs_Player)   SavePlayer(&ini, window);
     if (window->type == EWs_Timeline) SaveTimeline(&ini, window);
     bool ok = Ini_Save(&ini, path);
     Ini_Free(&ini);
     return ok;
 }
 
-// Removes window files whose window is gone (closed in the GUI or removed by a command).
-static void RemoveStaleFiles(const Workspace *ws, const char *dir, const char *sub, bool players)
+// Removes window files whose window is gone (closed in the GUI or removed by a command). Every
+// window is saved in windows/<id>.ini, so the legacy players/ folder keeps none. Files that do
+// not read as a window are never removed: they stay on disk and are reported on load.
+static void RemoveStaleFiles(const Workspace *ws, const char *dir, const char *sub)
 {
+    bool legacy_players = strcmp(sub, LEGACY_PLAYERS_DIR) == 0;
     char folder[PATH_LEN];
     Util_JoinPath(folder, sizeof(folder), dir, sub);
     char **names = NULL;
@@ -382,15 +418,23 @@ static void RemoveStaleFiles(const Workspace *ws, const char *dir, const char *s
     for (int i = 0; i < count; i++) {
         char stem[ID_LEN], path[PATH_LEN];
         Util_StemName(stem, sizeof(stem), names[i]);
-        bool keep = false;
-        for (int w = 0; w < ws->window_count && !keep; w++) {
-            bool same_kind = (ws->windows[w].type == EWs_Player) == players;
-            keep = same_kind && strcmp(ws->windows[w].id, stem) == 0;
-        }
         Util_JoinPath(path, sizeof(path), folder, names[i]);
-        if (!keep) Util_RemoveFile(path);
+        bool keep = false;
+        for (int w = 0; w < ws->window_count && !keep && !legacy_players; w++) {
+            keep = strcmp(ws->windows[w].id, stem) == 0;
+        }
+        if (keep) continue;
+
+        Ini ini;
+        if (!Ini_Load(&ini, path)) continue;
+        EWs_Type type;
+        const char *id;
+        bool is_window = ReadWindowIdentity(&ini, stem, legacy_players, &type, &id);
+        Ini_Free(&ini);
+        if (is_window) Util_RemoveFile(path);
     }
     Util_FreeList(names, count);
+    if (legacy_players) rmdir(folder);      // Only succeeds when the folder is empty
 }
 
 bool Workspace_Save(const Workspace *ws, const char *dir)
@@ -424,15 +468,15 @@ bool Workspace_Save(const Workspace *ws, const char *dir)
 
     for (int i = 0; i < ws->window_count && ok; i++) ok = SaveWindow(&ws->windows[i], dir);
     if (ok) {
-        RemoveStaleFiles(ws, dir, "players", true);
-        RemoveStaleFiles(ws, dir, "windows", false);
+        RemoveStaleFiles(ws, dir, WINDOWS_DIR);
+        RemoveStaleFiles(ws, dir, LEGACY_PLAYERS_DIR);
     }
     return ok;
 }
 
 int64_t Workspace_Signature(const char *dir)
 {
-    static const char *subs[] = { "", "players", "windows", "layouts" };
+    static const char *subs[] = { "", WINDOWS_DIR, LEGACY_PLAYERS_DIR, "layouts" };
     int64_t signature = 1469598103934665603LL;
     for (size_t s = 0; s < sizeof(subs) / sizeof(subs[0]); s++) {
         char folder[PATH_LEN];

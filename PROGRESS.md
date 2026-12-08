@@ -110,6 +110,12 @@ I/O = A/B, R repeat, M mute, [ ] speed, Ctrl+C copy frame info, 0 reset view, Ct
 - [x] Desktop mode fullscreen over the used monitors on X11 (`src/x11win.c`): covers the KDE
       panel and stays above it; the launcher still opens on top. Span now 3520x1080.
 
+## Workspace files
+
+- [x] Players and windows in one folder: `workspace/windows/<id>.ini` with `[window] type=player`
+      (was `players/<id>.ini`). Old `players/` files are still read and moved on the next save,
+      comments kept; files that do not read as a window are never removed.
+
 ## Possible follow-ups
 
 - UI scale (F7/F8) is one value for every monitor and is not saved; persist it in the workspace.

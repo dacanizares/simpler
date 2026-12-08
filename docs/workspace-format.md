@@ -3,10 +3,9 @@
 ```text
 workspace/
   active.ini             workspace settings and monitors
-  players/<id>.ini       one file per player window
-  windows/<id>.ini       one file per other window (library, inspector, timeline, panel)
+  windows/<id>.ini       one file per window: players, library, inspector, timeline, panel
   layouts/<id>.ini       custom layouts (see monitor-layouts.md)
-  presets/<name>/        snapshots: active.ini, players/, windows/
+  presets/<name>/        snapshots: active.ini, windows/
 ```
 
 All files are INI as in [project-format.md](project-format.md): unknown keys and comments are
@@ -47,11 +46,27 @@ height=1440
 desktop mode, default true), and the last known desktop geometry `x y width height`. Monitors
 that are not connected are kept.
 
-## players/&lt;id&gt;.ini
+## windows/&lt;id&gt;.ini
+
+Every window has the same `[window]` section (type and placement). Players add their
+`[player]`, `[playback]`, `[repeat]`, `[viewport]` and `[crop]` sections; timelines add
+`[timeline]`.
 
 ```ini
-[player]
+[window]
 id=player002
+type=player             ; player, library, inspector, timeline, panel
+monitor=monitor01
+docked=true
+slot=left
+x=0.25                  ; used when not docked or maximized
+y=0.1
+width=0.45
+height=0.5
+maximized=false
+order=0                 ; 0 = front
+
+[player]
 source_type=block       ; none, media, block, timeline
 source=intro
 mode=edit               ; compact or edit
@@ -80,25 +95,14 @@ x=0                     ; normalized to the source picture
 y=0
 width=1
 height=1
-
-[window]
-monitor=monitor01
-docked=true
-slot=left
-x=0.25                  ; used when not docked or maximized
-y=0.1
-width=0.45
-height=0.5
-maximized=false
-order=0                 ; 0 = front
 ```
 
-## windows/&lt;id&gt;.ini
+A timeline window:
 
 ```ini
 [window]
 id=timeline001
-type=timeline           ; library, inspector, timeline, panel
+type=timeline
 monitor=monitor01
 docked=false
 slot=
@@ -109,7 +113,7 @@ height=0.38
 maximized=false
 order=1
 
-[timeline]              ; timeline windows only
+[timeline]
 source=main
 zoom_pixels_per_second=160      ; 0 = fit the whole timeline
 scroll_ms=0
@@ -117,11 +121,21 @@ playhead_ms=2233
 player=player001                ; player the timeline drives
 ```
 
+A file without `[window] type` that has a `[player]` section is a player. The id is
+`[window] id`, then `[player] id`, then the file stem.
+
+### Older workspaces: players/
+
+Workspaces written before windows and players were merged keep players in `players/<id>.ini`
+(id in `[player] id`, no `[window] type`). They are still read. On the next save each one moves to
+`windows/<id>.ini` with its comments and unknown keys, and the empty `players/` folder is
+removed. Files that cannot be read as a window are never removed: they stay and are reported.
+
 ## Writing workspace files by hand or from scripts
 
-- New player: write `players/<id>.ini` with at least `[player] source_type` and `source`; the
+- New player: write `windows/<id>.ini` with at least `[player] source_type` and `source`; the
   open editor picks it up within a second. Or use `video workspace add-player`.
-- File names do not need to match ids: `[player] id` / `[window] id` win and the file stem is
+- File names do not need to match ids: `[window] id` (or `[player] id`) wins and the file stem is
   the fallback. The editor saves each window as `<id>.ini`.
 - A window whose source no longer exists is kept and reported, never deleted.
 - `video workspace show|validate|set|monitor|remove|preset ...` edit the same files ([cli.md](cli.md#workspace)).

@@ -2,10 +2,10 @@
 // Workspace: the presentation state of the GUI, kept apart from media, blocks and timelines.
 //
 //   workspace/active.ini           [workspace] settings and [monitor.<id>] sections
-//   workspace/players/<id>.ini     one file per player window (source, playback, A/B, viewport, window)
-//   workspace/windows/<id>.ini     library, inspector, timeline and workspace panel windows
+//   workspace/windows/<id>.ini     one file per window: [window] type and placement, plus
+//                                  [player]... for players and [timeline] for timelines
 //   workspace/layouts/<id>.ini     custom layouts (built-in layouts need no file)
-//   workspace/presets/<name>/      named snapshots with the same active.ini, players/, windows/
+//   workspace/presets/<name>/      named snapshots with the same active.ini and windows/
 //
 // Every file is plain INI written with the project's INI layer: unknown keys and comments
 // survive saves, and files can be written by hand or by scripts (see docs/workspace-format.md).
@@ -20,6 +20,8 @@
 
 #define WORKSPACE_DIR       "workspace"
 #define WORKSPACE_FILE      "active.ini"
+#define WINDOWS_DIR         "windows"
+#define LEGACY_PLAYERS_DIR  "players"   // Read for older workspaces; moved to windows/ on save
 
 typedef enum {
     EWs_Player,
@@ -95,7 +97,8 @@ void        Workspace_Free(Workspace *ws);
 // Reads `dir` (missing files give an empty workspace) and the layouts in `layouts_dir`.
 bool        Workspace_Load(Workspace *ws, const char *dir, const char *layouts_dir);
 // Writes active.ini and one file per window (atomic replacement, unknown keys kept). Files of
-// windows that no longer exist are removed from players/ and windows/.
+// windows that no longer exist are removed from windows/; players found in the legacy players/
+// folder are moved to windows/.
 bool        Workspace_Save(const Workspace *ws, const char *dir);
 int64_t     Workspace_Signature(const char *dir);
 

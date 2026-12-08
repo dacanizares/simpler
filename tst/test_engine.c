@@ -473,7 +473,7 @@ static void TestSourcesAndWorkspace(const char *work_dir)
     CHECK(Workspace_Save(&ws, dir), "workspace saves");
 
     char player_path[PATH_LEN];
-    Util_JoinPath(player_path, sizeof(player_path), dir, "players/player001.ini");
+    Util_JoinPath(player_path, sizeof(player_path), dir, "windows/player001.ini");
     char *text = Util_ReadFile(player_path, NULL);
     CHECK(text != NULL && strstr(text, "volume=0.3500") && strstr(text, "a_ms=1000") && strstr(text, "[crop]\nenabled=true"), "player file is plain readable INI");
     char edited[8192];
@@ -504,7 +504,7 @@ static void TestSourcesAndWorkspace(const char *work_dir)
     CHECK(text != NULL && strstr(text, "; my note") && strstr(text, "keep=me") && strstr(text, "position_ms=999"), "unknown keys and comments survive autosave");
     free(text);
     char closed[PATH_LEN];
-    Util_JoinPath(closed, sizeof(closed), dir, "players/player002.ini");
+    Util_JoinPath(closed, sizeof(closed), dir, "windows/player002.ini");
     CHECK(!Util_FileExists(closed), "closed player's file is removed");
 
     // Presets are independent snapshots.

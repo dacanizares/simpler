@@ -311,9 +311,9 @@ expect_code 1 "invalid A/B range refused" "$V" workspace add-player media cam_on
 expect_code 1 "unknown source refused" "$V" workspace add-player media nothing
 expect_code 0 "set monitor layout" "$V" workspace monitor monitor02 layout grid_2x2
 expect_code 1 "unknown layout refused" "$V" workspace monitor monitor02 layout nope
-check "player file written" grep -q "^a_ms=1000$" workspace/players/player001.ini
-check "player mode and slot" sh -c "grep -q '^mode=edit$' workspace/players/player001.ini && grep -q '^slot=top_left$' workspace/players/player001.ini"
-check "per-player volume" grep -q "^volume=0.3500$" workspace/players/player002.ini
+check "player file written" grep -q "^a_ms=1000$" workspace/windows/player001.ini
+check "player mode and slot" sh -c "grep -q '^mode=edit$' workspace/windows/player001.ini && grep -q '^slot=top_left$' workspace/windows/player001.ini"
+check "per-player volume" grep -q "^volume=0.3500$" workspace/windows/player002.ini
 check "monitor layout in active.ini" sh -c "sed -n '/\[monitor.monitor02\]/,/^\[/p' workspace/active.ini | grep -q '^layout=grid_2x2$'"
 expect_code 0 "workspace validates" "$V" workspace validate
 mkdir -p workspace/layouts
@@ -336,6 +336,7 @@ height=1
 LAYOUT
 check "hand-written layout is listed" sh -c "'$V' workspace layouts | grep -q '^wide .*2 slot(s) (custom): wide narrow'"
 expect_code 0 "use the custom layout" "$V" workspace monitor monitor01 layout wide
+mkdir -p workspace/players   # legacy folder of older workspaces
 cat > workspace/players/agent.ini <<'PLAYER'
 ; written by a script
 [player]
@@ -363,17 +364,23 @@ check "hand-written player is loaded" sh -c "'$V' workspace show | grep -q 'agen
 expect_code 0 "workspace with hand-written files validates" "$V" workspace validate
 expect_code 0 "save preset" "$V" workspace preset save analysis
 "$V" workspace remove player001 >/dev/null
-check "removing a window removes its file" test ! -e workspace/players/player001.ini
-check "preset keeps its snapshot" test -f workspace/presets/analysis/players/player001.ini
-check "script comment survives saves" grep -q "; written by a script" workspace/players/agent.ini
+check "removing a window removes its file" test ! -e workspace/windows/player001.ini
+check "preset keeps its snapshot" test -f workspace/presets/analysis/windows/player001.ini
+check "legacy players/ file moved to windows/" sh -c "test -f workspace/windows/agent.ini && test ! -e workspace/players"
+check "script comment survives saves" grep -q "; written by a script" workspace/windows/agent.ini
+check "moved player file names its type" grep -q "^type=player$" workspace/windows/agent.ini
 expect_code 0 "load preset" "$V" workspace preset load analysis
 check "preset restored the player" sh -c "'$V' workspace show | grep -q 'player001 .*ab=1000..2000 repeat'"
 check "preset list" sh -c "'$V' workspace preset list | grep -q '^analysis$'"
 expect_code 1 "preset name must be an id" "$V" workspace preset save "../x"
-printf '[player]\nsource_type=media\nsource=ghost\n' > workspace/players/ghost.ini
+printf '[player]\nsource_type=media\nsource=ghost\n' > workspace/windows/ghost.ini
 expect_code 3 "validate reports a player with an unknown source" "$V" workspace validate
 check "invalid player is kept, not dropped" sh -c "'$V' workspace show | grep -q 'ghost'"
-rm workspace/players/ghost.ini
+rm workspace/windows/ghost.ini
+printf '[window]\ntype=spaceship\n' > workspace/windows/broken.ini
+"$V" workspace set name Kept >/dev/null
+check "a window file of unknown type is never removed" test -f workspace/windows/broken.ini
+rm workspace/windows/broken.ini
 check "workspace is plain text" sh -c '! grep -rIL . workspace | grep -q .'
 check "workspace operations never touched media" sh -c '[ "$(find . -name "*.mp4" | wc -l)" -eq 1 ]'
 

@@ -18,7 +18,7 @@ range (see [playback.md](playback.md#several-players)).
 - The timeline window drives one player (`[timeline] player` in its window file). Clicking the
   ruler or an entry switches that player to the timeline if it shows something else.
 - Closing a player window (its `x`) stops its decoders, frees its audio stream and removes its
-  file from `workspace/players/`.
+  file from `workspace/windows/`.
 
 ## Modes
 

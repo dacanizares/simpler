@@ -3786,7 +3786,7 @@ static void Acc_Phase1(void)
         }
         SaveWorkspace();
         Acc_WriteExpectations();
-        Acc_Check(!ED.ws_dirty && Util_FileExists(TextFormat("%s/players/player004.ini", ED.ws_dir)), "22 workspace saved", "%s", ED.ws_dir);
+        Acc_Check(!ED.ws_dirty && Util_FileExists(TextFormat("%s/windows/player004.ini", ED.ws_dir)), "22 workspace saved", "%s", ED.ws_dir);
         break;
     case 22:    // 23. Close
         Acc_Check(true, "23 application closes", "");
