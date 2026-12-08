@@ -11,7 +11,7 @@
 #include <unistd.h>
 
 // > TYPES
-static const char *TYPE_NAMES[EWs_Count] = { "player", "library", "inspector", "timeline", "panel" };
+static const char *TYPE_NAMES[EWs_Count] = { "player", "library", "inspector", "timeline", "panel", "manager" };
 
 const char *Ws_TypeName(EWs_Type type)
 {

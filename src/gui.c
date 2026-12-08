@@ -95,7 +95,8 @@ typedef enum {
     EAction_ZoomFit,
     EAction_NewPlayer,
     EAction_DuplicatePlayer,
-    EAction_ToggleWindow,       // action_arg: library, inspector, timeline, panel
+    EAction_ToggleWindow,       // action_arg: library, inspector, timeline, panel, manager
+    EAction_RaiseWindow,        // action_arg: window id
     EAction_SavePreset,         // Overwrites ED.ws.preset (asks for a name when there is none)
     EAction_SavePresetAs,
     EAction_LoadPreset,         // action_arg: preset name
@@ -230,6 +231,7 @@ typedef struct {
     char        pending_root[PATH_LEN];     // Project waiting for its passkey
     char        old_passkey[256];           // Between the two change-passkey prompts
     char        confirm_preset[ID_LEN];     // Preset whose Delete was clicked once (asks again)
+    char        manager_selected[ID_LEN];   // Window shown in the Windows manager's properties
 
     // Export
     Ffmpeg_Export   export_job;
@@ -565,7 +567,7 @@ static void UpdateTitle(Editor_Win *win)
     Ws_Window *state = Win_State(win);
     if (state == NULL) return;
     if (win->type != EWs_Player) {
-        const char *names[] = { "Player", "1 Media + 2 Blocks", "Inspector", "3 Compositor", "Workspace" };
+        const char *names[] = { "Player", "1 Media + 2 Blocks", "Inspector", "3 Compositor", "Workspace", "Windows" };
         Util_CopyString(win->title, sizeof(win->title), names[win->type]);
         if (win->type == EWs_Timeline && ED.timeline_id[0]) snprintf(win->title, sizeof(win->title), "3 Compositor - %s", ED.timeline_id);
         return;
@@ -574,6 +576,45 @@ static void UpdateTitle(Editor_Win *win)
     bool active = strcmp(ED.active_player, win->id) == 0;
     if (p->source_type == ESource_None) snprintf(win->title, sizeof(win->title), "%s%s - empty", active ? "* " : "", win->id);
     else snprintf(win->title, sizeof(win->title), "%s%s - %s %s", active ? "* " : "", win->id, SourceLabel(p->source_type), p->source);
+}
+
+// Stacking order: Broky's z_index holds window ids front (0) to back, zero-terminated.
+static int Win_ZCount(void)
+{
+    int count = 0;
+    while (count < GUI_MAX_OPEN_WINS && GUI_CTX.state->z_index[count] != 0) count++;
+    return count;
+}
+
+static int Win_ZPos(const Editor_Win *win)
+{
+    for (int z = 0; z < GUI_MAX_OPEN_WINS && GUI_CTX.state->z_index[z] != 0; z++) {
+        if (GUI_CTX.state->z_index[z] == win->win_id) return z;
+    }
+    return -1;
+}
+
+// Moves a window to position `pos` of the stacking order (0 = front). A player moved to the
+// front becomes the active player, as when it is clicked.
+static void Win_SetZ(Editor_Win *win, int pos)
+{
+    int from = Win_ZPos(win);
+    int count = Win_ZCount();
+    if (from < 0 || count == 0) return;
+    if (pos < 0) pos = 0;
+    if (pos > count - 1) pos = count - 1;
+    if (pos == from) return;
+    int id = GUI_CTX.state->z_index[from];
+    if (pos < from) memmove(&GUI_CTX.state->z_index[pos + 1], &GUI_CTX.state->z_index[pos], (size_t)(from - pos) * sizeof(int));
+    else            memmove(&GUI_CTX.state->z_index[from], &GUI_CTX.state->z_index[from + 1], (size_t)(pos - from) * sizeof(int));
+    GUI_CTX.state->z_index[pos] = id;
+    // A pending "bring to front" of this window would undo a move towards the back.
+    if (pos > 0 && GUI_CTX.state->force_z_index == win->win_id) GUI_CTX.state->force_z_index = 0;
+    if (pos == 0) {
+        GUI_ForceZindex(win->win_id);
+        if (win->type == EWs_Player) SetActivePlayer(win->id);
+    }
+    MarkWorkspaceDirty();
 }
 // < WINDOWS
 
@@ -1941,8 +1982,14 @@ static void RunAction(EAction action, Rectangle timeline_area)
         }
         View_Rect rect = type == EWs_Timeline ? (View_Rect){ 0, 0.62f, 1, 0.38f } :
                          type == EWs_Library  ? (View_Rect){ 0, 0, 0.2f, 0.62f } :
-                         type == EWs_Panel    ? (View_Rect){ 0.6f, 0.05f, 0.35f, 0.6f } : (View_Rect){ 0.75f, 0, 0.25f, 0.62f };
+                         type == EWs_Panel    ? (View_Rect){ 0.6f, 0.05f, 0.35f, 0.6f } :
+                         type == EWs_Manager  ? (View_Rect){ 0.55f, 0.05f, 0.4f, 0.75f } : (View_Rect){ 0.75f, 0, 0.25f, 0.62f };
         AddWindow(type, rect);
+        break;
+    }
+    case EAction_RaiseWindow: {
+        Editor_Win *win = Win_Find(ED.action_arg);
+        if (win != NULL) Win_SetZ(win, 0);
         break;
     }
     case EAction_SavePreset:
@@ -2216,6 +2263,37 @@ static void Menu_Window(void)
     GUI_EndOverlay(GUI_GridBetween(-1, 1, -1, row - 1));
 }
 
+// Every open window, front to back: a click brings it to the front.
+static void Menu_Windows(void)
+{
+    GUI_BeginOverlay(true, true);
+        GUI_Opt opt = (GUI_Opt){ .colors = GUI_OverlayColors(), .font = EDITOR_FONT };
+        int row = 1;
+        for (int z = 0; z < GUI_MAX_OPEN_WINS; z++) {
+            Editor_Win *win = Win_ByBroky(GUI_CTX.state->z_index[z]);
+            if (win == NULL) continue;
+            GUI_Opt item_opt = opt;
+            if (z == 0) item_opt.colors = EGUI_ThemeColor_Green;
+            if (GUI_Button(GUI_MakeBoxEx(GUI_GridAt(-1, row++), item_opt), TextFormat("%d  %s", z + 1, win->title), NULL)) {
+                ED.action = EAction_RaiseWindow;
+                Util_CopyString(ED.action_arg, sizeof(ED.action_arg), win->id);
+            }
+        }
+        GUI_Opt manager_opt = opt;
+        if (Win_OfType(EWs_Manager) != NULL) manager_opt.colors = EGUI_ThemeColor_Green;
+        if (GUI_Button(GUI_MakeBoxEx(GUI_GridAt(-1, row++), manager_opt), "Reorder and edit windows...", NULL)) {
+            Editor_Win *manager = Win_OfType(EWs_Manager);
+            if (manager != NULL) {
+                ED.action = EAction_RaiseWindow;
+                Util_CopyString(ED.action_arg, sizeof(ED.action_arg), manager->id);
+            } else {
+                ED.action = EAction_ToggleWindow;
+                Util_CopyString(ED.action_arg, sizeof(ED.action_arg), Ws_TypeName(EWs_Manager));
+            }
+        }
+    GUI_EndOverlay(GUI_GridBetween(-1, 1, -1, row - 1));
+}
+
 static void Menu_Export(void)
 {
     GUI_BeginOverlay(true, true);
@@ -2226,11 +2304,13 @@ static void Menu_Export(void)
 
 static void DrawMenuBar(Rectangle bar)
 {
-    static const int file_owner = 0, media_owner = 0, blocks_owner = 0, compositor_owner = 0, export_owner = 0, window_owner = 0;
+    static const int file_owner = 0, media_owner = 0, blocks_owner = 0, compositor_owner = 0, export_owner = 0, window_owner = 0, windows_owner = 0;
     GUI_ThemeColors colors = Colors();
     DrawRectangleRec(bar, colors.bg_color_2);
+    // Seven menus: narrower than 190 px when the bar is small (Steam Deck), leaving room for the title.
+    float menu_width = FloatMin(190 * Scale(), bar.width / 7.6f);
     GUI_GridReset(bar);
-    GUI_GridForXY(190 * Scale(), bar.height, 0);
+    GUI_GridForXY(menu_width, bar.height, 0);
     GUI_ButtonMenu(GUI_MakeBox(GUI_GridNextX()), &file_owner, "File", NULL, Menu_File);
     if (ED.has_project) {
         GUI_ButtonMenu(GUI_MakeBox(GUI_GridNextX()), &media_owner, "1 Media", NULL, Menu_Media);
@@ -2238,9 +2318,10 @@ static void DrawMenuBar(Rectangle bar)
         GUI_ButtonMenu(GUI_MakeBox(GUI_GridNextX()), &compositor_owner, "3 Compositor", NULL, Menu_Compositor);
         GUI_ButtonMenu(GUI_MakeBox(GUI_GridNextX()), &export_owner, "Export", NULL, Menu_Export);
         GUI_ButtonMenu(GUI_MakeBox(GUI_GridNextX()), &window_owner, "Window", NULL, Menu_Window);
+        GUI_ButtonMenu(GUI_MakeBox(GUI_GridNextX()), &windows_owner, "Windows", NULL, Menu_Windows);
     }
     if (ED.has_project) {
-        float menus_end = bar.x + 6 * 190 * Scale() + 16;
+        float menus_end = bar.x + 7 * menu_width + 16;
         const char *title = TextFormat("%s  [%s]", ED.project.name, ED.project.root);
         float x = FloatMax(menus_end, bar.x + bar.width - LabelWidth(title, 0.85f) - 16 * Scale());
         BeginScissorModeRect((Rectangle){ menus_end, bar.y, bar.width - menus_end, bar.height });
@@ -3380,6 +3461,130 @@ static void DrawWorkspacePanel(Rectangle area)
 }
 // < WORKSPACE PANEL
 
+// > WINDOW MANAGER
+// Next monitor id after `current` (wraps), for the Monitor button.
+static const char *NextMonitorId(const char *current)
+{
+    if (ED.ws.monitor_count == 0) return current;
+    int index = Layout_FindMonitor(ED.ws.monitors, ED.ws.monitor_count, current);
+    return ED.ws.monitors[(index + 1) % ED.ws.monitor_count].id;
+}
+
+// Next slot of `layout` after `current` (wraps); "" when the layout has none.
+static const char *NextSlotId(const Layout *layout, const char *current)
+{
+    if (layout == NULL || layout->slot_count == 0) return "";
+    int index = Layout_FindSlot(layout, current);
+    return layout->slots[(index + 1) % layout->slot_count].id;
+}
+
+// The properties of one window: placement for all, playback for players. Changes apply at once.
+static void DrawWindowProperties(Rectangle area, Editor_Win *win)
+{
+    GUI_ThemeColors colors = Colors();
+    Ws_Window *state = Win_State(win);
+    if (state == NULL) return;
+    Ws_Window before = *state;
+
+    InspectorLine(&area, "Window", win->title, colors.tx_color_0);
+    InspectorLine(&area, "Id / type", TextFormat("%s  (%s)", state->id, Ws_TypeName(state->type)), colors.tx_color_1);
+
+    Rectangle line = InspectorField(&area, "Monitor");
+    if (AtButton(line, state->monitor[0] ? state->monitor : "(main)", EGUI_ThemeColor_Gray)) {
+        Util_CopyString(state->monitor, sizeof(state->monitor), NextMonitorId(state->monitor));
+    }
+    const Layout *layout = MonitorLayout(state->monitor[0] ? state->monitor : ED.monitor_id);
+    line = InspectorField(&area, "Docked / slot");
+    Rectangle docked = TakeLeft(&line, line.width * 0.4f);
+    GUI_Check(GUI_MakeBox(Inset(docked, 1)), &state->docked, "Docked", "Floating");
+    if (AtButton(Inset(line, 1), state->slot[0] ? state->slot : "(no slot)", EGUI_ThemeColor_Gray)) {
+        Util_CopyString(state->slot, sizeof(state->slot), NextSlotId(layout, state->slot));
+        if (state->slot[0]) state->docked = true;
+    }
+    GUI_Check(GUI_MakeBox(InspectorField(&area, "Maximized")), &state->maximized, "Yes", "No");
+
+    // Floating rectangle, normalized to the monitor (0..1).
+    line = InspectorField(&area, "X / Y");
+    GUI_Float(GUI_MakeBox(Inset(TakeLeft(&line, line.width / 2), 1)), &state->rect.x, 0, 0.95f);
+    GUI_Float(GUI_MakeBox(Inset(line, 1)), &state->rect.y, 0, 0.95f);
+    line = InspectorField(&area, "Width / height");
+    GUI_Float(GUI_MakeBox(Inset(TakeLeft(&line, line.width / 2), 1)), &state->rect.width, 0.05f, 1);
+    GUI_Float(GUI_MakeBox(Inset(line, 1)), &state->rect.height, 0.05f, 1);
+
+    bool placement_changed = strcmp(before.monitor, state->monitor) != 0 || before.docked != state->docked ||
+                             strcmp(before.slot, state->slot) != 0 || before.maximized != state->maximized ||
+                             memcmp(&before.rect, &state->rect, sizeof(state->rect)) != 0;
+    if (placement_changed) {
+        if (memcmp(&before.rect, &state->rect, sizeof(state->rect)) != 0) { state->docked = false; state->maximized = false; }
+        ApplyWindowShape(win);
+        MarkWorkspaceDirty();
+    }
+
+    if (win->type != EWs_Player || win->player == NULL) return;
+    Ws_Player *p = &state->player;
+    TakeTop(&area, 4);
+    InspectorLine(&area, "Source", p->source_type == ESource_None ? "empty" : TextFormat("%s %s", SourceLabel(p->source_type), p->source), colors.tx_color_0);
+    GUI_Check(GUI_MakeBox(InspectorField(&area, "Mode")), &p->edit_mode, "Edit", "Compact");
+    GUI_Float(GUI_MakeBox(InspectorField(&area, "Volume (0..2)")), &p->volume, 0, 2);
+    float speed = (float)p->speed;
+    GUI_Float(GUI_MakeBox(InspectorField(&area, "Speed")), &speed, (float)PLAYER_MIN_SPEED, (float)PLAYER_MAX_SPEED);
+    p->speed = speed;
+    GUI_Check(GUI_MakeBox(InspectorField(&area, "Muted")), &p->muted, "Muted", "Sound on");
+    if (p->a_ms >= 0 && p->b_ms > p->a_ms) {
+        bool repeat = p->repeat;
+        GUI_Check(GUI_MakeBox(InspectorField(&area, "A/B repeat")), &repeat, "On", "Off");
+        if (repeat != p->repeat) PlayerWin_ToggleRepeat(win);
+    }
+    if (before.player.volume != p->volume) Player_SetVolume(win->player, p->volume);
+    if (before.player.speed != p->speed)   Player_SetSpeed(win->player, p->speed);
+    if (before.player.muted != p->muted)   Player_SetMuted(win->player, p->muted);
+    bool player_changed = before.player.volume != p->volume || before.player.speed != p->speed ||
+                          before.player.muted != p->muted || before.player.edit_mode != p->edit_mode;
+    if (player_changed) MarkWorkspaceDirty();
+}
+
+// Every window front to back with Front / Up / Down / Back, and the selected window's properties.
+static void DrawWindowManager(Rectangle area)
+{
+    GUI_ThemeColors colors = Colors();
+    float row = RowHeight();
+    Label("Front to back. Click a name to edit it; the arrows change the order.", (Vector2){ area.x + 4, area.y }, colors.tx_color_1, 0.65f);
+    TakeTop(&area, row * 0.8f);
+
+    if (Win_Find(ED.manager_selected) == NULL) {
+        Editor_Win *front = Win_ByBroky(GUI_CTX.state->z_index[0]);
+        Util_CopyString(ED.manager_selected, sizeof(ED.manager_selected), front != NULL ? front->id : "");
+    }
+    int count = Win_ZCount();
+    Rectangle list = TakeTop(&area, FloatMin(area.height * 0.45f, row * (float)count));
+    BeginScissorModeRect(list);
+    for (int z = 0; z < count && list.height >= row * 0.5f; z++) {
+        Editor_Win *win = Win_ByBroky(GUI_CTX.state->z_index[z]);
+        if (win == NULL) continue;
+        Rectangle item = TakeTop(&list, row);
+        float small = FloatMin(item.width * 0.11f, 70 * Scale());
+        Rectangle back  = TakeRight(&item, small);
+        Rectangle down  = TakeRight(&item, small);
+        Rectangle up    = TakeRight(&item, small);
+        Rectangle front = TakeRight(&item, small);
+        bool selected = strcmp(ED.manager_selected, win->id) == 0;
+        if (AtButton(Inset(item, 1), TextFormat("%d  %s", z + 1, win->title), selected ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray)) {
+            Util_CopyString(ED.manager_selected, sizeof(ED.manager_selected), win->id);
+        }
+        // The order changes after this frame's list is drawn: Win_SetZ moves entries of z_index.
+        if (AtButton(Inset(front, 1), "Front", EGUI_ThemeColor_Gray)) { ED.action = EAction_RaiseWindow; Util_CopyString(ED.action_arg, sizeof(ED.action_arg), win->id); }
+        if (AtButton(Inset(up, 1), "Up", EGUI_ThemeColor_Gray))       { Win_SetZ(win, z - 1); break; }
+        if (AtButton(Inset(down, 1), "Down", EGUI_ThemeColor_Gray))   { Win_SetZ(win, z + 1); break; }
+        if (AtButton(Inset(back, 1), "Back", EGUI_ThemeColor_Gray))   { Win_SetZ(win, count - 1); break; }
+    }
+    BeginScissorModeRect(area);
+    TakeTop(&area, 6);
+
+    Editor_Win *selected = Win_Find(ED.manager_selected);
+    if (selected != NULL) DrawWindowProperties(area, selected);
+}
+// < WINDOW MANAGER
+
 // > WINDOW CONTENTS
 // Broky calls this for every open window, back to front. Each panel draws inside the window's
 // workspace; custom mouse handling only reacts when this window is the one under the mouse.
@@ -3408,6 +3613,7 @@ static void DrawWindowContents(GUI_Window *window)
             break;
         }
         case EWs_Panel:     DrawWorkspacePanel(area); break;
+        case EWs_Manager:   DrawWindowManager(area); break;
         case EWs_Count:     break;
         }
         EndScissorMode();
@@ -4132,6 +4338,24 @@ int Editor_Run(const char *project_dir)
                 int main_index = Layout_FindMonitor(ED.ws.monitors, ED.ws.monitor_count, ED.monitor_id);
                 if (main_index >= 0) Util_CopyString(ED.ws.monitors[main_index].layout, sizeof(ED.ws.monitors[main_index].layout), "grid_2x2");
                 FillSlots(ED.monitor_id);
+            }
+            // Windows manager: the back window goes to the front and back again; the manager ends in front.
+            if (frame_number == 125 && ED.has_ws) {
+                Util_CopyString(ED.action_arg, sizeof(ED.action_arg), Ws_TypeName(EWs_Manager));
+                ED.action = EAction_ToggleWindow;
+            }
+            if (frame_number == 130 && ED.has_ws) {
+                int count = Win_ZCount();
+                Editor_Win *last = Win_ByBroky(GUI_CTX.state->z_index[count - 1]);
+                Win_SetZ(last, 0);
+                bool to_front = GUI_CTX.state->z_index[0] == last->win_id && Win_ZCount() == count;
+                Win_SetZ(last, count - 1);
+                bool to_back = GUI_CTX.state->z_index[count - 1] == last->win_id && Win_ZCount() == count;
+                Editor_Win *manager = Win_OfType(EWs_Manager);
+                if (manager != NULL) Win_SetZ(manager, 0);
+                printf("%s gui Windows manager reorders windows (%d windows, manager %s)\n", to_front && to_back && manager != NULL ? "ok  " : "FAIL",
+                       count, manager != NULL ? "open" : "missing");
+                fflush(stdout);
             }
             if (frame_number == 140) {
                 Image shot = LoadImageFromScreen();    // TakeScreenshot() ignores directories

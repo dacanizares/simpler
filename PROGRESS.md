@@ -122,6 +122,12 @@ I/O = A/B, R repeat, M mute, [ ] speed, Ctrl+C copy frame info, 0 reset view, Ct
       Rename and Delete (second click confirms) in the Workspace panel;
       `video workspace preset rename|delete`. Old-format presets (players/) load and delete.
 
+## Window list and manager
+
+- [x] **Windows** menu: every window front to back, click brings it to the front.
+- [x] **Windows** manager window (type `manager`): Front / Up / Down / Back, and the selected
+      window's placement and player properties, edited in place. Autotest checks the reordering.
+
 ## Possible follow-ups
 
 - UI scale (F7/F8) is one value for every monitor and is not saved; persist it in the workspace.

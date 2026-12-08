@@ -29,6 +29,7 @@ typedef enum {
     EWs_Inspector,
     EWs_Timeline,
     EWs_Panel,          // Workspace configuration: monitors, layouts, windows, presets
+    EWs_Manager,        // Windows: stacking order and the properties of every window
     EWs_Count
 } EWs_Type;
 

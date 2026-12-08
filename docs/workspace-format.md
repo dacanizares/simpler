@@ -3,7 +3,7 @@
 ```text
 workspace/
   active.ini             workspace settings and monitors
-  windows/<id>.ini       one file per window: players, library, inspector, timeline, panel
+  windows/<id>.ini       one file per window: players, library, inspector, timeline, panel, manager
   layouts/<id>.ini       custom layouts (see monitor-layouts.md)
   presets/<name>/        snapshots: active.ini, windows/
 ```
@@ -57,7 +57,7 @@ Every window has the same `[window]` section (type and placement). Players add t
 ```ini
 [window]
 id=player002
-type=player             ; player, library, inspector, timeline, panel
+type=player             ; player, library, inspector, timeline, panel, manager
 monitor=monitor01
 docked=true
 slot=left

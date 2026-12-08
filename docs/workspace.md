@@ -13,6 +13,13 @@ Windows are moved by their title bar and resized from their bottom edge. **Windo
 bar opens players and toggles the panels. The first time a project is opened the editor creates
 library, player, inspector and timeline in the classic arrangement.
 
+**Windows** in the menu bar lists every open window front to back; a click brings one to the
+front. Its last item, **Reorder and edit windows...**, opens the **Windows** manager: the same list
+with **Front / Up / Down / Back** buttons, and below it the properties of the selected window
+(monitor, docked and slot, maximized, x / y / width / height normalized to the monitor; for players
+also mode, volume, speed, mute and A/B repeat). Changes apply at once and are saved like any other
+window change; the stacking order is saved as `[window] order`.
+
 Title-bar buttons:
 
 - **Max** fills the window's monitor area; again (or moving the window) restores it.
