@@ -2,3 +2,4 @@ bin/
 tst/work/
 *.d
 *.o
+screenshot*.png
