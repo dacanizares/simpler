@@ -456,6 +456,44 @@ check "the old file is still on disk after replace" test -f "$L/footage/sorted/r
 check "block replace swaps every use" sh -c "'$V' -C '$L' block replace shot other | grep -q 'in 2 compositor entries' && [ \"\$(grep -c '=other$' '$L/timelines/main.ini')\" -eq 3 ]"
 expect_code 0 "export after library maintenance" "$V" -C "$L" export main "$WORK/library.mp4"
 
+echo "# layered tracks"
+T="$WORK/tracks project"
+"$V" project create "$T" >/dev/null
+"$V" -C "$T" import "$FX/red.mp4" --id red >/dev/null
+"$V" -C "$T" import "$FX/blue.mp4" --id blue >/dev/null
+"$V" -C "$T" import "$FX/song.mp3" --id song >/dev/null
+"$V" -C "$T" block create red r 0 2000 >/dev/null
+"$V" -C "$T" block create blue b 0 1000 >/dev/null
+"$V" -C "$T" block create song s 0 2000 >/dev/null
+"$V" -C "$T" timeline append main r r >/dev/null
+expect_code 0 "add a track" "$V" -C "$T" timeline track main add over --name Overlay
+expect_code 0 "add a music track" "$V" -C "$T" timeline track main add music --name Music
+expect_code 0 "move the music track to the bottom" "$V" -C "$T" timeline track main move music 3
+check "track order is the priority" grep -q "^tracks=over,main,music$" "$T/timelines/main.ini"
+expect_code 0 "place a clip on a track" "$V" -C "$T" timeline clip main add over b 1000
+expect_code 0 "place the MP3 on the music track" "$V" -C "$T" timeline clip main add music s 2500
+expect_code 1 "overlapping clips are refused" "$V" -C "$T" timeline clip main add over b 1500
+expect_code 1 "the main track takes no free clips" "$V" -C "$T" timeline clip main add main b 0
+check "timeline lasts to the end of the last clip" sh -c "'$V' -C '$T' timeline inspect main | grep -q '0:00:04.500'"
+expect_code 0 "export a layered timeline" "$V" -C "$T" export main "$WORK/tracks.mp4" --width 320 --height 180
+check "layered export length [$(format_duration "$WORK/tracks.mp4")]" near "$(format_duration "$WORK/tracks.mp4")" 4.5 0.05
+L1=$(center_rgb "$WORK/tracks.mp4" 0.5); L2=$(center_rgb "$WORK/tracks.mp4" 1.5); L3=$(center_rgb "$WORK/tracks.mp4" 2.5); L4=$(center_rgb "$WORK/tracks.mp4" 4.2)
+check "main track shows where nothing covers it [$L1]" sh -c "echo '$L1' | awk '{exit !(\$1 > 180 && \$3 < 80)}'"
+check "a higher track covers the main track [$L2]" sh -c "echo '$L2' | awk '{exit !(\$3 > 180 && \$1 < 80)}'"
+check "after the clip the main track shows again [$L3]" sh -c "echo '$L3' | awk '{exit !(\$1 > 180 && \$3 < 80)}'"
+check "an audio-only track does not cover the picture; black after the main track [$L4]" sh -c "echo '$L4' | awk '{exit !(\$1 < 40 && \$2 < 40 && \$3 < 40)}'"
+M_ON=$(max_volume "$WORK/tracks.mp4" 4.0 0.4)
+check "the MP3 track is heard after the video ends [$M_ON dB]" near "$M_ON" -12 12
+"$V" -C "$T" timeline track main set music muted true >/dev/null
+expect_code 0 "export with the music muted" "$V" -C "$T" export main "$WORK/tracks muted.mp4" --width 320 --height 180
+M_OFF=$(max_volume "$WORK/tracks muted.mp4" 4.0 0.4)
+check "a muted track is not heard [$M_OFF dB]" sh -c "[ '$M_OFF' = '-inf' ] || awk 'BEGIN{exit !($M_OFF < -60)}'"
+expect_code 1 "a track with clips is not removed without --force" "$V" -C "$T" timeline track main remove over
+check "block delete --force also removes its clips" sh -c "'$V' -C '$T' block delete b --force >/dev/null && ! grep -q '=b@' '$T/timelines/main.ini'"
+expect_code 0 "an empty track is removed" "$V" -C "$T" timeline track main remove over
+check "a removed track leaves no section" sh -c "! grep -q 'track.over' '$T/timelines/main.ini' && grep -q '^tracks=main,music$' '$T/timelines/main.ini'"
+expect_code 0 "layered project validates" "$V" -C "$T" project validate
+
 echo "# cancellation"
 "$V" timeline create long >/dev/null
 for i in 1 2 3 4 5 6 7 8; do "$V" timeline append long intro scene01 scene02 >/dev/null; done

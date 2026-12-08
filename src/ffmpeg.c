@@ -516,9 +516,108 @@ static int BuildGraphArgs(const Ffmpeg_ExportSettings *s, const Ffmpeg_Segment *
     return FinishArgs(&args, out_argv);
 }
 
+// > LAYERS
+// Several tracks in one run. Each track is a full-length sequence of segments (gaps have an empty
+// path) concatenated into one stream; pictures are RGBA-like (yuva420p) and anything without a
+// picture (gaps, audio-only clips) is transparent. The tracks are overlaid bottom to top on
+// black, and the audio of every unmuted track is mixed at its volume.
+static int BuildLayeredArgs(const Ffmpeg_Export *job, const char *output_arg, char ***out_argv)
+{
+    const Ffmpeg_ExportSettings *s = &job->settings;
+    ArgList args = { 0 };
+    PushHead(&args);
+
+    // Inputs: only real segments; gaps are generated inside the graph.
+    int input = 0;
+    for (int l = 0; l < job->layer_count; l++) {
+        for (int i = 0; i < job->layers[l].count; i++) {
+            const Ffmpeg_Segment *segment = &job->layers[l].segments[i];
+            if (segment->path[0] == '\0') continue;
+            char start[32], duration[32], path_arg[PATH_LEN + 8];
+            SecondsText(start, sizeof(start), segment->start_ms);
+            SecondsText(duration, sizeof(duration), segment->end_ms - segment->start_ms);
+            Ffmpeg_InputArg(path_arg, sizeof(path_arg), segment->path);
+            ArgPush(&args, "-ss"); ArgPush(&args, start);
+            ArgPush(&args, "-t");  ArgPush(&args, duration);
+            ArgPush(&args, "-i");  ArgPush(&args, path_arg);
+            input++;
+        }
+    }
+
+    TextBuilder graph = { 0 };
+    input = 0;
+    for (int l = 0; l < job->layer_count; l++) {
+        const Ffmpeg_Layer *layer = &job->layers[l];
+        for (int i = 0; i < layer->count; i++) {
+            const Ffmpeg_Segment *segment = &layer->segments[i];
+            bool real = segment->path[0] != '\0';
+            int index = real ? input++ : -1;
+            char duration[32];
+            SecondsText(duration, sizeof(duration), segment->end_ms - segment->start_ms);
+            if (real && segment->has_video) {
+                TextAppend(&graph, "[%d:v:0]setpts=PTS-STARTPTS,fps=%s,tpad=stop_mode=clone:stop_duration=%s,trim=duration=%s,setpts=PTS-STARTPTS,"
+                    "scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuva420p[l%dv%d];",
+                    index, s->fps, duration, duration, s->width, s->height, s->width, s->height, l, i);
+            } else {
+                TextAppend(&graph, "color=c=black@0.0:s=%dx%d:r=%s:d=%s,format=yuva420p,setsar=1[l%dv%d];", s->width, s->height, s->fps, duration, l, i);
+            }
+            if (real && segment->has_audio) TextAppend(&graph, "[%d:a:0]atrim=duration=%s,asetpts=PTS-STARTPTS,aresample=%d,", index, duration, s->sample_rate);
+            else                            TextAppend(&graph, "anullsrc=channel_layout=stereo:sample_rate=%d,", s->sample_rate);
+            TextAppend(&graph, "aformat=sample_fmts=fltp:sample_rates=%d:channel_layouts=stereo,apad=whole_dur=%s,atrim=duration=%s[l%da%d];",
+                s->sample_rate, duration, duration, l, i);
+        }
+        for (int i = 0; i < layer->count; i++) TextAppend(&graph, "[l%dv%d][l%da%d]", l, i, l, i);
+        TextAppend(&graph, "concat=n=%d:v=1:a=1[l%dv][l%da];", layer->count, l, l);
+    }
+
+    // Pictures: black canvas, then each track on top of the ones below.
+    char total[32];
+    SecondsText(total, sizeof(total), job->total_ms);
+    TextAppend(&graph, "color=c=black:s=%dx%d:r=%s:d=%s,format=yuva420p,setsar=1[c0];", s->width, s->height, s->fps, total);
+    for (int l = 0; l < job->layer_count; l++) {
+        TextAppend(&graph, "[c%d][l%dv]overlay=format=auto:eof_action=pass[c%d];", l, l, l + 1);
+    }
+    TextAppend(&graph, "[c%d]format=yuv420p[vout];", job->layer_count);
+
+    // Sound: unmuted tracks at their volume, mixed without normalization.
+    int mixed = 0;
+    for (int l = 0; l < job->layer_count; l++) {
+        if (job->layers[l].muted) { TextAppend(&graph, "[l%da]anullsink;", l); continue; }
+        TextAppend(&graph, "[l%da]volume=%.4f[m%d];", l, (double)job->layers[l].volume, mixed++);
+    }
+    if (mixed == 0) {
+        TextAppend(&graph, "anullsrc=channel_layout=stereo:sample_rate=%d,atrim=duration=%s[aout]", s->sample_rate, total);
+    } else {
+        for (int m = 0; m < mixed; m++) TextAppend(&graph, "[m%d]", m);
+        TextAppend(&graph, "amix=inputs=%d:normalize=0:duration=longest[aout]", mixed);
+    }
+
+    ArgPush(&args, "-filter_complex"); ArgPush(&args, graph.text);
+    free(graph.text);
+    ArgPush(&args, "-map"); ArgPush(&args, "[vout]");
+    ArgPush(&args, "-map"); ArgPush(&args, "[aout]");
+    PushVideoCodec(&args, s);
+    PushAudioCodec(&args, s);
+    ArgPush(&args, "-movflags"); ArgPush(&args, "+faststart");
+    ArgPush(&args, "-f");        ArgPush(&args, "mp4");
+    ArgPush(&args, output_arg);
+    return FinishArgs(&args, out_argv);
+}
+
+static int LayeredInputCount(const Ffmpeg_Export *job)
+{
+    int inputs = 0;
+    for (int l = 0; l < job->layer_count; l++) {
+        for (int i = 0; i < job->layers[l].count; i++) inputs += job->layers[l].segments[i].path[0] != '\0';
+    }
+    return inputs;
+}
+// < LAYERS
+
 // > CHUNKS
 static int ChunkCount(const Ffmpeg_Export *job)
 {
+    if (job->layer_count > 0) return 1;
     int size = job->settings.max_inputs > 0 ? job->settings.max_inputs : FFMPEG_DEFAULT_MAX_INPUTS;
     return (job->segment_count + size - 1) / size;
 }
@@ -593,6 +692,7 @@ int Ffmpeg_BuildExportStepArgs(const Ffmpeg_Export *job, int step, char ***out_a
     snprintf(final_part, sizeof(final_part), "%s.part", job->output_path);
     Ffmpeg_InputArg(final_arg, sizeof(final_arg), final_part);
 
+    if (job->layer_count > 0) return BuildLayeredArgs(job, final_arg, out_argv);
     int chunks = ChunkCount(job);
     if (chunks <= 1) return BuildGraphArgs(&job->settings, job->segments, job->segment_count, false, final_arg, out_argv);
 
@@ -739,11 +839,22 @@ bool Ffmpeg_RunExport(Ffmpeg_Export *job, Progress_Callback on_progress, void *u
     job->state          = EFfmpeg_Export_Running;
     job->done_ms        = 0;
     job->error[0]       = '\0';
-    job->total_ms       = 0;
     job->peak_memory_mb = 0;
-    for (int i = 0; i < job->segment_count; i++) job->total_ms += job->segments[i].end_ms - job->segments[i].start_ms;
+    if (job->layer_count > 0) {
+        // Every layer covers the whole length.
+        job->total_ms = 0;
+        for (int i = 0; i < job->layers[0].count; i++) job->total_ms += job->layers[0].segments[i].end_ms - job->layers[0].segments[i].start_ms;
+        if (LayeredInputCount(job) > FFMPEG_MAX_INPUTS_LIMIT) {
+            snprintf(job->error, sizeof(job->error), "a layered export uses at most %d clips (this one has %d)", FFMPEG_MAX_INPUTS_LIMIT, LayeredInputCount(job));
+            job->state = EFfmpeg_Export_Failed;
+            return false;
+        }
+    } else {
+        job->total_ms = 0;
+        for (int i = 0; i < job->segment_count; i++) job->total_ms += job->segments[i].end_ms - job->segments[i].start_ms;
+    }
 
-    if (job->segment_count == 0) {
+    if (job->segment_count == 0 && job->layer_count == 0) {
         Util_CopyString(job->error, sizeof(job->error), "nothing to export: the timeline is empty");
         job->state = EFfmpeg_Export_Failed;
         return false;
@@ -843,5 +954,9 @@ void Ffmpeg_FreeExport(Ffmpeg_Export *job)
     free(job->segments);
     job->segments = NULL;
     job->segment_count = 0;
+    for (int l = 0; l < job->layer_count; l++) free(job->layers[l].segments);
+    free(job->layers);
+    job->layers = NULL;
+    job->layer_count = 0;
 }
 // < EXPORT

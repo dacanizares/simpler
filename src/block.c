@@ -120,6 +120,11 @@ int Block_ReferenceCount(Project *project, const char *id)
         for (int e = 0; e < timeline->entry_count; e++) {
             if (strcmp(timeline->entries[e], id) == 0) count++;
         }
+        for (int t2 = 0; t2 < timeline->track_count; t2++) {
+            for (int c = 0; c < timeline->tracks[t2].clip_count; c++) {
+                if (strcmp(timeline->tracks[t2].clips[c].block, id) == 0) count++;
+            }
+        }
     }
     return count;
 }
@@ -273,6 +278,15 @@ bool Block_Delete(Project *project, const char *id, bool remove_references)
             memmove(&timeline->entries[e], &timeline->entries[e + 1], (size_t)(timeline->entry_count - e - 1) * ID_LEN);
             timeline->entry_count--;
             changed = true;
+        }
+        for (int tr = 0; tr < timeline->track_count; tr++) {
+            Timeline_Track *track = &timeline->tracks[tr];
+            for (int c = track->clip_count - 1; c >= 0; c--) {
+                if (strcmp(track->clips[c].block, id) != 0) continue;
+                memmove(&track->clips[c], &track->clips[c + 1], (size_t)(track->clip_count - c - 1) * sizeof(Timeline_Clip));
+                track->clip_count--;
+                changed = true;
+            }
         }
         if (changed && !Timeline_Save(project, timeline)) return false;
     }

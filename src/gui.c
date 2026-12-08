@@ -1855,8 +1855,9 @@ static void StartExport(const char *output)
     Ffmpeg_FreeExport(&ED.export_job);
     ED.export_job = (Ffmpeg_Export){ 0 };
     ED.export_job.settings = timeline->export;
-    if (!Timeline_BuildSegments(&ED.project, timeline, &ED.export_job.segments, &ED.export_job.segment_count)) {
+    if (!Timeline_PrepareExport(&ED.project, timeline, &ED.export_job)) {
         SetStatus(true, "Export: %s", Error_Get());
+        Ffmpeg_FreeExport(&ED.export_job);
         return;
     }
     if (!Util_AbsolutePath(ED.export_job.output_path, sizeof(ED.export_job.output_path), output)) return;
@@ -1866,8 +1867,10 @@ static void StartExport(const char *output)
     Util_MakeDirs(dir);
     Util_MakeDirs(cache);
     Project_Path(&ED.project, "cache/export.log", ED.export_job.log_path, sizeof(ED.export_job.log_path));
-    for (int i = 0; i < ED.export_job.segment_count; i++) {
-        ED.export_job.total_ms += ED.export_job.segments[i].end_ms - ED.export_job.segments[i].start_ms;
+    if (ED.export_job.layer_count == 0) {
+        for (int i = 0; i < ED.export_job.segment_count; i++) {
+            ED.export_job.total_ms += ED.export_job.segments[i].end_ms - ED.export_job.segments[i].start_ms;
+        }
     }
     if (!Ffmpeg_StartExportThread(&ED.export_job)) { SetStatus(true, "Export: %s", Error_Get()); return; }
     ED.exporting = true;

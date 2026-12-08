@@ -140,6 +140,16 @@ I/O = A/B, R repeat, M mute, [ ] speed, Ctrl+C copy frame info, 0 reset view, Ct
       only), `media replace` (better file, blocks must fit), `media find-missing`,
       `block replace` (every compositor use). GUI: 1 Media menu lists all media; inspector buttons.
 
+## Layered tracks (multitrack)
+
+- [x] Format: `[timeline] tracks=` priority order, `[track.<id>]` with `NNNN=BLOCK@START_MS`
+      clips placed freely, volume, mute. `main` = `[sequence]`. Old timelines unchanged.
+- [x] Engine + CLI: `timeline track add|remove|move|set`, `timeline clip add|move|remove`,
+      overlaps refused, block delete/replace/references include clips, validation.
+- [x] Export: one ffmpeg run, tracks overlaid bottom to top (gaps and audio-only transparent),
+      unmuted tracks mixed at their volume. Functional tests check colours and audio.
+- [ ] GUI: track lanes, + Track, priority, clips placed/moved by dragging; preview of all tracks.
+
 ## Possible follow-ups
 
 - UI scale (F7/F8) is one value for every monitor and is not saved; persist it in the workspace.

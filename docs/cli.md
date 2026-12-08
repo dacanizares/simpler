@@ -97,6 +97,12 @@ Media IDs are derived from file names (`My Camera 01.MP4` → `my_camera_01`) an
 | `timeline resolve ID TIME` | Which entry, block, media file and source time play at `TIME` |
 | `timeline set ID KEY VALUE` | `name` or an export setting: `width height fps codec crf preset audio_codec audio_bitrate sample_rate max_inputs memory_limit_mb` |
 | `timeline delete ID` | Delete the timeline file (blocks remain) |
+| `timeline track ID add [TRACK] [--name NAME]` | New empty track on top (highest priority); default ids `track01`, `track02`, ... |
+| `timeline track ID move TRACK POS` | Change a track's priority: 1 = top, it covers the tracks below |
+| `timeline track ID set TRACK name\|volume\|muted VALUE` | Track name, volume (0..2), mute |
+| `timeline track ID remove TRACK [--force]` | Remove a track (`main` cannot be removed); `--force` also drops its clips |
+| `timeline clip ID add TRACK BLOCK START` | Place a block on a track at timeline time START (not on `main`); refused if it would overlap |
+| `timeline clip ID move TRACK N START` / `remove TRACK N` | Move or remove clip N (1-based, in time order) |
 
 ## Export
 

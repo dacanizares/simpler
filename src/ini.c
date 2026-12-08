@@ -254,4 +254,15 @@ void Ini_ClearSection(Ini *ini, const char *section)
         if (is_pair) RemoveLine(ini, i);
     }
 }
+
+void Ini_RemoveSection(Ini *ini, const char *section)
+{
+    for (int i = 0; i < ini->count; i++) {
+        if (ini->lines[i].type != EIni_Line_Section || strcmp(ini->lines[i].text, section) != 0) continue;
+        int end = i + 1;
+        while (end < ini->count && ini->lines[end].type != EIni_Line_Section) end++;
+        for (int j = end - 1; j >= i; j--) RemoveLine(ini, j);
+        i--;
+    }
+}
 // < EDITS

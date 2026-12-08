@@ -65,6 +65,13 @@ static const char *USAGE =
     "timeline set ID KEY VALUE            name, width, height, fps, codec, crf, preset,\n"
     "                                     audio_codec, audio_bitrate, sample_rate,\n"
     "                                     max_inputs, memory_limit_mb\n"
+    "timeline track ID add [TRACK] [--name NAME]   new track on top (highest priority)\n"
+    "timeline track ID remove TRACK [--force]\n"
+    "timeline track ID move TRACK POS     priority: 1 = top (covers the tracks below)\n"
+    "timeline track ID set TRACK name|volume|muted VALUE\n"
+    "timeline clip ID add TRACK BLOCK START   place a block on a track at START\n"
+    "timeline clip ID move TRACK N START\n"
+    "timeline clip ID remove TRACK N\n"
     "\n"
     "export TIMELINE [OUTPUT] [--width W] [--height H] [--fps F] [--crf N]\n"
     "       [--preset P] [--max-inputs N] [--memory-limit MB] [--dry-run]\n"
@@ -544,6 +551,21 @@ static void InspectTimeline(Project *project, const Timeline *timeline)
         printf("%4d  %s  %-16s %-10s from %s  len %s  %s\n", i + 1, start, block->id, block->media_id, source, duration, block->name);
         at += Block_Duration(block);
     }
+    if (timeline->track_count <= 1) return;
+    printf("tracks (1 = top):\n");
+    for (int t = 0; t < timeline->track_count; t++) {
+        const Timeline_Track *track = &timeline->tracks[t];
+        bool main = strcmp(track->id, TIMELINE_MAIN_TRACK) == 0;
+        printf("track %d %-12s volume=%.2f%s  %s  %s\n", t + 1, track->id, (double)track->volume, track->muted ? " muted" : "",
+               main ? "(sequence above)" : "", track->name);
+        for (int c = 0; c < track->clip_count; c++) {
+            const Timeline_Clip *clip = &track->clips[c];
+            char start[32], end[32];
+            FormatTime(start, sizeof(start), clip->start_ms);
+            FormatTime(end, sizeof(end), Timeline_ClipEnd(project, clip));
+            printf("  clip %d  %s - %s  %s%s\n", c + 1, start, end, clip->block, Block_Find(project, clip->block) ? "" : "  MISSING BLOCK");
+        }
+    }
 }
 
 static bool SetTimelineValue(Timeline *timeline, const char *key, const char *value)
@@ -569,6 +591,74 @@ static bool SetTimelineValue(Timeline *timeline, const char *key, const char *va
     if (strcmp(key, "memory_limit_mb") == 0) { s->memory_limit_mb = number; return true; }
     Error_Set("unknown timeline key '%s'", key);
     return false;
+}
+
+#define TRACK_USAGE "timeline track ID add [TRACK] [--name NAME] | remove TRACK [--force] | move TRACK POS | set TRACK name|volume|muted VALUE"
+#define CLIP_USAGE  "timeline clip ID add TRACK BLOCK START | move TRACK N START | remove TRACK N"
+
+static int CmdTrack(Project *project, Timeline *timeline, char **params, int count)
+{
+    if (count < 1) return Usage(TRACK_USAGE);
+    Args rest = { count - 1, params + 1 };
+    const char *action = params[0];
+    bool ok = false;
+    if (strcmp(action, "add") == 0) {
+        const char *name = TakeOption(&rest, "--name", true);
+        if (HasUnknownOption(&rest) || rest.count > 1) return Usage(TRACK_USAGE);
+        ok = Timeline_AddTrack(project, timeline, rest.count == 1 ? rest.items[0] : NULL, name);
+    } else if (strcmp(action, "remove") == 0) {
+        bool force = TakeOption(&rest, "--force", false) != NULL;
+        if (HasUnknownOption(&rest) || rest.count != 1) return Usage(TRACK_USAGE);
+        ok = Timeline_RemoveTrack(project, timeline, rest.items[0], force);
+    } else if (strcmp(action, "move") == 0) {
+        int position = 0;
+        if (rest.count != 2) return Usage(TRACK_USAGE);
+        if (!ParsePosition(rest.items[1], &position)) return CLI_USAGE;
+        ok = Timeline_MoveTrack(project, timeline, rest.items[0], position);
+    } else if (strcmp(action, "set") == 0) {
+        if (rest.count != 3) return Usage(TRACK_USAGE);
+        int index = Timeline_FindTrack(timeline, rest.items[0]);
+        if (index < 0) { Error_Set("timeline '%s' has no track '%s'", timeline->id, rest.items[0]); return FailEngine(); }
+        Timeline_Track track = timeline->tracks[index];
+        const char *key = rest.items[1], *value = rest.items[2];
+        if (strcmp(key, "name") == 0)         Util_CopyString(track.name, sizeof(track.name), value);
+        else if (strcmp(key, "volume") == 0)  track.volume = (float)atof(value);
+        else if (strcmp(key, "muted") == 0)   track.muted = strcmp(value, "true") == 0 || strcmp(value, "1") == 0 || strcmp(value, "yes") == 0;
+        else return Usage(TRACK_USAGE);
+        ok = Timeline_SetTrack(project, timeline, track.id, track.name, track.volume, track.muted);
+    } else {
+        return Usage(TRACK_USAGE);
+    }
+    if (!ok) return FailEngine();
+    InspectTimeline(project, timeline);
+    return CLI_OK;
+}
+
+static int CmdClip(Project *project, Timeline *timeline, char **params, int count)
+{
+    if (count < 1) return Usage(CLIP_USAGE);
+    const char *action = params[0];
+    int64_t start = 0;
+    int index = 0;
+    bool ok = false;
+    if (strcmp(action, "add") == 0) {
+        if (count != 4) return Usage(CLIP_USAGE);
+        if (!ParseTime(params[3], &start)) return CLI_USAGE;
+        ok = Timeline_AddClip(project, timeline, params[1], params[2], start) >= 0;
+    } else if (strcmp(action, "move") == 0) {
+        if (count != 4) return Usage(CLIP_USAGE);
+        if (!ParsePosition(params[2], &index) || !ParseTime(params[3], &start)) return CLI_USAGE;
+        ok = Timeline_MoveClip(project, timeline, params[1], index, start);
+    } else if (strcmp(action, "remove") == 0) {
+        if (count != 3) return Usage(CLIP_USAGE);
+        if (!ParsePosition(params[2], &index)) return CLI_USAGE;
+        ok = Timeline_RemoveClip(project, timeline, params[1], index);
+    } else {
+        return Usage(CLIP_USAGE);
+    }
+    if (!ok) return FailEngine();
+    InspectTimeline(project, timeline);
+    return CLI_OK;
 }
 
 static int CmdTimeline(Project *project, Args *args)
@@ -604,6 +694,8 @@ static int CmdTimeline(Project *project, Args *args)
         InspectTimeline(project, timeline);
         return CLI_OK;
     }
+    if (strcmp(sub, "track") == 0) return CmdTrack(project, timeline, params, param_count);
+    if (strcmp(sub, "clip") == 0)  return CmdClip(project, timeline, params, param_count);
     if (strcmp(sub, "delete") == 0) {
         if (!Timeline_Delete(project, rest.items[0])) return FailEngine();
         printf("deleted timeline '%s' (its blocks remain)\n", rest.items[0]);
@@ -743,8 +835,8 @@ static int CmdExport(Project *project, Args *args)
     if (preset != NULL) Util_CopyString(job.settings.preset, sizeof(job.settings.preset), preset);
     if (!Ffmpeg_ValidateExportSettings(&job.settings)) return FailEngine();
 
-    if (!Timeline_BuildSegments(project, timeline, &job.segments, &job.segment_count)) return FailEngine();
-    if (job.segment_count == 0) {
+    if (!Timeline_PrepareExport(project, timeline, &job)) { Ffmpeg_FreeExport(&job); return FailEngine(); }
+    if (job.segment_count == 0 && job.layer_count == 0) {
         Ffmpeg_FreeExport(&job);
         return Fail(CLI_FAILED, "timeline is empty");
     }

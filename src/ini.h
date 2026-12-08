@@ -49,4 +49,6 @@ void        Ini_Set(Ini *ini, const char *section, const char *key, const char *
 void        Ini_SetInt64(Ini *ini, const char *section, const char *key, int64_t value);
 void        Ini_Remove(Ini *ini, const char *section, const char *key);
 void        Ini_ClearSection(Ini *ini, const char *section);
+// Removes the section header and every line up to the next section (an explicit deletion).
+void        Ini_RemoveSection(Ini *ini, const char *section);
 void        Ini_EnsureSection(Ini *ini, const char *section);

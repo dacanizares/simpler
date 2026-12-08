@@ -38,6 +38,132 @@ static void LoadExportSettings(const Ini *ini, Ffmpeg_ExportSettings *settings)
     Util_CopyString(settings->audio_codec, sizeof(settings->audio_codec), Ini_GetOr(ini, "export", "audio_codec", settings->audio_codec));
 }
 
+static Timeline_Track MakeTrack(const char *id, const char *name)
+{
+    Timeline_Track track = { .volume = 1.0f };
+    Util_CopyString(track.id, sizeof(track.id), id);
+    Util_CopyString(track.name, sizeof(track.name), name != NULL && name[0] != '\0' ? name : id);
+    return track;
+}
+
+static int CompareClips(const void *a, const void *b)
+{
+    const Timeline_Clip *left = a, *right = b;
+    if (left->start_ms != right->start_ms) return left->start_ms < right->start_ms ? -1 : 1;
+    return 0;
+}
+
+static bool IsNumberKey(const char *key)
+{
+    char *end = NULL;
+    strtol(key, &end, 10);
+    return end != key && *end == '\0';
+}
+
+// [timeline] tracks=a,main,b gives the priority order; a [track.<id>] section not listed there
+// is kept (added below the listed ones) so no data is dropped. Clips are `NNNN=block@start_ms`.
+static bool LoadTracks(const Ini *ini, const char *ini_path, Timeline *timeline)
+{
+    char order[TIMELINE_MAX_TRACKS * ID_LEN];
+    Util_CopyString(order, sizeof(order), Ini_GetOr(ini, "timeline", "tracks", ""));
+    for (char *item = strtok(order, ","); item != NULL; item = strtok(NULL, ",")) {
+        char *id = Util_Trim(item);
+        if (id[0] == '\0' || Timeline_FindTrack(timeline, id) >= 0) continue;
+        if (!Util_IsValidId(id)) { Error_Set("%s: invalid track id '%s' in [timeline] tracks", ini_path, id); return false; }
+        if (timeline->track_count >= TIMELINE_MAX_TRACKS) { Error_Set("%s: more than %d tracks", ini_path, TIMELINE_MAX_TRACKS); return false; }
+        timeline->tracks[timeline->track_count++] = MakeTrack(id, NULL);
+    }
+    for (int i = 0; i < ini->count; i++) {
+        const Ini_Line *line = &ini->lines[i];
+        if (line->type != EIni_Line_Section || strncmp(line->text, "track.", 6) != 0) continue;
+        const char *id = line->text + 6;
+        if (Timeline_FindTrack(timeline, id) >= 0) continue;
+        if (!Util_IsValidId(id)) { Error_Set("%s: invalid track section [%s]", ini_path, line->text); return false; }
+        if (timeline->track_count >= TIMELINE_MAX_TRACKS) { Error_Set("%s: more than %d tracks", ini_path, TIMELINE_MAX_TRACKS); return false; }
+        timeline->tracks[timeline->track_count++] = MakeTrack(id, NULL);
+    }
+    if (Timeline_FindTrack(timeline, TIMELINE_MAIN_TRACK) < 0) {
+        if (timeline->track_count >= TIMELINE_MAX_TRACKS) { Error_Set("%s: more than %d tracks", ini_path, TIMELINE_MAX_TRACKS); return false; }
+        timeline->tracks[timeline->track_count++] = MakeTrack(TIMELINE_MAIN_TRACK, "Main");
+    }
+
+    for (int t = 0; t < timeline->track_count; t++) {
+        Timeline_Track *track = &timeline->tracks[t];
+        char section[ID_LEN + 8];
+        snprintf(section, sizeof(section), "track.%s", track->id);
+        Util_CopyString(track->name, sizeof(track->name), Ini_GetOr(ini, section, "name", strcmp(track->id, TIMELINE_MAIN_TRACK) == 0 ? "Main" : track->id));
+        const char *volume = Ini_Get(ini, section, "volume");
+        if (volume != NULL) track->volume = (float)atof(volume);
+        if (track->volume < 0 || track->volume > 2) track->volume = 1.0f;
+        const char *muted = Ini_Get(ini, section, "muted");
+        track->muted = muted != NULL && (strcmp(muted, "true") == 0 || strcmp(muted, "1") == 0);
+        for (int i = 0; i < ini->count; i++) {
+            const Ini_Line *line = &ini->lines[i];
+            if (line->type != EIni_Line_Pair || strcmp(line->section, section) != 0 || !IsNumberKey(line->key)) continue;
+            if (strcmp(track->id, TIMELINE_MAIN_TRACK) == 0) {
+                Error_Set("%s: the main track's clips are in [sequence], not [%s]", ini_path, section);
+                return false;
+            }
+            const char *at = strrchr(line->value, '@');
+            char *end = NULL;
+            long long start = at != NULL ? strtoll(at + 1, &end, 10) : -1;
+            if (at == NULL || end == at + 1 || *end != '\0' || start < 0 || at == line->value || (size_t)(at - line->value) >= ID_LEN) {
+                Error_Set("%s: [%s] %s=%s must be BLOCK@START_MS", ini_path, section, line->key, line->value);
+                return false;
+            }
+            Timeline_Clip clip = { .start_ms = start };
+            memcpy(clip.block, line->value, (size_t)(at - line->value));
+            clip.block[at - line->value] = '\0';
+            ARRAY_RESERVE_ONE(track->clips, track->clip_count, track->clip_cap);
+            track->clips[track->clip_count++] = clip;
+        }
+        if (track->clip_count > 1) qsort(track->clips, (size_t)track->clip_count, sizeof(Timeline_Clip), CompareClips);
+    }
+    return true;
+}
+
+static void SaveTracks(Ini *ini, const Timeline *timeline)
+{
+    // A timeline with only "main" and no track settings keeps its old, simpler format.
+    bool layered = timeline->track_count > 1 || Ini_Get(ini, "timeline", "tracks") != NULL;
+    if (layered) {
+        char order[TIMELINE_MAX_TRACKS * ID_LEN] = "";
+        for (int t = 0; t < timeline->track_count; t++) {
+            if (t > 0) strncat(order, ",", sizeof(order) - strlen(order) - 1);
+            strncat(order, timeline->tracks[t].id, sizeof(order) - strlen(order) - 1);
+        }
+        Ini_Set(ini, "timeline", "tracks", order);
+    }
+    for (int t = 0; t < timeline->track_count; t++) {
+        const Timeline_Track *track = &timeline->tracks[t];
+        bool main = strcmp(track->id, TIMELINE_MAIN_TRACK) == 0;
+        char section[ID_LEN + 8];
+        snprintf(section, sizeof(section), "track.%s", track->id);
+        bool settings = !main || track->muted || track->volume != 1.0f || strcmp(track->name, "Main") != 0 || Ini_HasSection(ini, section);
+        if (!settings) continue;
+        Ini_Set(ini, section, "name", track->name);
+        char volume[32];
+        snprintf(volume, sizeof(volume), "%.4f", (double)track->volume);
+        Ini_Set(ini, section, "volume", volume);
+        Ini_Set(ini, section, "muted", track->muted ? "true" : "false");
+        // Clip keys are renumbered on every save; other keys and comments stay.
+        for (int i = ini->count - 1; i >= 0; i--) {
+            const Ini_Line *line = &ini->lines[i];
+            if (line->type == EIni_Line_Pair && strcmp(line->section, section) == 0 && IsNumberKey(line->key)) {
+                char key[64];
+                Util_CopyString(key, sizeof(key), line->key);
+                Ini_Remove(ini, section, key);
+            }
+        }
+        for (int c = 0; c < track->clip_count; c++) {
+            char key[16], value[ID_LEN + 32];
+            snprintf(key, sizeof(key), "%04d", c + 1);
+            snprintf(value, sizeof(value), "%s@%lld", track->clips[c].block, (long long)track->clips[c].start_ms);
+            Ini_Set(ini, section, key, value);
+        }
+    }
+}
+
 bool Timeline_LoadFile(const char *ini_path, Timeline *timeline)
 {
     Ini ini;
@@ -69,8 +195,8 @@ bool Timeline_LoadFile(const char *ini_path, Timeline *timeline)
         Util_CopyString(items[count].block_id, ID_LEN, line->value);
         count++;
     }
-    Ini_Free(&ini);
     if (!ok) {
+        Ini_Free(&ini);
         free(items);
         return false;
     }
@@ -80,7 +206,12 @@ bool Timeline_LoadFile(const char *ini_path, Timeline *timeline)
         Util_CopyString(timeline->entries[timeline->entry_count++], ID_LEN, items[i].block_id);
     }
     free(items);
-    return true;
+
+    // Tracks (main + layered tracks), from the same file.
+    ok = LoadTracks(&ini, ini_path, timeline);
+    Ini_Free(&ini);
+    if (!ok) Timeline_FreeEntries(timeline);
+    return ok;
 }
 
 bool Timeline_Save(Project *project, Timeline *timeline)
@@ -102,6 +233,11 @@ bool Timeline_Save(Project *project, Timeline *timeline)
         snprintf(key, sizeof(key), "%04d", i + 1);
         Ini_Set(&ini, "sequence", key, timeline->entries[i]);
     }
+    if (timeline->track_count == 0) {
+        timeline->tracks[0] = MakeTrack(TIMELINE_MAIN_TRACK, "Main");
+        timeline->track_count = 1;
+    }
+    SaveTracks(&ini, timeline);
     const Ffmpeg_ExportSettings *settings = &timeline->export;
     Ini_SetInt64(&ini, "export", "width", settings->width);
     Ini_SetInt64(&ini, "export", "height", settings->height);
@@ -131,6 +267,12 @@ void Timeline_FreeEntries(Timeline *timeline)
     timeline->entries     = NULL;
     timeline->entry_count = 0;
     timeline->entry_cap   = 0;
+    for (int t = 0; t < timeline->track_count; t++) {
+        free(timeline->tracks[t].clips);
+        timeline->tracks[t].clips      = NULL;
+        timeline->tracks[t].clip_count = 0;
+        timeline->tracks[t].clip_cap   = 0;
+    }
 }
 // < PERSISTENCE
 
@@ -160,6 +302,8 @@ bool Timeline_Create(Project *project, const char *id, const char *name)
     Util_CopyString(timeline.id, sizeof(timeline.id), id);
     Util_CopyString(timeline.name, sizeof(timeline.name), name != NULL && name[0] != '\0' ? name : id);
     timeline.export = Ffmpeg_DefaultExportSettings();
+    timeline.tracks[0] = MakeTrack(TIMELINE_MAIN_TRACK, "Main");
+    timeline.track_count = 1;
     if (!Timeline_Save(project, &timeline)) return false;
     ARRAY_RESERVE_ONE(project->timelines, project->timeline_count, project->timeline_cap);
     project->timelines[project->timeline_count++] = timeline;
@@ -314,9 +458,22 @@ int64_t Timeline_EntryStart(Project *project, const Timeline *timeline, int inde
     return start;
 }
 
-int64_t Timeline_Duration(Project *project, const Timeline *timeline)
+int64_t Timeline_SequenceDuration(Project *project, const Timeline *timeline)
 {
     return Timeline_EntryStart(project, timeline, timeline->entry_count);
+}
+
+int64_t Timeline_Duration(Project *project, const Timeline *timeline)
+{
+    int64_t total = Timeline_SequenceDuration(project, timeline);
+    for (int t = 0; t < timeline->track_count; t++) {
+        const Timeline_Track *track = &timeline->tracks[t];
+        for (int c = 0; c < track->clip_count; c++) {
+            int64_t end = Timeline_ClipEnd(project, &track->clips[c]);
+            if (end > total) total = end;
+        }
+    }
+    return total;
 }
 
 bool Timeline_Resolve(Project *project, const Timeline *timeline, int64_t time_ms, Timeline_Position *out)
@@ -389,9 +546,299 @@ int Timeline_ReplaceBlock(Project *project, const char *old_id, const char *new_
             Util_CopyString(timeline->entries[i], ID_LEN, new_id);
             in_timeline++;
         }
+        for (int tr = 0; tr < timeline->track_count; tr++) {
+            Timeline_Track *track = &timeline->tracks[tr];
+            for (int c = 0; c < track->clip_count; c++) {
+                if (strcmp(track->clips[c].block, old_id) != 0) continue;
+                Util_CopyString(track->clips[c].block, ID_LEN, new_id);
+                in_timeline++;
+            }
+        }
         if (in_timeline > 0 && !Timeline_Save(project, timeline)) return -1;
         changed += in_timeline;
     }
     return changed;
 }
 // < REPLACE
+
+// > TRACKS
+int Timeline_FindTrack(const Timeline *timeline, const char *track_id)
+{
+    for (int t = 0; t < timeline->track_count; t++) {
+        if (strcmp(timeline->tracks[t].id, track_id) == 0) return t;
+    }
+    return -1;
+}
+
+int Timeline_MainTrack(const Timeline *timeline)
+{
+    return Timeline_FindTrack(timeline, TIMELINE_MAIN_TRACK);
+}
+
+static Timeline_Track *TrackOrError(Timeline *timeline, const char *track_id)
+{
+    int index = Timeline_FindTrack(timeline, track_id);
+    if (index < 0) { Error_Set("timeline '%s' has no track '%s'", timeline->id, track_id); return NULL; }
+    return &timeline->tracks[index];
+}
+
+bool Timeline_AddTrack(Project *project, Timeline *timeline, const char *wanted_id, const char *name)
+{
+    if (timeline->track_count >= TIMELINE_MAX_TRACKS) { Error_Set("a timeline has at most %d tracks", TIMELINE_MAX_TRACKS); return false; }
+    char id[ID_LEN];
+    if (wanted_id != NULL && wanted_id[0] != '\0') {
+        if (!Util_IsValidId(wanted_id)) { Error_Set("invalid track id '%s' (use letters, digits, '_', '-', '.')", wanted_id); return false; }
+        if (Timeline_FindTrack(timeline, wanted_id) >= 0) { Error_Set("track '%s' already exists", wanted_id); return false; }
+        Util_CopyString(id, sizeof(id), wanted_id);
+    } else {
+        for (int n = 1; ; n++) {
+            snprintf(id, sizeof(id), "track%02d", n);
+            if (Timeline_FindTrack(timeline, id) < 0) break;
+        }
+    }
+    memmove(&timeline->tracks[1], &timeline->tracks[0], (size_t)timeline->track_count * sizeof(Timeline_Track));
+    timeline->tracks[0] = MakeTrack(id, name);
+    timeline->track_count++;
+    return Timeline_Save(project, timeline);
+}
+
+bool Timeline_RemoveTrack(Project *project, Timeline *timeline, const char *track_id, bool force)
+{
+    Timeline_Track *track = TrackOrError(timeline, track_id);
+    if (track == NULL) return false;
+    if (strcmp(track_id, TIMELINE_MAIN_TRACK) == 0) { Error_Set("the main track cannot be removed"); return false; }
+    if (track->clip_count > 0 && !force) {
+        Error_Set("track '%s' has %d clip(s); remove them first (or use --force)", track_id, track->clip_count);
+        return false;
+    }
+    char section[ID_LEN + 8];
+    snprintf(section, sizeof(section), "track.%s", track_id);
+    free(track->clips);
+    int index = (int)(track - timeline->tracks);
+    memmove(&timeline->tracks[index], &timeline->tracks[index + 1], (size_t)(timeline->track_count - index - 1) * sizeof(Timeline_Track));
+    timeline->track_count--;
+    if (!Timeline_Save(project, timeline)) return false;
+    // The removed track's section goes too (Save only writes the tracks that exist).
+    Ini ini;
+    if (!Ini_LoadOrEmpty(&ini, timeline->ini_path)) return false;
+    Ini_RemoveSection(&ini, section);
+    bool ok = Ini_Save(&ini, timeline->ini_path);
+    Ini_Free(&ini);
+    return ok;
+}
+
+bool Timeline_MoveTrack(Project *project, Timeline *timeline, const char *track_id, int position)
+{
+    Timeline_Track *track = TrackOrError(timeline, track_id);
+    if (track == NULL) return false;
+    if (position < 0 || position >= timeline->track_count) {
+        Error_Set("track position %d is out of range (1..%d)", position + 1, timeline->track_count);
+        return false;
+    }
+    int from = (int)(track - timeline->tracks);
+    if (from == position) return true;
+    Timeline_Track moving = *track;
+    if (from < position) memmove(&timeline->tracks[from], &timeline->tracks[from + 1], (size_t)(position - from) * sizeof(Timeline_Track));
+    else                 memmove(&timeline->tracks[position + 1], &timeline->tracks[position], (size_t)(from - position) * sizeof(Timeline_Track));
+    timeline->tracks[position] = moving;
+    return Timeline_Save(project, timeline);
+}
+
+bool Timeline_SetTrack(Project *project, Timeline *timeline, const char *track_id, const char *name, float volume, bool muted)
+{
+    Timeline_Track *track = TrackOrError(timeline, track_id);
+    if (track == NULL) return false;
+    if (volume < 0 || volume > 2) { Error_Set("track volume must be 0..2"); return false; }
+    if (name != NULL && name[0] != '\0') Util_CopyString(track->name, sizeof(track->name), name);
+    track->volume = volume;
+    track->muted  = muted;
+    return Timeline_Save(project, timeline);
+}
+
+int64_t Timeline_ClipEnd(Project *project, const Timeline_Clip *clip)
+{
+    Block *block = Block_Find(project, clip->block);
+    return clip->start_ms + (block != NULL && Block_Duration(block) > 0 ? Block_Duration(block) : 0);
+}
+
+// The clip [start, start + length) must not overlap another clip of the track (`skip` excepted).
+static bool ClipFits(Project *project, const Timeline_Track *track, int skip, int64_t start_ms, int64_t length_ms)
+{
+    for (int c = 0; c < track->clip_count; c++) {
+        if (c == skip) continue;
+        int64_t other_start = track->clips[c].start_ms, other_end = Timeline_ClipEnd(project, &track->clips[c]);
+        if (start_ms < other_end && other_start < start_ms + length_ms) {
+            Error_Set("the clip would overlap '%s' (%lld..%lld ms) on track '%s'", track->clips[c].block,
+                      (long long)other_start, (long long)other_end, track->id);
+            return false;
+        }
+    }
+    return true;
+}
+
+static int SortTrack(Timeline_Track *track, int keep_index)
+{
+    Timeline_Clip kept = track->clips[keep_index];
+    qsort(track->clips, (size_t)track->clip_count, sizeof(Timeline_Clip), CompareClips);
+    for (int c = 0; c < track->clip_count; c++) {
+        if (track->clips[c].start_ms == kept.start_ms && strcmp(track->clips[c].block, kept.block) == 0) return c;
+    }
+    return keep_index;
+}
+
+int Timeline_AddClip(Project *project, Timeline *timeline, const char *track_id, const char *block_id, int64_t start_ms)
+{
+    Timeline_Track *track = TrackOrError(timeline, track_id);
+    if (track == NULL) return -1;
+    if (strcmp(track_id, TIMELINE_MAIN_TRACK) == 0) { Error_Set("the main track is a sequence: use 'timeline append'"); return -1; }
+    Block *block = Block_Find(project, block_id);
+    if (block == NULL) { Error_Set("block '%s' not found", block_id); return -1; }
+    if (start_ms < 0) { Error_Set("clip start must be >= 0"); return -1; }
+    if (!ClipFits(project, track, -1, start_ms, Block_Duration(block))) return -1;
+    ARRAY_RESERVE_ONE(track->clips, track->clip_count, track->clip_cap);
+    Timeline_Clip *clip = &track->clips[track->clip_count++];
+    *clip = (Timeline_Clip){ .start_ms = start_ms };
+    Util_CopyString(clip->block, sizeof(clip->block), block_id);
+    int index = SortTrack(track, track->clip_count - 1);
+    return Timeline_Save(project, timeline) ? index : -1;
+}
+
+static bool CheckClip(const Timeline_Track *track, int index)
+{
+    if (index < 0 || index >= track->clip_count) {
+        Error_Set("clip %d is out of range (track '%s' has %d clips)", index + 1, track->id, track->clip_count);
+        return false;
+    }
+    return true;
+}
+
+bool Timeline_MoveClip(Project *project, Timeline *timeline, const char *track_id, int index, int64_t start_ms)
+{
+    Timeline_Track *track = TrackOrError(timeline, track_id);
+    if (track == NULL || !CheckClip(track, index)) return false;
+    if (start_ms < 0) { Error_Set("clip start must be >= 0"); return false; }
+    Timeline_Clip *clip = &track->clips[index];
+    if (!ClipFits(project, track, index, start_ms, Timeline_ClipEnd(project, clip) - clip->start_ms)) return false;
+    clip->start_ms = start_ms;
+    SortTrack(track, index);
+    return Timeline_Save(project, timeline);
+}
+
+bool Timeline_RemoveClip(Project *project, Timeline *timeline, const char *track_id, int index)
+{
+    Timeline_Track *track = TrackOrError(timeline, track_id);
+    if (track == NULL || !CheckClip(track, index)) return false;
+    memmove(&track->clips[index], &track->clips[index + 1], (size_t)(track->clip_count - index - 1) * sizeof(Timeline_Clip));
+    track->clip_count--;
+    return Timeline_Save(project, timeline);
+}
+
+int Timeline_TrackClipAt(Project *project, const Timeline *timeline, int track, int64_t time_ms)
+{
+    if (track < 0 || track >= timeline->track_count) return -1;
+    const Timeline_Track *t = &timeline->tracks[track];
+    if (strcmp(t->id, TIMELINE_MAIN_TRACK) == 0) {
+        Timeline_Position position;
+        return Timeline_Resolve(project, timeline, time_ms, &position) ? position.entry : -1;
+    }
+    for (int c = 0; c < t->clip_count; c++) {
+        if (time_ms >= t->clips[c].start_ms && time_ms < Timeline_ClipEnd(project, &t->clips[c])) return c;
+    }
+    return -1;
+}
+
+typedef struct {
+    Ffmpeg_Segment  *items;
+    int             count;
+    int             cap;
+} SegmentList;
+
+static void PushGap(SegmentList *list, int64_t length_ms)
+{
+    if (length_ms <= 0) return;
+    ARRAY_RESERVE_ONE(list->items, list->count, list->cap);
+    list->items[list->count++] = (Ffmpeg_Segment){ .start_ms = 0, .end_ms = length_ms };
+}
+
+static bool PushBlock(Project *project, SegmentList *list, const char *block_id, bool strict, const char *where)
+{
+    Block *block = Block_Find(project, block_id);
+    if (block == NULL || Block_Duration(block) <= 0) {
+        if (strict) { Error_Set("%s: block '%s' not found", where, block_id); return false; }
+        return true;
+    }
+    if (strict && !Block_Check(project, block)) return false;
+    Media *media = Media_Find(project, block->media_id);
+    bool usable = media != NULL && !media->missing;
+    if (strict && !usable) {
+        Error_Set("media '%s' is missing (use 'media relink')", block->media_id);
+        return false;
+    }
+    ARRAY_RESERVE_ONE(list->items, list->count, list->cap);
+    Ffmpeg_Segment *segment = &list->items[list->count++];
+    *segment = (Ffmpeg_Segment){ .start_ms = block->start_ms, .end_ms = block->end_ms };
+    if (usable) {
+        Util_CopyString(segment->path, sizeof(segment->path), media->path);
+        segment->has_video = media->has_video;
+        segment->has_audio = media->has_audio;
+    }
+    return true;
+}
+
+bool Timeline_TrackSegments(Project *project, const Timeline *timeline, int track, int64_t total_ms, bool strict,
+                            Ffmpeg_Segment **out_segments, int *out_count)
+{
+    *out_segments = NULL;
+    *out_count    = 0;
+    if (track < 0 || track >= timeline->track_count) { Error_Set("no track %d", track + 1); return false; }
+    const Timeline_Track *t = &timeline->tracks[track];
+    SegmentList list = { 0 };
+    int64_t at = 0;
+    char where[ID_LEN * 2 + 32];
+    if (strcmp(t->id, TIMELINE_MAIN_TRACK) == 0) {
+        for (int i = 0; i < timeline->entry_count; i++) {
+            snprintf(where, sizeof(where), "timeline '%s' position %d", timeline->id, i + 1);
+            int before = list.count;
+            if (!PushBlock(project, &list, timeline->entries[i], strict, where)) { free(list.items); return false; }
+            if (list.count > before) at += list.items[list.count - 1].end_ms - list.items[list.count - 1].start_ms;
+        }
+    } else {
+        for (int c = 0; c < t->clip_count; c++) {
+            snprintf(where, sizeof(where), "timeline '%s' track '%s' clip %d", timeline->id, t->id, c + 1);
+            if (t->clips[c].start_ms < at) continue;          // Overlap written by hand: the earlier clip wins
+            PushGap(&list, t->clips[c].start_ms - at);
+            int before = list.count;
+            if (!PushBlock(project, &list, t->clips[c].block, strict, where)) { free(list.items); return false; }
+            at = t->clips[c].start_ms;
+            if (list.count > before) at += list.items[list.count - 1].end_ms - list.items[list.count - 1].start_ms;
+        }
+    }
+    PushGap(&list, total_ms - at);
+    *out_segments = list.items;
+    *out_count    = list.count;
+    return true;
+}
+
+bool Timeline_PrepareExport(Project *project, const Timeline *timeline, Ffmpeg_Export *job)
+{
+    bool only_main = timeline->track_count <= 1;
+    for (int t = 0; t < timeline->track_count && only_main; t++) {
+        if (timeline->tracks[t].muted || timeline->tracks[t].volume != 1.0f) only_main = false;
+    }
+    if (only_main) return Timeline_BuildSegments(project, timeline, &job->segments, &job->segment_count);
+
+    int64_t total = Timeline_Duration(project, timeline);
+    if (total <= 0) { Error_Set("timeline '%s' is empty", timeline->id); return false; }
+    job->layers = calloc((size_t)timeline->track_count, sizeof(Ffmpeg_Layer));
+    job->layer_count = 0;
+    for (int t = timeline->track_count - 1; t >= 0; t--) {      // Bottom (last) first
+        Ffmpeg_Layer *layer = &job->layers[job->layer_count];
+        if (!Timeline_TrackSegments(project, timeline, t, total, true, &layer->segments, &layer->count)) return false;
+        layer->volume = timeline->tracks[t].volume;
+        layer->muted  = timeline->tracks[t].muted;
+        job->layer_count++;
+    }
+    job->total_ms = total;
+    return true;
+}
+// < TRACKS

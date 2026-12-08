@@ -173,8 +173,43 @@ ascending numeric key order (equal keys keep file order). The application renumb
 `9999=ending`) or leave gaps. The same block may appear any number of times. Entries contain only
 block IDs: block data is never copied into timelines.
 
-The MVP has one sequential audiovisual track without gaps: the timeline duration is the sum of
-the block durations, and each block plays its video and audio together.
+`[sequence]` is the **main** track: blocks one after the other, without gaps, each playing its
+video and audio together.
+
+### Tracks
+
+A timeline can have more tracks, stacked by priority:
+
+```ini
+[timeline]
+name=Main video
+tracks=titles,main,music     ; priority order, first on top
+
+[track.titles]
+name=Titles
+volume=1.0
+muted=false
+0001=logo@0                  ; BLOCK@START_MS: the block starts at that timeline time
+0002=credits@95000
+
+[track.music]
+name=Music
+volume=0.6
+0001=song@0
+```
+
+- `tracks=` lists the track IDs in priority order; `main` is the `[sequence]`. Without `tracks=`
+  the timeline has only `main` (the format of older projects). A `[track.<id>]` section that is
+  not listed is kept and added below the listed tracks; `main` is added at the bottom if missing.
+- Clips of the other tracks are placed freely: `NNNN=BLOCK@START_MS`. Keys are renumbered on save;
+  clips of a track must not overlap (the editor and CLI refuse it; in a hand-written file the
+  later clip is skipped and `validate` reports it). Gaps are empty.
+- `[track.<id>]` keys: `name`, `volume` (0..2, default 1), `muted` (default false). `main` may
+  have a `[track.main]` section for these keys only.
+- The timeline lasts until the end of its longest track.
+- Export: a higher track covers the tracks below wherever it has a clip with a picture; gaps and
+  audio-only clips (MP3) are transparent; the bottom is black. The audio of every unmuted track
+  is mixed at its volume. A layered timeline is exported in one ffmpeg run of at most 200 clips.
 
 | `[export]` key | Default | Meaning |
 |---|---|---|

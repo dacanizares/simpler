@@ -73,6 +73,14 @@ typedef struct {
     bool    has_audio;
 } Ffmpeg_Segment;
 
+// One track of a layered export: segments covering the whole length (gaps have an empty path).
+typedef struct {
+    Ffmpeg_Segment  *segments;
+    int             count;
+    float           volume;
+    bool            muted;
+} Ffmpeg_Layer;
+
 typedef enum {
     EFfmpeg_Export_Idle,
     EFfmpeg_Export_Running,
@@ -85,6 +93,8 @@ typedef struct {
     // Inputs (owned by the job)
     Ffmpeg_Segment          *segments;
     int                     segment_count;
+    Ffmpeg_Layer            *layers;        // Layered export (several tracks), bottom to top; one ffmpeg run
+    int                     layer_count;
     Ffmpeg_ExportSettings   settings;
     char                    output_path[PATH_LEN];
     char                    log_path[PATH_LEN];

@@ -286,6 +286,16 @@ int Project_Validate(Project *project, Project_Issues *issues)
                 AddIssue(issues, "timeline '%s' position %d: unknown block '%s'", timeline->id, e + 1, timeline->entries[e]);
             }
         }
+        for (int tr = 0; tr < timeline->track_count; tr++) {
+            const Timeline_Track *track = &timeline->tracks[tr];
+            for (int c = 0; c < track->clip_count; c++) {
+                if (Block_Find(project, track->clips[c].block) == NULL) {
+                    AddIssue(issues, "timeline '%s' track '%s' clip %d: unknown block '%s'", timeline->id, track->id, c + 1, track->clips[c].block);
+                } else if (c > 0 && track->clips[c].start_ms < Timeline_ClipEnd(project, &track->clips[c - 1])) {
+                    AddIssue(issues, "timeline '%s' track '%s' clip %d overlaps the previous clip (it is skipped)", timeline->id, track->id, c + 1);
+                }
+            }
+        }
         if (!Ffmpeg_ValidateExportSettings(&timeline->export)) AddIssue(issues, "timeline '%s': %s", timeline->id, Error_Get());
     }
     if (project->timeline_count > 0 && Timeline_Find(project, project->default_timeline) == NULL) {
