@@ -159,6 +159,8 @@ I/O = A/B, R repeat, M mute, [ ] speed, Ctrl+C copy frame info, 0 reset view, Ct
       rename/remove respect albums; validate reports unknown items.
 - [x] GUI: album toggles + New album in the media inspector, album filter in the media list.
 - [x] Minimal audio player (`[workspace] minimal`): albums, list, transport, auto-advance, repeat.
+- [x] Blocks like media in the library: block tags (`tags=`, `video block tag|untag`, kept by
+      split/trim forks), albums hold `block:<id>` items (library list, minimal player, inspector).
 
 ## Possible follow-ups
 

@@ -17,23 +17,9 @@
 // `tags=a,b` -> media->tags. A bad id makes the file unreadable rather than dropping the tag.
 static bool ParseTags(Media *media, const char *text, const char *ini_path)
 {
-    char list[ID_LEN * MEDIA_MAX_TAGS];
-    Util_CopyString(list, sizeof(list), text);
-    for (char *item = strtok(list, ","); item != NULL; item = strtok(NULL, ",")) {
-        char *id = Util_Trim(item);
-        if (id[0] == '\0') continue;
-        if (!Util_IsValidId(id)) {
-            Error_Set("%s: invalid tag id '%s' in [media] tags", ini_path, id);
-            return false;
-        }
-        if (Media_HasTag(media, id)) continue;
-        if (media->tag_count >= MEDIA_MAX_TAGS) {
-            Error_Set("%s: more than %d tags", ini_path, MEDIA_MAX_TAGS);
-            return false;
-        }
-        Util_CopyString(media->tags[media->tag_count++], ID_LEN, id);
-    }
-    return true;
+    char where[PATH_LEN + 32];
+    snprintf(where, sizeof(where), "%s [media] tags", ini_path);
+    return Tag_ParseList(text, media->tags, MEDIA_MAX_TAGS, &media->tag_count, where);
 }
 
 bool Media_LoadFile(const char *ini_path, Media *media)

@@ -106,8 +106,9 @@ next time ([docs/workspace.md](docs/workspace.md)).
   project. The 1 Media menu lists every media; the inspector can **Replace file** (a better encode;
   blocks keep their times), **Rename id**, **Move / rename file** and **Reimport**; **Find missing**
   relinks files moved inside the project.
-- **Albums**: in the media inspector, **New album** and one toggle per album add or take out the
-  selected media; the media list has **All media** and one button per album (album order).
+- **Albums**: in the media or block inspector, **New album** and one toggle per album add or take
+  out the selected media or block; the media list has **All media** and one button per album
+  (album order, blocks shown as "block of ..."). Blocks take tags like media (block inspector).
 - **Minimal audio player**: Window > Minimal audio player hides the editor windows and shows
   albums (Up/Down order them, New album), the chosen album's items (click plays, Up/Down/Out) or
   every audio file (**+ album** adds to the last album chosen), and a transport (previous, play,

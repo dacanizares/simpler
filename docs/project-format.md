@@ -131,6 +131,7 @@ name=Walking
 media=cam001
 start_ms=12000
 end_ms=18500
+tags=interview
 ```
 
 | Key | Required | Meaning |
@@ -140,6 +141,7 @@ end_ms=18500
 | `media` | yes | Media ID |
 | `start_ms` | yes | Start in the source media, inclusive |
 | `end_ms` | yes | End in the source media, exclusive; must be `> start_ms` and `<= duration_ms` |
+| `tags` | no | Comma-separated tag IDs from `project.ini [tags]`, as for media. Pieces split or forked from a block keep its tags |
 
 A block is a reference to a range of a source file. Creating, splitting or trimming blocks never
 renders video.
@@ -238,14 +240,16 @@ order=1
 
 [items]
 0001=song_one
-0002=song_two
+0002=block:chorus
+0003=song_two
 ```
 
-An album is an ordered list of media IDs, like a folder or a music album. Its ID is the file
+An album is an ordered list of media IDs and blocks (`block:<id>`, a piece of a media), like a folder or a music album. Its ID is the file
 name without `.ini`. `order` places it among the albums (lower first, then by ID). `[items]` keys
 are numbers, played in ascending order and renumbered on save, like a timeline `[sequence]`; a
 media can be in any number of albums, more than once. Deleting an album never touches its media.
-A media in an album cannot be removed from the library; renaming a media updates the albums.
+A media in an album cannot be removed from the library; renaming a media updates the albums. A
+block in an album is deleted only with `--force`, which also takes it out of the albums.
 
 ## Validation
 
@@ -257,7 +261,8 @@ A media in an album cannot be removed from the library; renaming a media updates
 - media tagged with a tag that is not in `project.ini [tags]`,
 - blocks with unknown media, negative or reversed ranges, or ranges past the media end,
 - timeline entries that reference unknown blocks,
-- album items that reference unknown media,
+- album items that reference unknown media or blocks,
+- blocks tagged with a tag that is not in `project.ini [tags]`,
 - invalid export settings, and a `default_timeline` that does not exist.
 
 Export refuses timelines with any of these problems in their entries.

@@ -19,7 +19,11 @@ bool Block_LoadFile(const char *ini_path, Block *block)
     Util_CopyString(block->media_id, sizeof(block->media_id), Ini_GetOr(&ini, "block", "media", ""));
     bool has_start = Ini_GetInt64(&ini, "block", "start_ms", &block->start_ms);
     bool has_end   = Ini_GetInt64(&ini, "block", "end_ms", &block->end_ms);
+    char where[PATH_LEN + 32];
+    snprintf(where, sizeof(where), "%s [block] tags", ini_path);
+    bool tags_ok   = Tag_ParseList(Ini_GetOr(&ini, "block", "tags", ""), block->tags, BLOCK_MAX_TAGS, &block->tag_count, where);
     Ini_Free(&ini);
+    if (!tags_ok) return false;
 
     if (!Util_IsValidId(block->id)) {
         Error_Set("%s: missing or invalid [block] id", ini_path);
@@ -47,6 +51,13 @@ bool Block_Save(Project *project, Block *block)
     Ini_Set(&ini, "block", "media", block->media_id);
     Ini_SetInt64(&ini, "block", "start_ms", block->start_ms);
     Ini_SetInt64(&ini, "block", "end_ms", block->end_ms);
+    if (block->tag_count > 0) {
+        char list[ID_LEN * BLOCK_MAX_TAGS];
+        Tag_JoinList(block->tags, block->tag_count, list, sizeof(list));
+        Ini_Set(&ini, "block", "tags", list);
+    } else {
+        Ini_Remove(&ini, "block", "tags");
+    }
     bool ok = Ini_Save(&ini, block->ini_path);
     Ini_Free(&ini);
     return ok;
@@ -184,6 +195,17 @@ bool Block_Rename(Project *project, const char *id, const char *name)
     return Block_Save(project, block);
 }
 
+bool Block_CopyTags(Project *project, const char *from_id, const char *to_id)
+{
+    Block *from = Block_Find(project, from_id);
+    Block *to   = Block_Find(project, to_id);
+    if (from == NULL || to == NULL) { Error_Set("block '%s' not found", from == NULL ? from_id : to_id); return false; }
+    if (from->tag_count == 0) return true;
+    memcpy(to->tags, from->tags, sizeof(to->tags));
+    to->tag_count = from->tag_count;
+    return Block_Save(project, to);
+}
+
 bool Block_Duplicate(Project *project, const char *id, const char *new_id)
 {
     Block *source = Block_Find(project, id);
@@ -270,6 +292,12 @@ bool Block_Delete(Project *project, const char *id, bool remove_references)
         Error_Set("block '%s' is used %d time(s) in timelines; remove those entries first (or use --force)", id, references);
         return false;
     }
+    int in_albums = Album_BlockUseCount(project, id);
+    if (in_albums > 0 && !remove_references) {
+        Error_Set("block '%s' is in %d album place(s); take it out first (or use --force)", id, in_albums);
+        return false;
+    }
+    if (in_albums > 0 && !Album_RemoveBlock(project, id)) return false;
     for (int t = 0; references > 0 && t < project->timeline_count; t++) {
         Timeline *timeline = &project->timelines[t];
         bool changed = false;

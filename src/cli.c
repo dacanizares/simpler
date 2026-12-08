@@ -38,7 +38,7 @@ static const char *USAGE =
     "tag list                             project tags and how many media use each\n"
     "album create ID [--name NAME]        an ordered collection of media (album, folder)\n"
     "album list | show ID | delete ID     delete keeps the media\n"
-    "album add ID MEDIA...                append media to the album\n"
+    "album add ID ITEM...                 append media IDs or block:ID items to the album\n"
     "album remove ID POS | move ID FROM TO\n"
     "album rename ID NAME | position ID POS   POS among the albums (1 = first)\n"
     "\n"
@@ -48,7 +48,8 @@ static const char *USAGE =
     "\n"
     "block create MEDIA ID START END [--name NAME]\n"
     "block replace ID NEW_ID              use NEW_ID instead of ID in every compositor\n"
-    "block list | info ID\n"
+    "block list [--tag TAG] | info ID\n"
+    "block tag ID TAG... | untag ID TAG...   tags work on blocks like on media\n"
     "block rename ID NAME\n"
     "block duplicate ID NEW_ID\n"
     "block trim ID START END              change the block (affects all its uses)\n"
@@ -376,10 +377,13 @@ static void PrintAlbum(Project *project, const Album *album)
 {
     printf("album %s \"%s\": %d item(s)\n", album->id, album->name, album->item_count);
     for (int i = 0; i < album->item_count; i++) {
-        Media *media = Media_Find(project, album->items[i]);
+        const char *block_id = Album_ItemBlock(album->items[i]);
+        Block *block = block_id != NULL ? Block_Find(project, block_id) : NULL;
+        Media *media = Media_Find(project, block != NULL ? block->media_id : album->items[i]);
         char duration[32];
-        FormatTime(duration, sizeof(duration), media != NULL ? media->duration_ms : 0);
-        printf("%4d  %-20s %s%s\n", i + 1, album->items[i], duration, media == NULL ? "  UNKNOWN MEDIA" : media->has_video ? "" : "  audio");
+        FormatTime(duration, sizeof(duration), block != NULL ? Block_Duration(block) : media != NULL ? media->duration_ms : 0);
+        const char *note = block_id != NULL && block == NULL ? "  UNKNOWN BLOCK" : media == NULL ? "  UNKNOWN MEDIA" : media->has_video ? "" : "  audio";
+        printf("%4d  %-26s %s%s\n", i + 1, album->items[i], duration, note);
     }
 }
 
@@ -480,26 +484,44 @@ static void PrintBlock(Project *project, const Block *block)
     FormatTime(end, sizeof(end), block->end_ms);
     FormatTime(duration, sizeof(duration), Block_Duration(block));
     int uses = Block_ReferenceCount(project, block->id);
-    printf("%-16s %-10s %s - %s (%s) uses=%d  %s\n", block->id, block->media_id, start, end, duration, uses, block->name);
+    char tags[ID_LEN * BLOCK_MAX_TAGS] = "";
+    Tag_JoinList((char (*)[ID_LEN])block->tags, block->tag_count, tags, sizeof(tags));
+    printf("%-16s %-10s %s - %s (%s) uses=%d  %s%s%s\n", block->id, block->media_id, start, end, duration, uses, block->name,
+           tags[0] ? "  #" : "", tags);
 }
 
 static int CmdBlock(Project *project, Args *args)
 {
-    if (args->count < 1) return Usage("block create|list|info|rename|duplicate|trim|split|delete ...");
+    if (args->count < 1) return Usage("block create|list|info|tag|untag|rename|duplicate|trim|split|delete ...");
     const char *sub = args->items[0];
     Args rest = { args->count - 1, args->items + 1 };
 
     if (strcmp(sub, "list") == 0) {
-        for (int i = 0; i < project->block_count; i++) PrintBlock(project, &project->blocks[i]);
+        const char *tag = TakeOption(&rest, "--tag", true);
+        if (HasUnknownOption(&rest) || rest.count != 0) return Usage("block list [--tag TAG]");
+        for (int i = 0; i < project->block_count; i++) {
+            if (tag == NULL || Block_HasTag(&project->blocks[i], tag)) PrintBlock(project, &project->blocks[i]);
+        }
+        return CLI_OK;
+    }
+    if (strcmp(sub, "tag") == 0 || strcmp(sub, "untag") == 0) {
+        bool applied = strcmp(sub, "tag") == 0;
+        if (rest.count < 2) return Usage(applied ? "block tag ID TAG..." : "block untag ID TAG...");
+        for (int i = 1; i < rest.count; i++) {
+            if (!Block_SetTag(project, rest.items[0], rest.items[i], applied)) return FailEngine();
+        }
+        PrintBlock(project, Block_Find(project, rest.items[0]));
         return CLI_OK;
     }
     if (strcmp(sub, "info") == 0) {
         if (rest.count != 1) return Usage("block info ID");
         Block *block = Block_Find(project, rest.items[0]);
         if (block == NULL) { Error_Set("block '%s' not found", rest.items[0]); return FailEngine(); }
-        printf("id=%s\nname=%s\nmedia=%s\nstart_ms=%lld\nend_ms=%lld\nduration_ms=%lld\nuses=%d\nfile=%s\n",
+        char tags[ID_LEN * BLOCK_MAX_TAGS] = "";
+        Tag_JoinList(block->tags, block->tag_count, tags, sizeof(tags));
+        printf("id=%s\nname=%s\nmedia=%s\nstart_ms=%lld\nend_ms=%lld\nduration_ms=%lld\nuses=%d\ntags=%s\nfile=%s\n",
             block->id, block->name, block->media_id, (long long)block->start_ms, (long long)block->end_ms,
-            (long long)Block_Duration(block), Block_ReferenceCount(project, block->id), block->ini_path);
+            (long long)Block_Duration(block), Block_ReferenceCount(project, block->id), tags, block->ini_path);
         return CLI_OK;
     }
     if (strcmp(sub, "from-range") == 0) {

@@ -71,6 +71,8 @@ Media IDs are derived from file names (`My Camera 01.MP4` → `my_camera_01`) an
 | Command | Description |
 |---|---|
 | `block create MEDIA ID START END [--name NAME]` | New block; times are source-media times |
+| `block tag ID TAG...` / `block untag ID TAG...` | Apply / take off project tags, as for media |
+| `block list [--tag TAG]` | Blocks (with their tags), optionally only those with TAG |
 | `block replace ID NEW_ID` | Use block NEW_ID instead of ID in every compositor entry |
 | `block list` / `block info ID` | Show blocks and how many timeline entries use them |
 | `block rename ID NAME` | Change the display name |
@@ -86,7 +88,7 @@ Media IDs are derived from file names (`My Camera 01.MP4` → `my_camera_01`) an
 |---|---|
 | `album create ID [--name NAME]` | New album (an ordered collection of media), placed after the others |
 | `album list` / `album show ID` | Albums in their order / one album's items |
-| `album add ID MEDIA...` | Append media to the album |
+| `album add ID ITEM...` | Append media IDs, or blocks written `block:ID`, to the album |
 | `album remove ID POS` / `album move ID FROM TO` | Take an item out / reorder (1-based) |
 | `album rename ID NAME` / `album position ID POS` | Display name / place among the albums (1 = first) |
 | `album delete ID` | Delete the album file; its media stay |

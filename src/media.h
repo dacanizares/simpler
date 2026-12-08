@@ -1,6 +1,6 @@
 #pragma once
 // Media library: one INI per source file in <project>/media/.
-// The media file itself is never modified, moved or deleted.
+// The media file itself is never modified or deleted; it moves only with Media_Move.
 
 #include <stdbool.h>
 #include <stdint.h>

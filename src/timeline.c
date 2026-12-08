@@ -417,6 +417,7 @@ bool Timeline_SplitEntry(Project *project, Timeline *timeline, int index, int64_
         char tail_name[NAME_LEN];
         snprintf(tail_name, sizeof(tail_name), "%.120s (2)", block.name);
         if (!Block_Create(project, block.media_id, second, at_ms, block.end_ms, tail_name)) return false;
+        if (!Block_CopyTags(project, block.id, second)) return false;
         if (!Block_Trim(project, block.id, block.start_ms, at_ms)) return false;
         Util_CopyString(first, sizeof(first), block.id);
     }
@@ -441,6 +442,7 @@ bool Timeline_TrimEntry(Project *project, Timeline *timeline, int index, int64_t
     snprintf(base, sizeof(base), "%.54s_t", block.id);
     if (!Block_UniqueId(project, base, fork_id, sizeof(fork_id))) return false;
     if (!Block_Create(project, block.media_id, fork_id, start_ms, end_ms, block.name)) return false;
+    if (!Block_CopyTags(project, block.id, fork_id)) return false;
     Util_CopyString(timeline->entries[index], ID_LEN, fork_id);
     return Timeline_Save(project, timeline);
 }

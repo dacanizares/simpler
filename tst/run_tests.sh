@@ -509,6 +509,22 @@ check "albums follow a renamed media" grep -q "^0002=tune$" "$T/albums/trip.ini"
 expect_code 0 "remove an album item" "$V" -C "$T" album remove trip 1
 expect_code 0 "delete an album" "$V" -C "$T" album delete chill
 check "deleting an album keeps its media" sh -c "test ! -e '$T/albums/chill.ini' && '$V' -C '$T' media list | grep -q '^tune '"
+"$V" -C "$T" tag create chorus --name "Chorus" >/dev/null
+"$V" -C "$T" block create tune hook 500 1500 --name "The hook" >/dev/null
+expect_code 0 "tag a block" "$V" -C "$T" block tag hook chorus
+check "block tag written in its INI" grep -q "^tags=chorus$" "$T/blocks/hook.ini"
+check "block list filters by tag" sh -c "[ \"\$('$V' -C '$T' block list --tag chorus | awk '{print \$1}')\" = 'hook' ]"
+expect_code 1 "tagging a block with an unknown tag is refused" "$V" -C "$T" block tag hook nope
+check "split pieces keep the block's tags" sh -c "'$V' -C '$T' block split hook 1000 hook_a hook_b >/dev/null && grep -q '^tags=chorus$' '$T/blocks/hook_b.ini'"
+expect_code 1 "a tag on a block is not deleted without --force" "$V" -C "$T" tag delete chorus
+expect_code 0 "albums hold blocks" "$V" -C "$T" album add trip block:hook_a tune
+check "block item written with its prefix" grep -q "=block:hook_a$" "$T/albums/trip.ini"
+check "album show lists the block" sh -c "'$V' -C '$T' album show trip | grep -q 'block:hook_a'"
+expect_code 1 "unknown block items are refused" "$V" -C "$T" album add trip block:nothing
+expect_code 1 "a block in an album is not deleted without --force" "$V" -C "$T" block delete hook_a
+check "block delete --force takes it out of albums" sh -c "'$V' -C '$T' block delete hook_a --force >/dev/null && ! grep -q 'block:hook_a' '$T/albums/trip.ini'"
+expect_code 0 "tag delete --force untags blocks" "$V" -C "$T" tag delete chorus --force
+check "the block lost the deleted tag" sh -c "! grep -q '^tags=' '$T/blocks/hook_b.ini'"
 expect_code 0 "project with albums validates" "$V" -C "$T" project validate
 
 echo "# cancellation"

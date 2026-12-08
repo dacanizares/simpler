@@ -258,7 +258,7 @@ typedef struct {
     Player      *music;
     char        music_album[ID_LEN];        // List shown: an album, or "" = every audio-only media
     char        music_target[ID_LEN];       // Last album chosen: "+ album" in the All list adds there
-    char        music_media[ID_LEN];        // What plays
+    char        music_media[ALBUM_ITEM_LEN];    // What plays: a media id or "block:<id>"
     int         music_index;                // Its position in the list
     bool        music_repeat;
     float       music_volume;
@@ -1913,8 +1913,10 @@ static void ActionCreateTag(void)
     ED.field_tag[0] = '\0';
     GUI_CTX.temp->control_focus_ptr = NULL;
     AfterEdit();
-    Media *media = SelectedMedia();
-    if (media != NULL && Media_SetTag(&ED.project, media->id, id, true)) SetStatus(false, "Created tag '%s' and applied it to %s", trimmed, media->id);
+    Block *block = ED.inspector == EInspector_Block ? SelectedBlock() : NULL;
+    Media *media = block == NULL ? SelectedMedia() : NULL;
+    bool applied = block != NULL ? Block_SetTag(&ED.project, block->id, id, true) : media != NULL && Media_SetTag(&ED.project, media->id, id, true);
+    if (applied) SetStatus(false, "Created tag '%s' and applied it to %s", trimmed, block != NULL ? block->id : media->id);
     else SetStatus(false, "Created tag '%s'", trimmed);
 }
 
@@ -1930,8 +1932,12 @@ static void ActionCreateAlbum(void)
     ED.field_album[0] = '\0';
     GUI_CTX.temp->control_focus_ptr = NULL;
     AfterEdit();
-    Media *media = SelectedMedia();
-    if (!ED.ws.minimal && media != NULL && Album_Add(&ED.project, id, media->id)) SetStatus(false, "Created album '%s' with %s", trimmed, media->id);
+    char item[ALBUM_ITEM_LEN];
+    Block *block = ED.inspector == EInspector_Block ? SelectedBlock() : NULL;
+    Media *media = block == NULL ? SelectedMedia() : NULL;
+    if (block != NULL) snprintf(item, sizeof(item), "%s%s", ALBUM_BLOCK_PREFIX, block->id);
+    else Util_CopyString(item, sizeof(item), media != NULL ? media->id : "");
+    if (!ED.ws.minimal && item[0] && Album_Add(&ED.project, id, item)) SetStatus(false, "Created album '%s' with %s", trimmed, item);
     else SetStatus(false, "Created album '%s'", trimmed);
     if (ED.ws.minimal) {
         Util_CopyString(ED.music_album, sizeof(ED.music_album), id);
@@ -1939,27 +1945,46 @@ static void ActionCreateAlbum(void)
     }
 }
 
+static bool InspectedItem(char *out_item, size_t size, Block **out_block, Media **out_media);
+
 static void ActionToggleAlbum(void)
 {
-    Media *media = SelectedMedia();
+    char item[ALBUM_ITEM_LEN];
+    Block *block;
+    Media *media;
     Album *album = Album_Find(&ED.project, ED.action_arg);
-    if (media == NULL || album == NULL) return;
+    if (album == NULL || !InspectedItem(item, sizeof(item), &block, &media)) return;
     int at = -1;
-    for (int i = 0; i < album->item_count && at < 0; i++) if (strcmp(album->items[i], media->id) == 0) at = i;
-    bool ok = at >= 0 ? Album_RemoveItem(&ED.project, album->id, at) : Album_Add(&ED.project, album->id, media->id);
+    for (int i = 0; i < album->item_count && at < 0; i++) if (strcmp(album->items[i], item) == 0) at = i;
+    bool ok = at >= 0 ? Album_RemoveItem(&ED.project, album->id, at) : Album_Add(&ED.project, album->id, item);
     if (!ok) { SetStatus(true, "%s", Error_Get()); return; }
     AfterEdit();
-    SetStatus(false, at >= 0 ? "Took %s out of album '%s'" : "Added %s to album '%s'", media->id, album->name);
+    SetStatus(false, at >= 0 ? "Took %s out of album '%s'" : "Added %s to album '%s'", item, album->name);
+}
+
+// Tags and albums act on what the inspector shows: the selected block on the Block tab,
+// otherwise the selected media. `out_item` is the album item ("block:<id>" or the media id).
+static bool InspectedItem(char *out_item, size_t size, Block **out_block, Media **out_media)
+{
+    *out_block = ED.inspector == EInspector_Block ? SelectedBlock() : NULL;
+    *out_media = *out_block == NULL ? SelectedMedia() : NULL;
+    if (*out_block != NULL) snprintf(out_item, size, "%s%s", ALBUM_BLOCK_PREFIX, (*out_block)->id);
+    else if (*out_media != NULL) Util_CopyString(out_item, size, (*out_media)->id);
+    else { SetStatus(true, "Select a media or a block first"); return false; }
+    return true;
 }
 
 static void ActionToggleTag(void)
 {
-    Media *media = SelectedMedia();
-    if (media == NULL) { SetStatus(true, "Select a video first"); return; }
-    bool applied = !Media_HasTag(media, ED.action_arg);
-    if (!Media_SetTag(&ED.project, media->id, ED.action_arg, applied)) { SetStatus(true, "%s", Error_Get()); return; }
+    char item[ALBUM_ITEM_LEN];
+    Block *block;
+    Media *media;
+    if (!InspectedItem(item, sizeof(item), &block, &media)) return;
+    bool applied = block != NULL ? !Block_HasTag(block, ED.action_arg) : !Media_HasTag(media, ED.action_arg);
+    bool ok = block != NULL ? Block_SetTag(&ED.project, block->id, ED.action_arg, applied) : Media_SetTag(&ED.project, media->id, ED.action_arg, applied);
+    if (!ok) { SetStatus(true, "%s", Error_Get()); return; }
     AfterEdit();
-    SetStatus(false, applied ? "Tagged %s with '%s'" : "Removed tag '%s' from %s", applied ? media->id : ED.action_arg, applied ? ED.action_arg : media->id);
+    SetStatus(false, applied ? "Tagged %s with '%s'" : "Removed tag '%s' from %s", applied ? item : ED.action_arg, applied ? ED.action_arg : item);
 }
 
 static void ActionAppendBlock(void)
@@ -2706,11 +2731,16 @@ static void DrawMediaList(Rectangle area)
     GUI_ThemeColors colors = Colors();
     BeginScissorModeRect(area);
     for (int i = 0; i < shown; i++) {
-        Media *media = album != NULL ? Media_Find(&ED.project, album->items[i]) : &ED.project.media[i];
+        // An album can hold blocks too: they show as a piece of their media.
+        const char *block_id = album != NULL ? Album_ItemBlock(album->items[i]) : NULL;
+        Block *block = block_id != NULL ? Block_Find(&ED.project, block_id) : NULL;
+        if (block_id != NULL && block == NULL) continue;
+        Media *media = block != NULL ? Media_Find(&ED.project, block->media_id) : album != NULL ? Media_Find(&ED.project, album->items[i]) : &ED.project.media[i];
         if (media == NULL) continue;
         Rectangle item = { area.x, area.y + item_h * (float)i - ED.media_scroll, area.width, item_h - 2 };
         if (item.y + item.height < area.y || item.y > area.y + area.height) continue;
-        bool selected = strcmp(media->id, ED.selected_media) == 0;
+        bool selected = block != NULL ? ED.inspector == EInspector_Block && strcmp(block->id, ED.selected_block) == 0
+                                      : strcmp(media->id, ED.selected_media) == 0;
         GUI_Box box = GUI_MakeBoxColor(item, selected ? EGUI_ThemeColor_Green : (media->missing ? EGUI_ThemeColor_Red : EGUI_ThemeColor_Gray));
         float thumb_w = item_h * 16.0f / 9.0f;
         // Play buttons on the right, side by side and centred; a click elsewhere only selects the row.
@@ -2723,14 +2753,15 @@ static void DrawMediaList(Rectangle area)
         bool on_play = CheckCollisionPointRec(GetMousePosition(), play);
         if (GUI_Button(box, "", NULL) && inside && !on_play) {
             Util_CopyString(ED.selected_media, sizeof(ED.selected_media), media->id);
-            ED.inspector = EInspector_Media;
+            if (block != NULL) Util_CopyString(ED.selected_block, sizeof(ED.selected_block), block->id);
+            ED.inspector = block != NULL ? EInspector_Block : EInspector_Media;
         }
         BeginScissorModeRect(area);
-        PlayButtons(Inset(play, 1), ESource_Media, media->id, false, inside);
+        PlayButtons(Inset(play, 1), block != NULL ? ESource_Block : ESource_Media, block != NULL ? block->id : media->id, false, inside);
         BeginScissorModeRect(area);
         Rectangle thumb = { item.x + 3, item.y + 3, thumb_w - 6, item.height - 6 };
         DrawRectangleRec(thumb, BLACK);
-        Texture2D *texture = Thumbs_Get(media, media->duration_ms > 2000 ? 1000 : 0);
+        Texture2D *texture = Thumbs_Get(media, block != NULL ? block->start_ms : media->duration_ms > 2000 ? 1000 : 0);
         if (texture != NULL) GUI_Image(*texture, thumb);
         BeginScissorModeRect(area);
         char duration[32];
@@ -2738,14 +2769,18 @@ static void DrawMediaList(Rectangle area)
         float text_x = item.x + thumb_w + 2;
         // Text stops before the play buttons.
         BeginScissorModeRect(GetCollisionRec(area, (Rectangle){ item.x, item.y, play.x - item.x - 4 * Scale(), item.height }));
-        Label(media->id, (Vector2){ text_x, item.y }, colors.tx_color_0, 0.85f);
+        Label(block != NULL ? block->name : media->id, (Vector2){ text_x, item.y }, colors.tx_color_0, 0.85f);
         char tags[256] = "";
-        for (int t = 0; t < media->tag_count; t++) {
-            const Tag *tag = Tag_Find(&ED.project, media->tags[t]);
+        char (*item_tags)[ID_LEN] = block != NULL ? block->tags : media->tags;
+        int item_tag_count = block != NULL ? block->tag_count : media->tag_count;
+        for (int t = 0; t < item_tag_count; t++) {
+            const Tag *tag = Tag_Find(&ED.project, item_tags[t]);
             strncat(tags, t == 0 ? "  # " : ", ", sizeof(tags) - strlen(tags) - 1);
-            strncat(tags, tag != NULL ? tag->name : media->tags[t], sizeof(tags) - strlen(tags) - 1);
+            strncat(tags, tag != NULL ? tag->name : item_tags[t], sizeof(tags) - strlen(tags) - 1);
         }
-        const char *details = media->missing ? "MISSING - relink" :
+        if (block != NULL) FormatShort(duration, sizeof(duration), Block_Duration(block));
+        const char *details = block != NULL ? TextFormat("block of %s  %s%s", media->id, duration, tags) :
+            media->missing ? "MISSING - relink" :
             !media->has_video ? TextFormat("%s  audio only (%s)%s", duration, media->audio_codec, tags) :
             TextFormat("%s  %dx%d%s%s", duration, media->width, media->height, media->has_audio ? "" : "  no audio", tags);
         Label(details, (Vector2){ text_x, item.y + item_h * 0.45f }, media->missing ? RED : colors.tx_color_1, 0.7f);
@@ -2802,7 +2837,13 @@ static void DrawBlockList(Rectangle area)
         const char *right = TextFormat("%s", duration);
         float right_x = play.x - LabelWidth(right, 0.7f) - 8 * Scale();
         BeginScissorModeRect(GetCollisionRec(area, (Rectangle){ item.x, item.y, right_x - item.x - 6 * Scale(), item.height }));
-        Label(block->name, (Vector2){ item.x + 8 * Scale(), item.y - 2 * Scale() }, colors.tx_color_0, 0.8f);
+        char tags[256] = "";
+        for (int t = 0; t < block->tag_count; t++) {
+            const Tag *tag = Tag_Find(&ED.project, block->tags[t]);
+            strncat(tags, t == 0 ? "  # " : ", ", sizeof(tags) - strlen(tags) - 1);
+            strncat(tags, tag != NULL ? tag->name : block->tags[t], sizeof(tags) - strlen(tags) - 1);
+        }
+        Label(TextFormat("%s%s", block->name, tags), (Vector2){ item.x + 8 * Scale(), item.y - 2 * Scale() }, colors.tx_color_0, 0.8f);
         BeginScissorModeRect(GetCollisionRec(area, (Rectangle){ item.x, item.y, play.x - item.x, item.height }));
         Label(right, (Vector2){ right_x, item.y }, colors.tx_color_1, 0.7f);
         BeginScissorModeRect(area);
@@ -3208,6 +3249,9 @@ static void ApplyBlockFields(Block *block, bool only_this_entry)
     SetStatus(false, "Saved block changes");
 }
 
+static void DrawItemTags(Rectangle *area, char (*tags)[ID_LEN], int tag_count);
+static void DrawItemAlbums(Rectangle *area, const char *item);
+
 static void DrawBlockInspector(Rectangle area)
 {
     GUI_ThemeColors colors = Colors();
@@ -3245,12 +3289,17 @@ static void DrawBlockInspector(Rectangle area)
     if (InspectorButton(&area, "Duplicate block", EGUI_ThemeColor_Gray)) ED.action = EAction_DuplicateBlock;
     if (uses > 0 && InspectorButton(&area, "Replace in compositors with...", EGUI_ThemeColor_Gray)) ED.action = EAction_ReplaceBlock;
     if (InspectorButton(&area, "Delete block", EGUI_ThemeColor_Red)) ED.action = EAction_DeleteBlock;
+    TakeTop(&area, 6);
+    char item[ALBUM_ITEM_LEN];
+    snprintf(item, sizeof(item), "%s%s", ALBUM_BLOCK_PREFIX, block->id);
+    DrawItemTags(&area, block->tags, block->tag_count);
+    DrawItemAlbums(&area, item);
 }
 
 // Tags: every project tag is a toggle (green = applied to this video), three per row; below,
 // a field to create a new tag (it is applied to this video right away).
 // Albums: every album is a toggle (green = this media is in it, appended at the end).
-static void DrawMediaAlbums(Rectangle *area, Media *media)
+static void DrawItemAlbums(Rectangle *area, const char *item)
 {
     GUI_ThemeColors colors = Colors();
     float row = RowHeight();
@@ -3263,7 +3312,7 @@ static void DrawMediaAlbums(Rectangle *area, Media *media)
         for (int j = i; j < i + 3 && j < ED.project.album_count; j++) {
             const Album *album = &ED.project.albums[j];
             bool in = false;
-            for (int k = 0; k < album->item_count && !in; k++) in = strcmp(album->items[k], media->id) == 0;
+            for (int k = 0; k < album->item_count && !in; k++) in = strcmp(album->items[k], item) == 0;
             if (GUI_Button(GUI_MakeBoxColor(Inset(GUI_GridNextX(), 1), in ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray), album->name, NULL)) {
                 ED.action = EAction_ToggleAlbum;
                 Util_CopyString(ED.action_arg, sizeof(ED.action_arg), album->id);
@@ -3278,7 +3327,8 @@ static void DrawMediaAlbums(Rectangle *area, Media *media)
     if (GUI_Button(GUI_MakeBoxColor(add, EGUI_ThemeColor_Abstractica), "New album", NULL) || enter) ED.action = EAction_CreateAlbum;
 }
 
-static void DrawMediaTags(Rectangle *area, Media *media)
+// Every project tag is a toggle for the inspected media or block (green = applied).
+static void DrawItemTags(Rectangle *area, char (*tags)[ID_LEN], int tag_count)
 {
     GUI_ThemeColors colors = Colors();
     InspectorLine(area, "Tags", ED.project.tag_count == 0 ? "none yet: create one below" : "click to apply / remove", colors.tx_color_1);
@@ -3289,7 +3339,8 @@ static void DrawMediaTags(Rectangle *area, Media *media)
         GUI_GridForXY(line.width / 3, row, 0);
         for (int j = i; j < i + 3 && j < ED.project.tag_count; j++) {
             const Tag *tag = &ED.project.tags[j];
-            bool applied = Media_HasTag(media, tag->id);
+            bool applied = false;
+            for (int k = 0; k < tag_count && !applied; k++) applied = strcmp(tags[k], tag->id) == 0;
             if (GUI_Button(GUI_MakeBoxColor(Inset(GUI_GridNextX(), 1), applied ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray), tag->name, NULL)) {
                 ED.action = EAction_ToggleTag;
                 Util_CopyString(ED.action_arg, sizeof(ED.action_arg), tag->id);
@@ -3297,8 +3348,8 @@ static void DrawMediaTags(Rectangle *area, Media *media)
         }
     }
     // Tags written in the INI that the project list does not know (validate reports them).
-    for (int t = 0; t < media->tag_count; t++) {
-        if (Tag_Find(&ED.project, media->tags[t]) == NULL) InspectorLine(area, "", TextFormat("unknown tag '%s'", media->tags[t]), RED);
+    for (int t = 0; t < tag_count; t++) {
+        if (Tag_Find(&ED.project, tags[t]) == NULL) InspectorLine(area, "", TextFormat("unknown tag '%s'", tags[t]), RED);
     }
     Rectangle line  = TakeTop(area, row);
     Rectangle input = Inset(line, 1);
@@ -3328,8 +3379,8 @@ static void DrawMediaInspector(Rectangle area)
     }
     InspectorLine(&area, "Audio", media->has_audio ? TextFormat("%s %d Hz %dch", media->audio_codec, media->sample_rate, media->channels) : "none", colors.tx_color_0);
     TakeTop(&area, 6);
-    DrawMediaTags(&area, media);
-    DrawMediaAlbums(&area, media);
+    DrawItemTags(&area, media->tags, media->tag_count);
+    DrawItemAlbums(&area, media->id);
     TakeTop(&area, 6);
     PlayButtons(TakeTop(&area, RowHeight()), ESource_Media, media->id, false, true);
     if (media->missing && InspectorButton(&area, "Relink...", EGUI_ThemeColor_Abstractica)) ED.action = EAction_Relink;
@@ -4084,20 +4135,22 @@ static const char *Music_Item(int index)
 
 static void Music_Play(int index)
 {
-    const char *id = Music_Item(index);
-    Media *media = id != NULL ? Media_Find(&ED.project, id) : NULL;
-    if (media == NULL) return;
+    const char *item = Music_Item(index);
+    if (item == NULL) return;
+    const char *block_id = Album_ItemBlock(item);
+    ESource type = block_id != NULL ? ESource_Block : ESource_Media;
+    const char *id = block_id != NULL ? block_id : item;
     Source_Info info;
-    if (!Source_Build(&ED.project, ESource_Media, media->id, &info)) { SetStatus(true, "%s", Error_Get()); return; }
+    if (!Source_Build(&ED.project, type, id, &info)) { SetStatus(true, "%s", Error_Get()); return; }
     if (ED.music == NULL) ED.music = Player_Create();
     Player_Config config = { .width = 64, .height = 36, .fps = 25, .audio_output = true };
     Player_SetSource(ED.music, info.segments, info.count, config);
     Source_Free(&info);
     Player_SetVolume(ED.music, ED.music_volume);
     Player_Play(ED.music);
-    Util_CopyString(ED.music_media, sizeof(ED.music_media), media->id);
+    Util_CopyString(ED.music_media, sizeof(ED.music_media), item);
     ED.music_index = index;
-    SetStatus(false, "Playing %s", media->id);
+    SetStatus(false, "Playing %s", item);
 }
 
 static void Music_Toggle(void)
@@ -4184,12 +4237,14 @@ static void DrawMusicList(Rectangle area)
         Rectangle line = { area.x, area.y + row * (float)i - ED.music_scroll, area.width, row };
         if (line.y + line.height < area.y || line.y > area.y + area.height) continue;
         const char *id = Music_Item(i);
-        Media *media = id != NULL ? Media_Find(&ED.project, id) : NULL;
+        const char *block_id = id != NULL ? Album_ItemBlock(id) : NULL;
+        Block *block = block_id != NULL ? Block_Find(&ED.project, block_id) : NULL;
+        Media *media = block != NULL ? Media_Find(&ED.project, block->media_id) : block_id == NULL && id != NULL ? Media_Find(&ED.project, id) : NULL;
         char duration[32];
-        FormatShort(duration, sizeof(duration), media != NULL ? media->duration_ms : 0);
+        FormatShort(duration, sizeof(duration), block != NULL ? Block_Duration(block) : media != NULL ? media->duration_ms : 0);
         bool playing = strcmp(ED.music_media, id != NULL ? id : "") == 0 && ED.music_index == i;
         float small = FloatMin(line.width * 0.1f, 70 * Scale());
-        char item[ID_LEN];
+        char item[ALBUM_ITEM_LEN];
         Util_CopyString(item, sizeof(item), id != NULL ? id : "");
         bool changed = false, ok = true;
         if (album != NULL) {
@@ -4201,7 +4256,8 @@ static void DrawMusicList(Rectangle area)
             Rectangle plus = TakeRight(&line, small * 1.5f);
             if (AtButton(Inset(plus, 1), "+ album", EGUI_ThemeColor_Abstractica)) { ok = Album_Add(&ED.project, target->id, item); changed = true; }
         }
-        const char *text = TextFormat("%d  %s  %s%s", i + 1, item, duration, media == NULL ? "  (unknown)" : media->missing ? "  (missing)" : "");
+        const char *text = TextFormat("%d  %s  %s%s", i + 1, block != NULL ? TextFormat("%s (block of %s)", block->name, block->media_id) : item, duration,
+                                      media == NULL ? "  (unknown)" : media->missing ? "  (missing)" : "");
         if (AtButton(Inset(line, 1), text, playing ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray)) Music_Play(i);
         if (changed) {
             if (!ok) { SetStatus(true, "%s", Error_Get()); break; }

@@ -21,6 +21,9 @@ int Tag_UseCount(Project *project, const char *id)
     for (int i = 0; i < project->media_count; i++) {
         if (Media_HasTag(&project->media[i], id)) count++;
     }
+    for (int i = 0; i < project->block_count; i++) {
+        if (Block_HasTag(&project->blocks[i], id)) count++;
+    }
     return count;
 }
 
@@ -91,11 +94,14 @@ bool Tag_Delete(Project *project, const char *id, bool force)
     }
     int uses = Tag_UseCount(project, id);
     if (uses > 0 && !force) {
-        Error_Set("tag '%s' is applied to %d media; remove it from them first (or --force)", id, uses);
+        Error_Set("tag '%s' is applied to %d media/block(s); remove it from them first (or --force)", id, uses);
         return false;
     }
     for (int i = 0; i < project->media_count; i++) {
         if (Media_HasTag(&project->media[i], id) && !Media_SetTag(project, project->media[i].id, id, false)) return false;
+    }
+    for (int i = 0; i < project->block_count; i++) {
+        if (Block_HasTag(&project->blocks[i], id) && !Block_SetTag(project, project->blocks[i].id, id, false)) return false;
     }
     if (!SaveTagKey(project, id, NULL)) return false;
     tag = Tag_Find(project, id);
@@ -148,3 +154,78 @@ bool Media_SetTag(Project *project, const char *media_id, const char *tag_id, bo
     return true;
 }
 // < MEDIA TAGS
+
+// > TAG LISTS
+bool Tag_ParseList(const char *text, char (*tags)[ID_LEN], int max, int *count, const char *where)
+{
+    char list[ID_LEN * 64];
+    Util_CopyString(list, sizeof(list), text);
+    for (char *item = strtok(list, ","); item != NULL; item = strtok(NULL, ",")) {
+        char *id = Util_Trim(item);
+        if (id[0] == '\0') continue;
+        if (!Util_IsValidId(id)) {
+            Error_Set("%s: invalid tag id '%s'", where, id);
+            return false;
+        }
+        bool known = false;
+        for (int i = 0; i < *count && !known; i++) known = strcmp(tags[i], id) == 0;
+        if (known) continue;
+        if (*count >= max) {
+            Error_Set("%s: more than %d tags", where, max);
+            return false;
+        }
+        Util_CopyString(tags[(*count)++], ID_LEN, id);
+    }
+    return true;
+}
+
+void Tag_JoinList(char (*tags)[ID_LEN], int count, char *out, size_t size)
+{
+    out[0] = '\0';
+    for (int i = 0; i < count; i++) {
+        if (i > 0) strncat(out, ",", size - strlen(out) - 1);
+        strncat(out, tags[i], size - strlen(out) - 1);
+    }
+}
+// < TAG LISTS
+
+// > BLOCK TAGS
+bool Block_HasTag(const Block *block, const char *tag_id)
+{
+    for (int i = 0; i < block->tag_count; i++) {
+        if (strcmp(block->tags[i], tag_id) == 0) return true;
+    }
+    return false;
+}
+
+bool Block_SetTag(Project *project, const char *block_id, const char *tag_id, bool applied)
+{
+    Block *block = Block_Find(project, block_id);
+    if (block == NULL) {
+        Error_Set("block '%s' not found", block_id);
+        return false;
+    }
+    if (Block_HasTag(block, tag_id) == applied) return true;
+    Block updated = *block;
+    if (applied) {
+        if (Tag_Find(project, tag_id) == NULL) {
+            Error_Set("tag '%s' does not exist; create it first", tag_id);
+            return false;
+        }
+        if (updated.tag_count >= BLOCK_MAX_TAGS) {
+            Error_Set("block '%s' already has %d tags (the maximum)", block_id, BLOCK_MAX_TAGS);
+            return false;
+        }
+        Util_CopyString(updated.tags[updated.tag_count++], ID_LEN, tag_id);
+    } else {
+        int kept = 0;
+        for (int i = 0; i < updated.tag_count; i++) {
+            if (strcmp(updated.tags[i], tag_id) != 0) Util_CopyString(updated.tags[kept++], ID_LEN, updated.tags[i]);
+        }
+        updated.tag_count = kept;
+    }
+    if (!Block_Save(project, &updated)) return false;
+    *block = updated;
+    return true;
+}
+// < BLOCK TAGS

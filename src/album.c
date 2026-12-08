@@ -10,7 +10,7 @@
 typedef struct {
     long    order;
     int     file_index;
-    char    media_id[ID_LEN];
+    char    item[ALBUM_ITEM_LEN];
 } AlbumItem;
 
 static int CompareItems(const void *a, const void *b)
@@ -47,14 +47,14 @@ bool Album_LoadFile(const char *ini_path, Album *album)
         }
         ARRAY_RESERVE_ONE(items, count, cap);
         items[count] = (AlbumItem){ .order = key, .file_index = i };
-        Util_CopyString(items[count].media_id, ID_LEN, line->value);
+        Util_CopyString(items[count].item, ALBUM_ITEM_LEN, line->value);
         count++;
     }
     Ini_Free(&ini);
     if (ok && count > 1) qsort(items, (size_t)count, sizeof(AlbumItem), CompareItems);
     for (int i = 0; ok && i < count; i++) {
         ARRAY_RESERVE_ONE(album->items, album->item_count, album->item_cap);
-        Util_CopyString(album->items[album->item_count++], ID_LEN, items[i].media_id);
+        Util_CopyString(album->items[album->item_count++], ALBUM_ITEM_LEN, items[i].item);
     }
     free(items);
     if (!ok) Album_Free(album);
@@ -161,13 +161,21 @@ bool Album_Rename(Project *project, const char *id, const char *name)
     return Album_Save(project, album);
 }
 
-bool Album_Add(Project *project, const char *id, const char *media_id)
+const char *Album_ItemBlock(const char *item)
+{
+    size_t prefix = strlen(ALBUM_BLOCK_PREFIX);
+    return strncmp(item, ALBUM_BLOCK_PREFIX, prefix) == 0 ? item + prefix : NULL;
+}
+
+bool Album_Add(Project *project, const char *id, const char *item)
 {
     Album *album = AlbumOrError(project, id);
     if (album == NULL) return false;
-    if (Media_Find(project, media_id) == NULL) { Error_Set("media '%s' not found", media_id); return false; }
+    const char *block_id = Album_ItemBlock(item);
+    if (block_id != NULL && Block_Find(project, block_id) == NULL) { Error_Set("block '%s' not found", block_id); return false; }
+    if (block_id == NULL && Media_Find(project, item) == NULL) { Error_Set("media '%s' not found (blocks are written block:ID)", item); return false; }
     ARRAY_RESERVE_ONE(album->items, album->item_count, album->item_cap);
-    Util_CopyString(album->items[album->item_count++], ID_LEN, media_id);
+    Util_CopyString(album->items[album->item_count++], ALBUM_ITEM_LEN, item);
     return Album_Save(project, album);
 }
 
@@ -184,7 +192,7 @@ bool Album_RemoveItem(Project *project, const char *id, int index)
 {
     Album *album = AlbumOrError(project, id);
     if (album == NULL || !CheckItem(album, index)) return false;
-    memmove(&album->items[index], &album->items[index + 1], (size_t)(album->item_count - index - 1) * ID_LEN);
+    memmove(&album->items[index], &album->items[index + 1], (size_t)(album->item_count - index - 1) * ALBUM_ITEM_LEN);
     album->item_count--;
     return Album_Save(project, album);
 }
@@ -194,11 +202,11 @@ bool Album_MoveItem(Project *project, const char *id, int from, int to)
     Album *album = AlbumOrError(project, id);
     if (album == NULL || !CheckItem(album, from) || !CheckItem(album, to)) return false;
     if (from == to) return true;
-    char moving[ID_LEN];
+    char moving[ALBUM_ITEM_LEN];
     Util_CopyString(moving, sizeof(moving), album->items[from]);
-    if (from < to) memmove(&album->items[from], &album->items[from + 1], (size_t)(to - from) * ID_LEN);
-    else           memmove(&album->items[to + 1], &album->items[to], (size_t)(from - to) * ID_LEN);
-    Util_CopyString(album->items[to], ID_LEN, moving);
+    if (from < to) memmove(&album->items[from], &album->items[from + 1], (size_t)(to - from) * ALBUM_ITEM_LEN);
+    else           memmove(&album->items[to + 1], &album->items[to], (size_t)(from - to) * ALBUM_ITEM_LEN);
+    Util_CopyString(album->items[to], ALBUM_ITEM_LEN, moving);
     return Album_Save(project, album);
 }
 
@@ -241,7 +249,36 @@ bool Album_RenameMedia(Project *project, const char *media_id, const char *new_i
         bool changed = false;
         for (int i = 0; i < album->item_count; i++) {
             if (strcmp(album->items[i], media_id) != 0) continue;
-            Util_CopyString(album->items[i], ID_LEN, new_id);
+            Util_CopyString(album->items[i], ALBUM_ITEM_LEN, new_id);
+            changed = true;
+        }
+        if (changed && !Album_Save(project, album)) return false;
+    }
+    return true;
+}
+
+int Album_BlockUseCount(Project *project, const char *block_id)
+{
+    int count = 0;
+    for (int a = 0; a < project->album_count; a++) {
+        for (int i = 0; i < project->albums[a].item_count; i++) {
+            const char *item_block = Album_ItemBlock(project->albums[a].items[i]);
+            count += item_block != NULL && strcmp(item_block, block_id) == 0;
+        }
+    }
+    return count;
+}
+
+bool Album_RemoveBlock(Project *project, const char *block_id)
+{
+    for (int a = 0; a < project->album_count; a++) {
+        Album *album = &project->albums[a];
+        bool changed = false;
+        for (int i = album->item_count - 1; i >= 0; i--) {
+            const char *item_block = Album_ItemBlock(album->items[i]);
+            if (item_block == NULL || strcmp(item_block, block_id) != 0) continue;
+            memmove(&album->items[i], &album->items[i + 1], (size_t)(album->item_count - i - 1) * ALBUM_ITEM_LEN);
+            album->item_count--;
             changed = true;
         }
         if (changed && !Album_Save(project, album)) return false;

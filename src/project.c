@@ -295,6 +295,9 @@ int Project_Validate(Project *project, Project_Issues *issues)
     for (int i = 0; i < project->block_count; i++) {
         Block *block = &project->blocks[i];
         if (!Block_Check(project, block)) AddIssue(issues, "%s", Error_Get());
+        for (int t = 0; t < block->tag_count; t++) {
+            if (Tag_Find(project, block->tags[t]) == NULL) AddIssue(issues, "block '%s': tag '%s' is not in project.ini [tags]", block->id, block->tags[t]);
+        }
         for (int j = 0; j < i; j++) {
             if (strcmp(project->blocks[j].id, block->id) == 0) AddIssue(issues, "duplicate block id '%s' (%s and %s)", block->id, project->blocks[j].ini_path, block->ini_path);
         }
@@ -322,7 +325,9 @@ int Project_Validate(Project *project, Project_Issues *issues)
     for (int a = 0; a < project->album_count; a++) {
         const Album *album = &project->albums[a];
         for (int i = 0; i < album->item_count; i++) {
-            if (Media_Find(project, album->items[i]) == NULL) AddIssue(issues, "album '%s' position %d: unknown media '%s'", album->id, i + 1, album->items[i]);
+            const char *block_id = Album_ItemBlock(album->items[i]);
+            if (block_id != NULL && Block_Find(project, block_id) == NULL) AddIssue(issues, "album '%s' position %d: unknown block '%s'", album->id, i + 1, block_id);
+            if (block_id == NULL && Media_Find(project, album->items[i]) == NULL) AddIssue(issues, "album '%s' position %d: unknown media '%s'", album->id, i + 1, album->items[i]);
         }
     }
     if (project->timeline_count > 0 && Timeline_Find(project, project->default_timeline) == NULL) {
