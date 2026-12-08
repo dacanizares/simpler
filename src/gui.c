@@ -2717,11 +2717,25 @@ static void DrawAlbumFilter(Rectangle row)
     EndScissorMode();
 }
 
+// Import / Import folder / Find missing, side by side in their own row; each button keeps a
+// one-pixel margin inside its cell so neighbours never touch.
+static void DrawMediaButtons(Rectangle row)
+{
+    float width = row.width / 3.0f;
+    Rectangle import  = { row.x,             row.y, width, row.height };
+    Rectangle folder  = { row.x + width,     row.y, width, row.height };
+    Rectangle missing = { row.x + width * 2, row.y, width, row.height };
+    if (GUI_Button(GUI_MakeBox(Inset(import, 1)),  "Import media",  NULL)) ED.action = EAction_Import;
+    if (GUI_Button(GUI_MakeBox(Inset(folder, 1)),  "Import folder", NULL)) ED.action = EAction_ScanProject;
+    if (GUI_Button(GUI_MakeBox(Inset(missing, 1)), "Find missing",  NULL)) ED.action = EAction_FindMissing;
+}
+
+// Header, then the buttons, then the album filter, then the scrolling list.
 static void DrawMediaList(Rectangle area)
 {
     Rectangle full    = area;
     TakeTop(&area, RowHeight() * 0.8f);
-    Rectangle buttons = TakeBottom(&area, RowHeight());
+    Rectangle buttons = TakeTop(&area, RowHeight());
     if (ED.project.album_count > 0) DrawAlbumFilter(TakeTop(&area, RowHeight()));
     Album *album = ED.library_album[0] ? Album_Find(&ED.project, ED.library_album) : NULL;
     int shown = album != NULL ? album->item_count : ED.project.media_count;
@@ -2791,12 +2805,9 @@ static void DrawMediaList(Rectangle area)
     }
     EndScissorMode();
 
+    // Drawn after the list, on top of any overflow from a scrolled item.
     DrawListHeader(&full, TextFormat("1 MEDIA - videos and audio (%d)", ED.project.media_count));
-    GUI_GridReset(buttons);
-    GUI_GridForXY(buttons.width / 3, buttons.height, 0);
-    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Import media", NULL)) ED.action = EAction_Import;
-    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Import folder", NULL)) ED.action = EAction_ScanProject;
-    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Find missing", NULL)) ED.action = EAction_FindMissing;
+    DrawMediaButtons(buttons);
 }
 
 static void DrawBlockList(Rectangle area)
