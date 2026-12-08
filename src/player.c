@@ -84,6 +84,7 @@ struct Player {
     double          wall_last;
     bool            needs_resync;       // Frame stepping moved video away from audio
     bool            want_first_frame;
+    int             pending_steps;      // Forward steps waiting for decoded frames (after a seek)
     int64_t         position_ms;
 
     // Presented frame (main thread only)
@@ -635,6 +636,7 @@ void Player_Seek(Player *player, int64_t time_ms)
     pthread_mutex_lock(&player->lock);
     player->position_ms         = time_ms;
     player->want_first_frame    = true;
+    player->pending_steps       = 0;
     player->needs_resync        = false;
     player->clock_started       = false;
     player->audio_frames_played = 0;
@@ -657,8 +659,9 @@ void Player_Play(Player *player)
     else if (at_end)            Player_Seek(player, 0);
     else if (player->needs_resync) Player_Seek(player, player->position_ms);
     pthread_mutex_lock(&player->lock);
-    player->playing   = true;
-    player->wall_last = Util_NowSeconds();
+    player->playing       = true;
+    player->pending_steps = 0;          // Playing replaces steps not taken yet
+    player->wall_last     = Util_NowSeconds();
     pthread_mutex_unlock(&player->lock);
 }
 
@@ -694,6 +697,31 @@ static void PopFrame(Player *player)
     player->video_count--;
 }
 
+// Takes the pending forward steps from the decoded frames (lock held). The step starts from the
+// shown frame, or from the seek position while a seek's first frame is not shown yet: queued
+// frames at or before it are skipped, so each step moves exactly one frame. Returns true when no
+// step is left.
+static bool ApplySteps(Player *player)
+{
+    double from_ms = player->want_first_frame ? (double)player->position_ms :
+                     player->has_current      ? player->current_time_ms : -1.0;
+    while (player->pending_steps > 0) {
+        while (player->video_count > 0 && player->video[player->video_head].time_ms <= from_ms + 0.5) {
+            player->video_head = (player->video_head + 1) % VIDEO_RING;
+            player->video_count--;
+        }
+        pthread_cond_broadcast(&player->changed);     // Room in the ring for the decoder
+        if (player->video_count == 0) return false;
+        PopFrame(player);
+        from_ms                  = player->current_time_ms;
+        player->want_first_frame = false;
+        player->position_ms      = (int64_t)(player->current_time_ms + 0.5);
+        player->needs_resync     = true;
+        player->pending_steps--;
+    }
+    return true;
+}
+
 // Forward steps take the next decoded frame; backward steps seek one frame back.
 void Player_StepFrame(Player *player, int direction)
 {
@@ -705,18 +733,13 @@ void Player_StepFrame(Player *player, int direction)
         return;
     }
     pthread_mutex_lock(&player->lock);
-    // Wait briefly for the decoder if it is behind (bounded, never blocks the GUI for long).
-    for (int tries = 0; player->video_count == 0 && !player->video_done && tries < 20; tries++) {
+    player->pending_steps++;
+    // Wait briefly for the decoder if it is behind (bounded, never blocks the GUI for long);
+    // a step still pending is taken by Player_Update when the frame arrives.
+    for (int tries = 0; tries < 20 && !ApplySteps(player) && !player->video_done; tries++) {
         pthread_mutex_unlock(&player->lock);
         Util_SleepMs(5);
         pthread_mutex_lock(&player->lock);
-    }
-    player->want_first_frame = false;
-    if (player->video_count > 0) {
-        PopFrame(player);
-        player->position_ms  = (int64_t)(player->current_time_ms + 0.5);
-        player->needs_resync = true;
-        pthread_cond_broadcast(&player->changed);
     }
     pthread_mutex_unlock(&player->lock);
 }
@@ -826,6 +849,10 @@ bool Player_Update(Player *player)
             player->position_ms = player->duration_ms;
         }
         pthread_cond_broadcast(&player->changed);
+    } else if (player->pending_steps > 0) {
+        int before = player->pending_steps;
+        ApplySteps(player);
+        new_frame = player->pending_steps < before;
     } else if (player->want_first_frame && player->video_count > 0) {
         PopFrame(player);
         player->want_first_frame = false;

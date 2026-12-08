@@ -137,6 +137,17 @@ int main(int argc, char **argv)
     CHECK(time_ms == 1240, "step forward -> 1240 ms (got %lld)", (long long)time_ms);
     Player_StepFrame(player, -1);
     CHECK(WaitFrame(player, &time_ms) && time_ms == 1200, "step back -> 1200 ms (got %lld)", (long long)time_ms);
+    // A seek to the shown frame (as changing the A/B loop does), then a step: the next frame.
+    Player_Seek(player, 1200);
+    Player_StepFrame(player, +1);
+    Player_Frame(player, NULL, NULL, &time_ms);
+    CHECK(time_ms == 1240, "step right after a seek -> 1240 ms (got %lld)", (long long)time_ms);
+    // Back then forward at once: the forward step waits for the seek's frames and returns to 1240.
+    Player_StepFrame(player, -1);
+    Player_StepFrame(player, +1);
+    for (int i = 0; i < 100; i++) { Player_Update(player); Util_SleepMs(10); }
+    Player_Frame(player, NULL, NULL, &time_ms);
+    CHECK(time_ms == 1240, "step back then forward at once -> 1240 ms (got %lld)", (long long)time_ms);
 
     Player_Seek(player, 2100);
     CHECK(WaitFrame(player, &time_ms) && FrameColor(player) == 'r', "frame at 2100 ms is red (third segment)");
