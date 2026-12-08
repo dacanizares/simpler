@@ -10,6 +10,7 @@
 
 // > SUBMODULES
 #include "_font.h"
+#include "_text.h"
 #include "_setup.h"
 #include "_grid.h"
 #include "_overlay.h"
@@ -42,11 +43,20 @@ GUI_State GUI_MakeStateDefault(Vector2 screen_max)
     return state;
 }
 
+// Unloads the render buffer. Safe to call twice.
+void GUI_UnloadState(GUI_State *state)
+{
+    UnloadRenderTexture(state->buffer);
+    state->buffer = (RenderTexture2D){ 0 };
+}
+
 GUI_Temp GUI_MakeTempDefault(void)
 {
     GUI_Temp temp = {
         .status                     = EGUI_Status_Off,
         .control_focus_ptr          = NULL,
+        .control_focus_last         = NULL,
+        .focus_status               = { 0 },
         .opt                        = {
             .font                   = EGUI_Font_Default,
             .colors                 = EGUI_ThemeColor_Gray,
@@ -102,10 +112,15 @@ void GUI_ProcessWindow(GUI_Window* window, Rectangle limits)
     window->shape.width     = FloatMax(min_size.width, window->shape.width);
     window->shape.height    = FloatMax(min_size.height, window->shape.height);
 
+    // The frame (title, panel) is drawn out of the workspace
+    GUI_CTX.temp->window_current_id     = window->id;
+    GUI_CTX.temp->grid.force_overflow   = true;
+    // Reset the window wheel child flag before the frame: its controls are
+    // children of the window too
+    GUI_CTX.temp->window_wheel_child    = false;
     GUI_UpdateAndDrawWindow(window, limits);
 
     GUI_GridReset(window->workspace);
-    GUI_CTX.temp->window_current_id = window->id;
     GUI_SetFont(EGUI_Font_GUI);
     GUI_SetThemeColors(window->colors);
 
@@ -120,6 +135,16 @@ void GUI_AfterWindowContents(GUI_Window* window)
     // Vertical scroll
     // Stored grid height
     window->content_height = GUI_CTX.temp->grid.used_height;
+    // Wheel, after the contents: not when a control in them took it (an
+    // input with scroll). The new offset is drawn next frame.
+    bool vertical_scroll    = window->workspace.height < window->content_height;
+    bool is_cursor_over     = CheckCollisionPointRec(GUI_CTX.temp->cursor_current, window->shape) &&
+                              GUI_IsCurrentWindowTarget(window->id);   // Not under another window
+    if (vertical_scroll && is_cursor_over && !GUI_CTX.temp->window_wheel_child) {
+        float wheel = GetMouseWheelMove();
+        if (wheel != 0.0f) window->scroll_offset -= wheel * GUI_SCROLL_SPEED;
+        window->scroll_offset = Clamp(window->scroll_offset, 0, window->content_height - window->workspace.height);
+    }
 
     //rlPopMatrix();
     GUI_CTX.temp->window_current_id = GUI_NO_WIN;
@@ -151,6 +176,13 @@ bool GUI_IsCursorOverOverlay(void)
     bool is_cursor_over = CheckCollisionPointRec(cursor, shape);
     return is_cursor_over;
 }
+
+// True in the frame of a second left click at the same place (within 4 px)
+// less than 0.4 s after the first one; a third click starts over.
+bool GUI_IsDoubleClick(void)
+{
+    return GUI_CTX.temp->cursor_double_click;
+}
 // < CURSOR
 
 // > FRAME PIPELINE
@@ -163,8 +195,21 @@ void GUI_BeginDraw(EGUI_Cursor cursor_style)
     GUI_CTX.temp->cursor_over_gui   = false;
     GUI_CTX.temp->cursor_current    = LimitVector2Rect(GetMousePosition(), GetScreenRect());
 
+    GUI_CTX.temp->control_focus_last = GUI_CTX.temp->control_focus_ptr;
     if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
         GUI_CTX.temp->control_focus_ptr = NULL;
+    }
+
+    // Double click (GUI_IsDoubleClick)
+    GUI_Temp *temp              = GUI_CTX.temp;
+    Vector2 cursor              = temp->cursor_current;
+    temp->cursor_double_click   = false;
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        temp->cursor_double_click   = GetTime() - temp->click_time < 0.4 &&
+                                      fabsf(cursor.x - temp->click_position.x) < 4 &&
+                                      fabsf(cursor.y - temp->click_position.y) < 4;
+        temp->click_time            = temp->cursor_double_click ? 0 : GetTime();
+        temp->click_position        = cursor;
     }
 }
 

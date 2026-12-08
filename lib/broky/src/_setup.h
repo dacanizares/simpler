@@ -42,6 +42,7 @@ float               GUI_GetIconWidthForShape(Rectangle shape, float border);
 float               GUI_GetIconSmallWidth(void);
 // > COMMON
 GUI_Setup           GUI_LoadSetupDefault(void);
+void                GUI_UnloadSetup(GUI_Setup *setup);
 
 // > IMPLEMENTATION
 #ifdef IMPLEMENT_ALL
@@ -104,6 +105,18 @@ GUI_CursorSetup* GUI_GetCursorSetup(void)
 // < CURSORS
 
 // > FONTS
+// Loads a raylib font with the printable Latin-1 codepoints (32-126 and
+// 160-255) plus U+20AC (€), instead of raylib's 95 ASCII glyphs.
+static Font GUI_LoadFontLatin1(const char *path, int font_size)
+{
+    int codepoints[96 + 95 + 1];
+    int count = 0;
+    for (int c = 32; c <= 126; c++)  codepoints[count++] = c;
+    for (int c = 160; c <= 255; c++) codepoints[count++] = c;
+    codepoints[count++] = 0x20AC;
+    return LoadFontEx(path, font_size, codepoints, count);
+}
+
 static const char *GUI_GetFontAssetPath(EGUI_Font font)
 {
     switch (font) {
@@ -180,7 +193,7 @@ GUI_FontSetup GUI_LoadFontSetupDefault(EGUI_Font font)
             .border         = 2.0f,
             .scale          = 1.0f,
             .delta          = (Vector2){ 6.0f, 6.0f },
-            .custom         = LoadFontEx(BROKY_FNT_ROOT "/unifont-17.0.01.otf", 16, 0, 0),
+            .custom         = GUI_LoadFontLatin1(BROKY_FNT_ROOT "/unifont-17.0.01.otf", 16),
             .texture_filter = TEXTURE_FILTER_BILINEAR,
             .atlas          = { 0 },
             .atlas_reload_size = 0,
@@ -293,7 +306,7 @@ void GUI_ReloadFontSetupAsset(EGUI_Font font)
         }
         if (asset_path != NULL) {
             int font_size = 16;
-            font_setup->custom = LoadFontEx(asset_path, font_size, 0, 0);
+            font_setup->custom = GUI_LoadFontLatin1(asset_path, font_size);
             if (font_setup->custom.texture.id != 0) {
                 SetTextureFilter(font_setup->custom.texture, font_setup->texture_filter);
             }
@@ -510,6 +523,32 @@ GUI_Setup GUI_LoadSetupDefault(void)
         setup.cursors[i] = GUI_LoadCursorSetupForType((EGUI_Cursor)i);
     }
     return setup;
+}
+
+// Unloads every texture and font the setup holds (see docs/current-behavior.md,
+// asset ownership) and empties it. Empty slots are skipped, so a partially
+// loaded setup or a second call unloads nothing twice.
+void GUI_UnloadSetup(GUI_Setup *setup)
+{
+    // GUI_Icons is only Texture2D fields, one per EGUI_Icon except Null
+    StaticAssert(sizeof(GUI_Icons) == (EGUI_Icon_Count - 1) * sizeof(Texture2D), update_icons_here);
+    Texture2D *icons = (Texture2D *)&setup->icons.icons;
+    for (int i = 0; i < EGUI_Icon_Count - 1; i++) {
+        UnloadTexture(icons[i]);
+    }
+
+    for (int i = 0; i < EGUI_Font_Count; i++) {
+        GUI_UnloadFontAtlas(&setup->fonts[i].atlas);
+        if (setup->fonts[i].custom.texture.id != 0) {
+            UnloadFont(setup->fonts[i].custom);
+        }
+    }
+
+    for (int i = 0; i < EGUI_Cursor_Count; i++) {
+        UnloadTexture(setup->cursors[i].texture);
+    }
+
+    *setup = (GUI_Setup){ 0 };
 }
 // < COMMON
 #endif

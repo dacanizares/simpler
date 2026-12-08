@@ -5,6 +5,7 @@
  #include "_setup.h"
  #include "_overlay.h"
  #include "_font.h"
+ #include "_text.h"
 #endif
 
 // > SUBMODULE: CONTROLS
@@ -40,6 +41,15 @@ void GUI_DrawText(GUI_Box box, const char* text);
 void GUI_Text(GUI_Box box, const char* text);
 // > INPUTS
 void GUI_DrawInput(GUI_Box box, char* buffer, int blink_cursor, EGUI_ControlStatus status, bool blink);
+float GUI_InputCaretX(const char *buffer, int offset, EGUI_Font font);
+float GUI_InputCaretY(const char *buffer, int offset, EGUI_Font font);
+float GUI_InputScrollX(Rectangle shape, const char *buffer, int caret, float scroll_x, float margin, float target, EGUI_Font font);
+float GUI_InputScrollY(Rectangle shape, const char *buffer, int caret, float scroll_y, bool show_caret, EGUI_Font font);
+float GUI_InputScrollbarW(Rectangle shape, const char *buffer, EGUI_Font font);
+int  GUI_InputHitTest(const char *buffer, float x, EGUI_Font font);
+int  GUI_InputLineAt(const char *buffer, int line);
+int  GUI_InputHitTestMouse(Rectangle shape, const char *buffer, float scroll_x, float scroll_y, EGUI_Font font);
+bool GUI_InputAccepts(EGUI_InputType type, int codepoint, bool has_dot);
 void GUI_Input(GUI_Box box, void *owner, char *buffer, int buffer_size, EGUI_InputType type);
 void GUI_Float(GUI_Box box, float *value, float min, float max);
 // > CHECK
@@ -527,6 +537,144 @@ void GUI_Text(GUI_Box box, const char* text)
 // < END TEXT
 
 // > INPUTS
+// X of the caret at byte `offset`, relative to the inner left edge of the
+// input (shape.x + border * scale). Drawing and hit testing both use it.
+// It is measured from the start of the caret's line.
+float GUI_InputCaretX(const char *buffer, int offset, EGUI_Font font)
+{
+    GUI_FontSetup *font_setup = GUI_GetFontSetup(font);
+    float scale = GUI_CTX.state->scale;
+    int line_start = offset;
+    while (line_start > 0 && buffer[line_start - 1] != '\n') line_start--;
+    return font_setup->blink_delta.x * scale
+        + GUI_MeasureAdjustedText(TextSubtext(buffer, line_start, offset - line_start), font).x;
+}
+
+// Y of the caret at byte `offset`, relative to its first line: one line
+// height (as the text is drawn) per newline before it.
+float GUI_InputCaretY(const char *buffer, int offset, EGUI_Font font)
+{
+    float scale  = GUI_CTX.state->scale;
+    float line_h = GUI_MeasureText("a\na", font, scale).y - GUI_MeasureText("a", font, scale).y;
+    int   lines  = 0;
+    for (int i = 0; i < offset && buffer[i] != '\0'; i++)
+        if (buffer[i] == '\n') lines++;
+    return lines * line_h;
+}
+
+// Horizontal scroll of a focused input with the caret at byte `caret`; the
+// text is drawn shifted left by this amount. It keeps `scroll_x` (the scroll
+// of the previous frame) while the caret stays `margin` (a fraction of the
+// visible width) away from both edges. Past it, it scrolls until the caret is
+// `target` away from that edge (`target` >= `margin`). It never scrolls
+// further than the end of the text at 90%.
+float GUI_InputScrollX(Rectangle shape, const char *buffer, int caret, float scroll_x, float margin, float target, EGUI_Font font)
+{
+    float end_right = 0.9f;
+    float scale     = GUI_CTX.state->scale;
+    float visible_w = shape.width - (2.0f * GUI_GetFontSetup(font)->border * scale)
+                      - GUI_InputScrollbarW(shape, buffer, font);
+    float caret_w   = GUI_GetFontSetup(font)->blink_size.x * scale;
+    int   size      = StringSize(buffer);
+    float caret_x   = GUI_InputCaretX(buffer, Clamp(caret, 0, size), font);
+    float end_x     = 0.0f;     // End of the widest line
+    for (int i = 0; i <= size; i++)
+        if (i == size || buffer[i] == '\n')
+            end_x = fmaxf(end_x, GUI_InputCaretX(buffer, i, font));
+
+    // Right, with the whole caret inside
+    if (caret_x + caret_w - scroll_x > visible_w * (1.0f - margin))
+        scroll_x = caret_x + caret_w - visible_w * (1.0f - target);
+    // Left
+    else if (caret_x - scroll_x < visible_w * margin)
+        scroll_x = caret_x - visible_w * target;
+
+    if (scroll_x > end_x - visible_w * end_right)
+        scroll_x = end_x - visible_w * end_right;
+    if (scroll_x < 0) scroll_x = 0;
+    return scroll_x;
+}
+
+// Vertical scroll of a focused multiline input with the caret at byte
+// `caret`; the text is drawn shifted up by this amount. With `show_caret` it
+// keeps `scroll_y` while the caret line is inside the input and scrolls just
+// enough to show it otherwise (without it, as after the wheel, the caret may
+// stay hidden). It never scrolls past the last line.
+float GUI_InputScrollY(Rectangle shape, const char *buffer, int caret, float scroll_y, bool show_caret, EGUI_Font font)
+{
+    GUI_FontSetup *setup = GUI_GetFontSetup(font);
+    float scale     = GUI_CTX.state->scale;
+    float visible_h = shape.height - (2.0f * setup->border + setup->delta.y) * scale;
+    float text_h    = GUI_MeasureText("a", font, scale).y;
+    float caret_y   = GUI_InputCaretY(buffer, caret, font);
+    float end_y     = GUI_InputCaretY(buffer, StringSize(buffer), font);
+
+    if (show_caret && caret_y + text_h - scroll_y > visible_h)
+        scroll_y = caret_y + text_h - visible_h;
+    if (show_caret && caret_y < scroll_y)
+        scroll_y = caret_y;
+    if (scroll_y > end_y + text_h - visible_h)
+        scroll_y = end_y + text_h - visible_h;
+    if (scroll_y < 0) scroll_y = 0;
+    return scroll_y;
+}
+
+// Width of the scrollbar of a multiline text taller than the input (drawn
+// inside its right border), or 0 without it.
+float GUI_InputScrollbarW(Rectangle shape, const char *buffer, EGUI_Font font)
+{
+    GUI_FontSetup *setup = GUI_GetFontSetup(font);
+    float scale     = GUI_CTX.state->scale;
+    float text_h    = GUI_MeasureText("a", font, scale).y;
+    float end_y     = GUI_InputCaretY(buffer, StringSize(buffer), font);
+    float visible_h = shape.height - (2.0f * setup->border + setup->delta.y) * scale;
+    return end_y > 0 && end_y + text_h > visible_h ? setup->border * scale * 3 : 0.0f;
+}
+
+// Codepoint boundary of the first line of `buffer` whose caret is nearest to
+// `x` (relative like GUI_InputCaretX). On a tie it keeps the left one.
+int GUI_InputHitTest(const char *buffer, float x, EGUI_Font font)
+{
+    int   size      = StringSize(buffer);
+    int   best      = 0;
+    float best_dist = fabsf(GUI_InputCaretX(buffer, 0, font) - x);
+    int   offset    = 0;
+    while (offset < size && buffer[offset] != '\n') {
+        offset = GUI_Utf8Next(buffer, size, offset);
+        float dist = fabsf(GUI_InputCaretX(buffer, offset, font) - x);
+        if (dist >= best_dist) break;   // Carets only move right
+        best      = offset;
+        best_dist = dist;
+    }
+    return best;
+}
+
+// Start of line `line` (0 is the first), or of the last line if there are
+// fewer.
+int GUI_InputLineAt(const char *buffer, int line)
+{
+    int start = 0;
+    for (int i = 0; buffer[i] != '\0' && line > 0; i++) {
+        if (buffer[i] == '\n') {
+            start = i + 1;
+            line--;
+        }
+    }
+    return start;
+}
+
+// Codepoint boundary under the mouse, on the line under it, with the text
+// drawn shifted left by `scroll_x` and up by `scroll_y`.
+int GUI_InputHitTestMouse(Rectangle shape, const char *buffer, float scroll_x, float scroll_y, EGUI_Font font)
+{
+    GUI_FontSetup *setup = GUI_GetFontSetup(font);
+    float scale     = GUI_CTX.state->scale;
+    float mouse_x   = GUI_CTX.temp->cursor_current.x - (shape.x + setup->border * scale);
+    float mouse_y   = GUI_CTX.temp->cursor_current.y - (shape.y + (setup->border + setup->delta.y) * scale);
+    int   start     = GUI_InputLineAt(buffer, (int)fmaxf(0.0f, floorf((mouse_y + scroll_y) / GUI_InputCaretY("\n", 1, font))));
+    return start + GUI_InputHitTest(buffer + start, mouse_x + scroll_x, font);
+}
+
 void GUI_DrawInput(
     GUI_Box box, char* buffer, int blink_cursor,
     EGUI_ControlStatus status, bool blink)
@@ -557,48 +705,104 @@ void GUI_DrawInput(
             GUI_DrawBorders(shape, theme_colors.bg_color_2, theme_colors.bg_color_0, border * scale, false);
     EndScissorMode();
 
-    // Auto horizontal scroll
-    float auto_scroll_x = 0.0f;
+    // Scroll, kept by GUI_Input
+    float scroll_x          = 0.0f;
+    float scroll_y          = 0.0f;
+    float caret_x           = 0.0f;
+    // A multiline caret or selection covers one line of text, as drawn
+    bool  multiline         = GUI_CTX.temp->focus_status.type == EGUI_Input_Multi;
+    float line_h            = multiline ? GUI_MeasureText("a", font, scale).y : font_setup->blink_size.y * scale;
+    float line_top          = shape.y + (border + (multiline ? font_setup->delta.y : font_setup->blink_delta.y)) * scale;
     if (status == EGUI_ControlStatus_Focused) {
-        float auto_scroll_right = 0.9f;
-        float auto_scroll_left = 0.1f;
-        int text_size = StringSize(buffer);
-        int cursor_idx = Clamp(blink_cursor, 0, text_size);
-        Vector2 cursor_pos = GUI_MeasureAdjustedText(TextSubtext(buffer, 0, cursor_idx), font);
-
-        float visible_w = shape.width - (2.0f * border * scale);
-        float cursor_x  = cursor_pos.x;
-
-        // Right
-        if (cursor_x - auto_scroll_x > visible_w * auto_scroll_right)
-            auto_scroll_x = cursor_x - visible_w * auto_scroll_right;
-        // Left
-        else if (cursor_x - auto_scroll_x < visible_w * auto_scroll_left)
-            auto_scroll_x = cursor_x - visible_w * auto_scroll_left;
-
-        if (auto_scroll_x < 0) auto_scroll_x = 0;
+        int text_size   = StringSize(buffer);
+        int cursor_idx  = Clamp(blink_cursor, 0, text_size);
+        caret_x         = GUI_InputCaretX(buffer, cursor_idx, font);
+        scroll_x        = GUI_CTX.temp->focus_status.scroll_x;
+        scroll_y        = GUI_CTX.temp->focus_status.scroll_y;
+        line_top       -= scroll_y;
     }
 
     GUI_BeginInnerControlScissor(shape, border, scale);
+        // Selection of the focused input, behind the text: one rectangle per
+        // line, with the width of a space for a selected newline
+        if (status == EGUI_ControlStatus_Focused) {
+            int text_size   = StringSize(buffer);
+            int anchor      = Clamp(GUI_CTX.temp->focus_status.select_anchor, 0, text_size);
+            int cursor_idx  = Clamp(blink_cursor, 0, text_size);
+            int end         = IntMax(anchor, cursor_idx);
+            for (int start = IntMin(anchor, cursor_idx); start < end; ) {
+                int   line_end  = start;
+                while (line_end < end && buffer[line_end] != '\n') line_end++;
+                float start_x   = GUI_InputCaretX(buffer, start, font);
+                float end_x     = GUI_InputCaretX(buffer, line_end, font);
+                if (line_end < end)
+                    end_x += GUI_MeasureText(" ", font, scale).x;
+                DrawRectangleRec((Rectangle){
+                    shape.x + border * scale + start_x - scroll_x,
+                    line_top + GUI_InputCaretY(buffer, start, font),
+                    end_x - start_x,
+                    line_h
+                }, ColorBrightness(theme_colors.bg_color_1, -0.5f));
+                start = line_end + 1;
+            }
+        }
+
         GUI_DrawAdjustedTextEx(buffer,
             (Vector2) {
-                shape.x + (border) * scale - auto_scroll_x,
-                shape.y + (border) * scale
+                shape.x + (border) * scale - scroll_x,
+                shape.y + (border) * scale - scroll_y
             }, theme_colors.tx_color_0, scale, font);
 
 
         if (status == EGUI_ControlStatus_Focused && blink) {
-            int current_text_size = StringSize(buffer);
-            int cursor_idx = Clamp(blink_cursor, 0, current_text_size);
-            Vector2 text_size = GUI_MeasureAdjustedText(TextSubtext(buffer, 0, cursor_idx), font);
             DrawRectangleRec((Rectangle){
-                shape.x + (border + font_setup->blink_delta.x) * scale + text_size.x - auto_scroll_x,
-                shape.y + (border + font_setup->blink_delta.y) * scale,
+                shape.x + border * scale + caret_x - scroll_x,
+                line_top + GUI_InputCaretY(buffer, blink_cursor, font),
                 font_setup->blink_size.x * scale,
-                font_setup->blink_size.y * scale
+                line_h
             }, ColorAlpha(theme_colors.tx_color_0, font_setup->blink_alpha));
         }
     EndScissorMode();
+
+    // Scrollbar of a multiline text taller than the input, like the one of
+    // the windows
+    float text_h    = GUI_MeasureText("a", font, scale).y;
+    float end_y     = GUI_InputCaretY(buffer, StringSize(buffer), font);
+    float visible_h = shape.height - (2.0f * border + font_setup->delta.y) * scale;
+    if (GUI_InputScrollbarW(shape, buffer, font) > 0) {
+        Rectangle track = {
+            shape.x + shape.width - border * scale * 4,
+            shape.y + border * scale,
+            border * scale * 3,
+            shape.height - border * scale * 2
+        };
+        GUI_BeginControlScissor();
+            DrawRectangleRec(track, theme_colors.bg_color_2);
+            DrawRectangleRec((Rectangle){
+                track.x + border * scale,
+                track.y + scroll_y / (end_y + text_h) * track.height,
+                border * scale,
+                visible_h / (end_y + text_h) * track.height
+            }, theme_colors.tx_color_0);
+        EndScissorMode();
+    }
+}
+
+// Whether an input of `type` takes `codepoint` (typed or pasted). A float
+// takes a single dot: `has_dot` tells whether the text keeps one.
+bool GUI_InputAccepts(EGUI_InputType type, int codepoint, bool has_dot)
+{
+    switch (type) {
+    case EGUI_Input_Text:
+        return GUI_Utf8IsLatin1Printable(codepoint);
+    case EGUI_Input_Int:
+        return codepoint >= '0' && codepoint <= '9';
+    case EGUI_Input_Float:
+        return (codepoint >= '0' && codepoint <= '9') || (codepoint == '.' && !has_dot);
+    case EGUI_Input_Multi:
+        return GUI_Utf8IsLatin1Printable(codepoint) || codepoint == '\n';
+    }
+    return false;
 }
 
 void GUI_Input(
@@ -608,27 +812,45 @@ void GUI_Input(
     Rectangle shape = box.shape;
     Assert(buffer != NULL);
     Assert(buffer_size > 0);
-    int max_text_size = buffer_size - 1;
 
+    bool was_focused = GUI_CTX.temp->control_focus_last == owner;
     GUI_BASE_CONTROL_FOCUSED(owner, shape)
 
+    // Cursor
     if (is_cursor_over) {
         GUI_CTX.temp->cursor = EGUI_Cursor_Text;
     }
 
-    // Blink (text cursor)
-    static void *last_buffer = NULL;
-
-    // Blink data
+    // Focus status
+    GUI_FocusStatus *focus_status   = &GUI_CTX.temp->focus_status;
+    void            *last_buffer    = focus_status->last_buffer;
     const float     blink_speed     = 0.5f;
-    static float    blink_timer     = 0.0f;
-    static bool     blink_state     = 0;
-    static int      blink_cursor    = 0;
+    float           blink_timer     = focus_status->blink_timer;
+    bool            blink_state     = focus_status->blink_state;
+    int             blink_cursor    = focus_status->blink_cursor;
+    int             select_anchor   = focus_status->select_anchor;
+    bool            select_dragging = focus_status->select_dragging;
+    bool            shift           = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
+    bool            ctrl            = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
 
     // Font type
     EGUI_Font font         = box.opt.font;
+    // TODO@dc: Improve
     if (font < 0 || font >= EGUI_Font_Count) {
         font = GUI_GetFont();
+    }
+
+    // A multiline input whose text is taller than it takes the wheel before
+    // its window. Without focus, the wheel gives it the focus as a click
+    // there does, and scrolls it this frame
+    bool wheel_child = type == EGUI_Input_Multi && is_cursor_over &&
+                       GUI_InputScrollbarW(shape, buffer, font) > 0;
+    if (wheel_child)
+        GUI_CTX.temp->window_wheel_child = true;
+    if (wheel_child && GetMouseWheelMove() != 0.0f && !is_focused) {
+        GUI_CTX.temp->control_focus_ptr = owner;
+        is_focused                      = true;
+        just_focused                    = true;
     }
 
     // Gain focus
@@ -643,25 +865,46 @@ void GUI_Input(
         }
         last_buffer = buffer;
 
-        float mouse_x   = GUI_CTX.temp->cursor_current.x - shape.x;
-        int text_size   = StringSize(buffer);
-        bool right_test = mouse_x > GUI_MeasureAdjustedText(buffer, font).x;
-        if (right_test) {
-            blink_cursor = text_size;
-        } else {
-            for (blink_cursor = 0; blink_cursor < text_size; blink_cursor++) {
-                float w = GUI_MeasureAdjustedText(TextSubtext(buffer, 0, blink_cursor), font).x;
-                if (mouse_x < w) break;
-            }
-            // Move one position to the left for a more accurate mouse-to-text alignment
-            blink_cursor = IntMax(0, --blink_cursor);
+        // Only a focused input was drawn with scroll
+        if (!was_focused) {
+            focus_status->scroll_x = 0;
+            focus_status->scroll_y = 0;
         }
+        blink_cursor    = GUI_InputHitTestMouse(shape, buffer, focus_status->scroll_x, focus_status->scroll_y, font);
+
+        // A double click selects the word
+        bool double_click = was_focused && GUI_IsDoubleClick();
+        if (double_click) {
+            GUI_TextWordAt(buffer, StringSize(buffer), blink_cursor, &select_anchor, &blink_cursor);
+        // Shift+click extends the selection of the focused input
+        } else if (!(was_focused && shift)) {
+            select_anchor = blink_cursor;
+        }
+        select_dragging = !double_click;
     }
 
     // Focused
     if (is_focused) {
-        int text_size = StringSize(buffer);
-        blink_cursor = Clamp(blink_cursor, 0, text_size);
+        int text_size   = StringSize(buffer);
+        blink_cursor    = GUI_Utf8Floor(buffer, text_size, blink_cursor);
+        select_anchor   = GUI_Utf8Floor(buffer, text_size, select_anchor);
+        int size_start  = text_size;
+
+        // Drag to select, also just outside the input
+        if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT))
+            select_dragging = false;
+        // Only when the mouse moves or is outside: text scrolled under a
+        // still mouse is not selected
+        Vector2 mouse       = GUI_CTX.temp->cursor_current;
+        Vector2 mouse_last  = GUI_CTX.temp->cursor_last;
+        float   inner_left  = shape.x + GUI_GetFontSetup(font)->border * GUI_CTX.state->scale;
+        float   inner_right = shape.x + shape.width - GUI_GetFontSetup(font)->border * GUI_CTX.state->scale;
+        bool    mouse_moved = mouse.x != mouse_last.x || mouse.y != mouse_last.y;
+        float   inner_top   = shape.y + GUI_GetFontSetup(font)->border * GUI_CTX.state->scale;
+        float   inner_bot   = shape.y + shape.height - GUI_GetFontSetup(font)->border * GUI_CTX.state->scale;
+        bool    outside     = mouse.x < inner_left || mouse.x > inner_right || mouse.y < inner_top || mouse.y > inner_bot;
+        if (select_dragging && !just_focused && (mouse_moved || outside))
+            blink_cursor = GUI_InputHitTestMouse(shape, buffer, focus_status->scroll_x, focus_status->scroll_y, font);
 
         // Handle text input
         int key = GetCharPressed();
@@ -672,21 +915,15 @@ void GUI_Input(
                 if (key == '-') {
                     // Remove minus
                     if (buffer[0] == '-') {
-                        int len = StringSize(buffer);
-                        for (int i = 0; i < len; i++)
-                            buffer[i] = buffer[i + 1];
+                        GUI_TextErase(buffer, buffer_size, 0, 1);
                         blink_cursor--;
                         if (blink_cursor < 0) blink_cursor = 0;
                     // Add minus
                     } else {
-                        int len = StringSize(buffer);
-                        if (len < max_text_size) {
-                            for (int i = len; i >= 0; i--)
-                                buffer[i + 1] = buffer[i];
-                            buffer[0] = '-';
+                        if (GUI_TextInsert(buffer, buffer_size, 0, "-", 1) > 0)
                             blink_cursor++;
-                        }
                     }
+                    text_size = StringSize(buffer);
 
                     // Already handled, skip.
                     key = GetCharPressed();
@@ -694,61 +931,168 @@ void GUI_Input(
                 }
             }
 
-            // Default cases
-            bool valid = false;
-            switch (type) {
-            case EGUI_Input_Text:
-                valid = (key >= 32 && key <= 126);
-                break;
-            case EGUI_Input_Int:
-                if ((key >= '0' && key <= '9')) {
-                    valid = true;
-                }
-                break;
-            case EGUI_Input_Float:
-                if ((key >= '0' && key <= '9') ||
-                    (key == '.' && strchr(buffer, '.') == NULL)) {
-                    valid = true;
-                }
-                break;
-            }
+            // Default cases; a valid character replaces the selection
+            int  select_start   = IntMin(select_anchor, blink_cursor);
+            int  select_end     = IntMax(select_anchor, blink_cursor);
+            bool has_dot        = memchr(buffer, '.', select_start) != NULL ||
+                                  strchr(buffer + select_end, '.') != NULL;
 
-            if (valid && text_size < max_text_size) {
-                // Move chars to the right
-                for (int i = text_size; i >= blink_cursor; i--) {
-                    buffer[i + 1] = buffer[i];
-                }
-                buffer[blink_cursor] = (char)key;
-                (blink_cursor)++;
-                text_size++;
+            if (GUI_InputAccepts(type, key, has_dot)) {
+                int typed_size = 0;
+                const char *typed = CodepointToUTF8(key, &typed_size);
+                blink_cursor  = GUI_TextReplace(buffer, buffer_size, select_start, select_end, typed, typed_size);
+                select_anchor = blink_cursor;
+                text_size = StringSize(buffer);
             }
             key = GetCharPressed();
         }
 
-        // Erase
-        if (IsKeyPressed(KEY_BACKSPACE) && blink_cursor > 0) {
-            for (int i = blink_cursor - 1; i < text_size; i++) {
-                buffer[i] = buffer[i+1];
-            }
-            blink_cursor--;
-            text_size--;
-        }
-        if (IsKeyPressed(KEY_DELETE) && blink_cursor < text_size) {
-            for (int i = blink_cursor; i < text_size; i++) {
-                buffer[i] = buffer[i+1];
-            }
-            text_size--;
+        // Enter starts a new line, over the selection
+        if (type == EGUI_Input_Multi && IsKeyEnterPressed()) {
+            blink_cursor  = GUI_TextReplace(buffer, buffer_size,
+                IntMin(select_anchor, blink_cursor), IntMax(select_anchor, blink_cursor), "\n", 1);
+            select_anchor = blink_cursor;
+            text_size = StringSize(buffer);
         }
 
-        // Cursor movement
-        if (IsKeyPressed(KEY_LEFT) && blink_cursor > 0)
-            blink_cursor--;
-        if (IsKeyPressed(KEY_RIGHT) && blink_cursor < text_size)
-            blink_cursor++;
-        if (IsKeyPressed(KEY_HOME))
-            blink_cursor = 0;
-        if (IsKeyPressed(KEY_END))
-            blink_cursor = text_size;
+        // Erase the selection, or else the codepoint before (Backspace) or
+        // after (Delete) the caret
+        bool selected = select_anchor != blink_cursor;
+        if (IsKeyPressed(KEY_BACKSPACE) && (selected || blink_cursor > 0)) {
+            int start = selected ? IntMin(select_anchor, blink_cursor) : GUI_Utf8Prev(buffer, text_size, blink_cursor);
+            blink_cursor  = GUI_TextErase(buffer, buffer_size, start, IntMax(select_anchor, blink_cursor));
+            select_anchor = blink_cursor;
+            text_size = StringSize(buffer);
+            selected  = false;
+        }
+        if (IsKeyPressed(KEY_DELETE) && (selected || blink_cursor < text_size)) {
+            int end = selected ? IntMax(select_anchor, blink_cursor) : GUI_Utf8Next(buffer, text_size, blink_cursor);
+            blink_cursor  = GUI_TextErase(buffer, buffer_size, IntMin(select_anchor, blink_cursor), end);
+            select_anchor = blink_cursor;
+            text_size = StringSize(buffer);
+        }
+
+        // Clipboard: Ctrl+C copies the selection and Ctrl+X cuts it; Ctrl+V
+        // replaces it with the characters the input accepts, until one does
+        // not fit
+        if (ctrl && (IsKeyPressed(KEY_C) || IsKeyPressed(KEY_X)) && select_anchor != blink_cursor) {
+            int  start      = IntMin(select_anchor, blink_cursor);
+            int  end        = IntMax(select_anchor, blink_cursor);
+            char end_byte   = buffer[end];
+            buffer[end] = '\0';
+            SetClipboardText(buffer + start);
+            buffer[end] = end_byte;
+            if (IsKeyPressed(KEY_X)) {
+                blink_cursor  = GUI_TextErase(buffer, buffer_size, start, end);
+                select_anchor = blink_cursor;
+                text_size = StringSize(buffer);
+            }
+        }
+        const char *clipboard = ctrl && IsKeyPressed(KEY_V) ? GetClipboardText() : NULL;
+        if (clipboard != NULL) {
+            blink_cursor = GUI_TextErase(buffer, buffer_size,
+                IntMin(select_anchor, blink_cursor), IntMax(select_anchor, blink_cursor));
+            for (int i = 0; clipboard[i] != '\0'; ) {
+                int codepoint_size  = 0;
+                int codepoint       = GetCodepointNext(clipboard + i, &codepoint_size);
+                i += codepoint_size;
+                if (!GUI_InputAccepts(type, codepoint, strchr(buffer, '.') != NULL))
+                    continue;
+                int pasted_size = 0;
+                const char *pasted = CodepointToUTF8(codepoint, &pasted_size);
+                int next = GUI_TextInsert(buffer, buffer_size, blink_cursor, pasted, pasted_size);
+                if (next == blink_cursor)
+                    break;
+                blink_cursor = next;
+            }
+            select_anchor = blink_cursor;
+            text_size = StringSize(buffer);
+        }
+
+        // Cursor movement, one codepoint at a time or one word with Ctrl.
+        // Shift extends the selection; without it an arrow collapses the
+        // selection to its side.
+        int  select_start   = IntMin(select_anchor, blink_cursor);
+        int  select_end     = IntMax(select_anchor, blink_cursor);
+        bool collapse       = select_start != select_end && !shift;
+        bool moved          = false;
+        if (IsKeyPressed(KEY_LEFT)) {
+            blink_cursor =  collapse    ? select_start :
+                            ctrl        ? GUI_TextWordPrev(buffer, text_size, blink_cursor) :
+                                          GUI_Utf8Prev(buffer, text_size, blink_cursor);
+            moved = true;
+        }
+        if (IsKeyPressed(KEY_RIGHT)) {
+            blink_cursor =  collapse    ? select_end :
+                            ctrl        ? GUI_TextWordNext(buffer, text_size, blink_cursor) :
+                                          GUI_Utf8Next(buffer, text_size, blink_cursor);
+            moved = true;
+        }
+        // Up/Down (one line) and PageUp/PageDown (the lines that fit in the
+        // input): the nearest caret to multi_goal_x on that line, or the start or
+        // end of the text past the first or last line
+        bool up       = IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_PAGE_UP);
+        bool down     = IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_PAGE_DOWN);
+        bool vertical = type == EGUI_Input_Multi && (up || down);
+        if (vertical) {
+            if (focus_status->multi_goal_x <= 0)
+                focus_status->multi_goal_x = GUI_InputCaretX(buffer, blink_cursor, font);
+            float line_h    = GUI_InputCaretY("\n", 1, font);
+            float inner_h   = shape.height - 2.0f * GUI_GetFontSetup(font)->border * GUI_CTX.state->scale;
+            int   steps     = IsKeyPressed(KEY_PAGE_UP) || IsKeyPressed(KEY_PAGE_DOWN) ? IntMax(1, (int)(inner_h / line_h)) : 1;
+            int   line      = 0, last_line = 0;
+            for (int i = 0; i < text_size; i++)
+                if (buffer[i] == '\n') { last_line++; if (i < blink_cursor) line++; }
+            line += up ? -steps : steps;
+            int next = GUI_InputLineAt(buffer, line);
+            blink_cursor = line < 0         ? 0 :
+                           line > last_line ? text_size :
+                           next + GUI_InputHitTest(buffer + next, focus_status->multi_goal_x, font);
+            moved = true;
+        }
+        // Home/End: start/end of the caret's line, or of the text with Ctrl
+        if (IsKeyPressed(KEY_HOME)) {
+            while (blink_cursor > 0 && !(buffer[blink_cursor - 1] == '\n' && !ctrl)) blink_cursor--;
+            moved = true;
+        }
+        if (IsKeyPressed(KEY_END)) {
+            while (blink_cursor < text_size && !(buffer[blink_cursor] == '\n' && !ctrl)) blink_cursor++;
+            moved = true;
+        }
+        // Editing or moving without Shift clears the selection
+        if (text_size != size_start || (moved && !shift))
+            select_anchor = blink_cursor;
+        // Select all
+        if (ctrl && IsKeyPressed(KEY_A)) {
+            select_anchor = 0;
+            blink_cursor  = text_size;
+            moved = true;
+        }
+        // Any other caret move or edit forgets the x of Up/Down
+        if (!vertical && (blink_cursor != focus_status->blink_cursor || text_size != size_start || just_focused))
+            focus_status->multi_goal_x = 0;
+        // Keep the caret visible, with a margin of 10% when it moved or the
+        // text changed. A click there brings the caret to 30%, so clicking
+        // near an edge shows more text. Otherwise (idle frames, resizing) it
+        // only has to be inside the input, so the text does not move by itself.
+        bool  changed   = blink_cursor != focus_status->blink_cursor || text_size != size_start;
+        float margin    = changed ? 0.1f : 0.0f;
+        float target    = changed && just_focused ? 0.3f : margin;
+        focus_status->scroll_x = GUI_InputScrollX(shape, buffer, blink_cursor, focus_status->scroll_x, margin, target, font);
+        // The wheel scrolls a multiline input under the mouse; the caret
+        // is kept visible only when it moved or the text changed
+        // (only when the text is taller than the input)
+        bool  scrolls   = type == EGUI_Input_Multi && is_cursor_over &&
+                          GUI_InputScrollbarW(shape, buffer, font) > 0;
+        float wheel     = scrolls ? GetMouseWheelMove() : 0.0f;
+        focus_status->scroll_y = type == EGUI_Input_Multi ?
+            GUI_InputScrollY(shape, buffer, blink_cursor, focus_status->scroll_y - wheel * GUI_SCROLL_SPEED, changed || just_focused, font) : 0.0f;
+
+        // Show the caret right after it moves
+        if (moved) {
+            blink_state = true;
+            blink_timer = 0;
+        }
 
         // Blink update
         if (blink_state)
@@ -766,6 +1110,15 @@ void GUI_Input(
         is_focused      ? EGUI_ControlStatus_Focused :
         is_cursor_over ? EGUI_ControlStatus_Collide :
                           EGUI_ControlStatus_Default;
+
+    focus_status->last_buffer              = last_buffer;
+    focus_status->blink_timer              = blink_timer;
+    focus_status->blink_state              = blink_state;
+    focus_status->blink_cursor             = blink_cursor;
+    focus_status->select_anchor            = select_anchor;
+    focus_status->select_dragging          = select_dragging;
+    if (is_focused)
+        focus_status->type                 = type;
 
     GUI_DrawInput(box, buffer, blink_cursor, status, blink_state);
 }

@@ -12,7 +12,7 @@ Everything works from the command line, from the GUI, or by editing the files wi
 editor, a script or an AI agent. The GUI reloads external changes automatically.
 
 Written in C99 with [raylib](https://www.raylib.com) and
-[Broky's Toolkit](https://github.com/Broky-s-Toolkit/broky) for the GUI. FFmpeg and FFprobe are
+[Broky's Toolkit](https://github.com/Broky-s-Toolkit/gui) for the GUI. FFmpeg and FFprobe are
 used as subprocesses.
 
 ## Build

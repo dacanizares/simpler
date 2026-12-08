@@ -3,14 +3,15 @@
 // scrub bar and timeline are drawn directly with raylib.
 //
 // This file is the only translation unit that includes Broky (a header-only,
-// unity-build library), following Broky's own main.c.
+// unity-build library), as in Broky's docs/integration.md. Built with -Ilib/broky:
+// "src/gui.h" there is Broky's, the plain "gui.h" below is the editor's.
 
 #define IDE_SYNTAX_HL 0
 #define IMPLEMENT_ALL 1
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "3rd/stb_truetype.h"
-#include "global.h"
-#include "gui/gui.h"
+#include "src/global.h"
+#include "src/gui.h"
 
 #include <pthread.h>
 #include <stdarg.h>
@@ -5274,6 +5275,8 @@ int Editor_Run(const char *project_dir)
     Frame_CacheShutdown();
     Thumbs_Stop();
     if (ED.has_project) Project_Free(&ED.project);
+    GUI_UnloadSetup(&gui_setup);
+    GUI_UnloadState(&gui_state);
     CloseAudioDevice();
     CloseWindow();
     return 0;
