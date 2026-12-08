@@ -727,6 +727,54 @@ Layout_Monitor *Workspace_FindMonitor(Workspace *ws, const char *id)
 }
 // < WINDOWS
 
+// > SOURCES
+static int RenameSourceIn(const char *folder, ESource type, const char *id, const char *new_id)
+{
+    int changed = 0;
+    char **names = NULL;
+    int count = Util_ListFiles(folder, ".ini", &names);
+    for (int i = 0; i < count; i++) {
+        char path[PATH_LEN];
+        Util_JoinPath(path, sizeof(path), folder, names[i]);
+        Ini ini;
+        if (!Ini_Load(&ini, path)) continue;
+        bool match = strcmp(Ini_GetOr(&ini, "player", "source_type", ""), Source_Name(type)) == 0 &&
+                     strcmp(Ini_GetOr(&ini, "player", "source", ""), id) == 0;
+        if (match) {
+            Ini_Set(&ini, "player", "source", new_id);
+            if (Ini_Save(&ini, path)) changed++;
+        }
+        Ini_Free(&ini);
+    }
+    Util_FreeList(names, count);
+    return changed;
+}
+
+static int RenameSourceInWorkspace(const char *dir, ESource type, const char *id, const char *new_id)
+{
+    char folder[PATH_LEN];
+    Util_JoinPath(folder, sizeof(folder), dir, WINDOWS_DIR);
+    int changed = RenameSourceIn(folder, type, id, new_id);
+    Util_JoinPath(folder, sizeof(folder), dir, LEGACY_PLAYERS_DIR);
+    return changed + RenameSourceIn(folder, type, id, new_id);
+}
+
+int Workspace_RenameSource(const Project *project, ESource type, const char *id, const char *new_id)
+{
+    char dir[PATH_LEN];
+    Workspace_Dir(project, dir, sizeof(dir));
+    int changed = RenameSourceInWorkspace(dir, type, id, new_id);
+    char **names = NULL;
+    int count = Workspace_ListPresets(project, &names);
+    for (int i = 0; i < count; i++) {
+        char preset[PATH_LEN];
+        if (Workspace_PresetDir(project, names[i], preset, sizeof(preset))) changed += RenameSourceInWorkspace(preset, type, id, new_id);
+    }
+    Util_FreeList(names, count);
+    return changed;
+}
+// < SOURCES
+
 // > VALIDATION
 int Workspace_Validate(Project *project, Workspace *ws, Project_Issues *issues)
 {

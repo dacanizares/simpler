@@ -34,6 +34,7 @@
 #define EDITOR_FONT             EGUI_Font_ShareTech     // Smooth TTF atlas shipped with Broky
 #define EDITOR_MAX_PLAYERS      10                      // Broky has 16 windows; 4 are panels
 #define WINDOW_MENU_PRESETS     8                       // Presets listed in the Window menu
+#define MEDIA_MENU_ITEMS        20                      // Media listed in the 1 Media menu
 #define EDITOR_SAVE_DELAY       0.8                     // Seconds of quiet before the workspace autosave
 #define EDITOR_MAX_NEW_BLOCKS   64
 
@@ -53,6 +54,10 @@ typedef enum {
     EPrompt_Export,
     EPrompt_SavePreset,
     EPrompt_RenamePreset,       // ED.prompt_target: the preset's current name
+    EPrompt_ReplaceMedia,       // ED.prompt_target: media id
+    EPrompt_RenameMedia,        // ED.prompt_target: media id
+    EPrompt_MoveMedia,          // ED.prompt_target: media id
+    EPrompt_ReplaceBlock,       // ED.prompt_target: block id
     EPrompt_Passkey,            // Before opening ED.pending_root
     EPrompt_PasskeyOld,         // Change passkey: current one...
     EPrompt_PasskeyNew,         // ...then the new one
@@ -86,6 +91,14 @@ typedef enum {
     EAction_Import,
     EAction_Relink,
     EAction_RefreshMedia,
+    EAction_ReplaceMedia,
+    EAction_RenameMedia,
+    EAction_MoveMedia,
+    EAction_ScanProject,        // Import every media file under the project folder
+    EAction_FindMissing,
+    EAction_RefreshAllMedia,
+    EAction_SelectMedia,        // action_arg: media id
+    EAction_ReplaceBlock,
     EAction_NewTimeline,
     EAction_SwitchTimeline,
     EAction_Export,
@@ -1925,6 +1938,53 @@ static void RunAction(EAction action, Rectangle timeline_area)
         else SetStatus(true, "%s", Error_Get());
         break;
     }
+    case EAction_ReplaceMedia:
+    case EAction_RenameMedia:
+    case EAction_MoveMedia: {
+        Media *media = SelectedMedia();
+        if (media == NULL) { SetStatus(true, "Select a media first"); break; }
+        Util_CopyString(ED.prompt_target, sizeof(ED.prompt_target), media->id);
+        if (action == EAction_ReplaceMedia) OpenPrompt(EPrompt_ReplaceMedia, TextFormat("Replace the file of '%s' (blocks keep their times) with:", media->id), media->path);
+        if (action == EAction_RenameMedia)  OpenPrompt(EPrompt_RenameMedia, TextFormat("New id for '%s' (blocks and players follow):", media->id), media->id);
+        if (action == EAction_MoveMedia)    OpenPrompt(EPrompt_MoveMedia, TextFormat("Move/rename the file of '%s' to (path or folder):", media->id), media->path);
+        break;
+    }
+    case EAction_ScanProject: {
+        Media_ScanResult result;
+        if (!Media_Scan(&ED.project, NULL, &result)) { SetStatus(true, "Import folder: %s", Error_Get()); break; }
+        AfterEdit();
+        SetStatus(result.failed > 0, "Project folder: %d imported, %d already in the library, %d unreadable", result.imported, result.known, result.failed);
+        break;
+    }
+    case EAction_FindMissing: {
+        int still = 0;
+        int found = Media_FindMissing(&ED.project, &still);
+        AfterEdit();
+        SetStatus(still > 0, "Find missing: %d relinked, %d still missing", found, still);
+        break;
+    }
+    case EAction_RefreshAllMedia: {
+        int refreshed = 0, failed = 0;
+        for (int i = 0; i < ED.project.media_count; i++) {
+            char id[ID_LEN];
+            Util_CopyString(id, sizeof(id), ED.project.media[i].id);
+            if (Media_Refresh(&ED.project, id)) refreshed++; else failed++;
+        }
+        AfterEdit();
+        SetStatus(failed > 0, "Reimported %d media (%d failed: missing or unreadable)", refreshed, failed);
+        break;
+    }
+    case EAction_SelectMedia:
+        Util_CopyString(ED.selected_media, sizeof(ED.selected_media), ED.action_arg);
+        ED.inspector = EInspector_Media;
+        break;
+    case EAction_ReplaceBlock: {
+        Block *block = SelectedBlock();
+        if (block == NULL) { SetStatus(true, "Select a block first"); break; }
+        Util_CopyString(ED.prompt_target, sizeof(ED.prompt_target), block->id);
+        OpenPrompt(EPrompt_ReplaceBlock, TextFormat("Use which block instead of '%s' in every compositor (block id):", block->id), "");
+        break;
+    }
     case EAction_NewTimeline:       OpenPrompt(EPrompt_NewTimeline, "New compositor id:", ""); break;
     case EAction_SwitchTimeline: {
         Util_CopyString(ED.timeline_id, sizeof(ED.timeline_id), ED.action_arg);
@@ -2062,6 +2122,28 @@ static void RunAction(EAction action, Rectangle timeline_area)
     }
 }
 
+// A media ID change: blocks (engine), open players and every workspace/preset file follow.
+static void RenameMedia(const char *id, const char *new_id)
+{
+    char old_id[ID_LEN];
+    Util_CopyString(old_id, sizeof(old_id), id);
+    if (!Media_Rename(&ED.project, old_id, new_id)) { SetStatus(true, "Rename: %s", Error_Get()); return; }
+    for (int i = 0; i < ED.ws.window_count; i++) {
+        Ws_Player *p = &ED.ws.windows[i].player;
+        if (ED.ws.windows[i].type == EWs_Player && p->source_type == ESource_Media && strcmp(p->source, old_id) == 0) {
+            Util_CopyString(p->source, sizeof(p->source), new_id);
+            Editor_Win *win = Win_Find(ED.ws.windows[i].id);
+            if (win != NULL) UpdateTitle(win);
+        }
+    }
+    if (strcmp(ED.selected_media, old_id) == 0) Util_CopyString(ED.selected_media, sizeof(ED.selected_media), new_id);
+    SaveWorkspace();
+    Workspace_RenameSource(&ED.project, ESource_Media, old_id, new_id);     // Presets
+    ED.ws_signature = Workspace_Signature(ED.ws_dir);
+    AfterEdit();
+    SetStatus(false, "Renamed media '%s' to '%s'", old_id, new_id);
+}
+
 static void SubmitPrompt(void)
 {
     EPrompt prompt = ED.prompt;
@@ -2109,6 +2191,21 @@ static void SubmitPrompt(void)
         if (Media_Relink(&ED.project, ED.prompt_target, value)) { AfterEdit(); SetStatus(false, "Relinked '%s'", ED.prompt_target); }
         else SetStatus(true, "Relink: %s", Error_Get());
         break;
+    case EPrompt_ReplaceMedia:
+        if (Media_Replace(&ED.project, ED.prompt_target, value, false)) { AfterEdit(); SetStatus(false, "'%s' now uses %s", ED.prompt_target, Util_BaseName(value)); }
+        else SetStatus(true, "Replace: %s", Error_Get());
+        break;
+    case EPrompt_RenameMedia: RenameMedia(ED.prompt_target, value); break;
+    case EPrompt_MoveMedia:
+        if (Media_Move(&ED.project, ED.prompt_target, value)) { AfterEdit(); SetStatus(false, "Moved the file of '%s'", ED.prompt_target); }
+        else SetStatus(true, "Move: %s", Error_Get());
+        break;
+    case EPrompt_ReplaceBlock: {
+        int changed = Timeline_ReplaceBlock(&ED.project, ED.prompt_target, value);
+        if (changed < 0) SetStatus(true, "Replace block: %s", Error_Get());
+        else { AfterEdit(); SetStatus(false, "Replaced '%s' by '%s' in %d clip(s)", ED.prompt_target, value, changed); }
+        break;
+    }
     case EPrompt_NewTimeline:
         if (Timeline_Create(&ED.project, value, value)) {
             AfterEdit();
@@ -2174,11 +2271,28 @@ static void Menu_File(void)
 static void Menu_Media(void)
 {
     GUI_BeginOverlay(true, true);
-        MenuItem(1, "Import video...  Ctrl+I", EAction_Import);
-        MenuItem(2, "Relink missing file...", EAction_Relink);
-        MenuItem(3, "Refresh info", EAction_RefreshMedia);
-        MenuItem(4, "Delete tag...", EAction_DeleteTag);
-    GUI_EndOverlay(GUI_GridBetween(-1, 1, -1, 4));
+        MenuItem(1, "Import media...  Ctrl+I", EAction_Import);
+        MenuItem(2, "Import all in the project folder", EAction_ScanProject);
+        MenuItem(3, "Find missing files", EAction_FindMissing);
+        MenuItem(4, "Reimport all (refresh info)", EAction_RefreshAllMedia);
+        MenuItem(5, "Delete tag...", EAction_DeleteTag);
+        // Every media: a click selects it in the inspector (Replace, Rename, Move, Reimport there).
+        GUI_Opt opt = (GUI_Opt){ .colors = GUI_OverlayColors(), .font = EDITOR_FONT };
+        int row = 6;
+        for (int i = 0; i < ED.project.media_count && i < MEDIA_MENU_ITEMS; i++, row++) {
+            const Media *media = &ED.project.media[i];
+            GUI_Opt item_opt = opt;
+            if (media->missing) item_opt.colors = EGUI_ThemeColor_Red;
+            else if (strcmp(media->id, ED.selected_media) == 0) item_opt.colors = EGUI_ThemeColor_Green;
+            if (GUI_Button(GUI_MakeBoxEx(GUI_GridAt(-1, row), item_opt), TextFormat("%s%s", media->id, media->has_video ? "" : "  (audio)"), NULL)) {
+                ED.action = EAction_SelectMedia;
+                Util_CopyString(ED.action_arg, sizeof(ED.action_arg), media->id);
+            }
+        }
+        if (ED.project.media_count > MEDIA_MENU_ITEMS) {
+            GUI_Button(GUI_MakeBoxEx(GUI_GridAt(-1, row++), opt), TextFormat("%d more in the library", ED.project.media_count - MEDIA_MENU_ITEMS), NULL);
+        }
+    GUI_EndOverlay(GUI_GridBetween(-1, 1, -1, row - 1));
 }
 
 static void Menu_Blocks(void)
@@ -2420,11 +2534,12 @@ static void DrawMediaList(Rectangle area)
     }
     EndScissorMode();
 
-    DrawListHeader(&full, TextFormat("1 MEDIA - videos (%d)", ED.project.media_count));
+    DrawListHeader(&full, TextFormat("1 MEDIA - videos and audio (%d)", ED.project.media_count));
     GUI_GridReset(buttons);
-    GUI_GridForXY(buttons.width / 2, buttons.height, 0);
+    GUI_GridForXY(buttons.width / 3, buttons.height, 0);
     if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Import media", NULL)) ED.action = EAction_Import;
-    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Relink", NULL)) ED.action = EAction_Relink;
+    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Import folder", NULL)) ED.action = EAction_ScanProject;
+    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Find missing", NULL)) ED.action = EAction_FindMissing;
 }
 
 static void DrawBlockList(Rectangle area)
@@ -2894,6 +3009,7 @@ static void DrawBlockInspector(Rectangle area)
     PlayButtons(TakeTop(&area, RowHeight()), ESource_Block, block->id, false, true);
     if (InspectorButton(&area, "Add to compositor", EGUI_ThemeColor_Gray)) ED.action = EAction_AppendBlock;
     if (InspectorButton(&area, "Duplicate block", EGUI_ThemeColor_Gray)) ED.action = EAction_DuplicateBlock;
+    if (uses > 0 && InspectorButton(&area, "Replace in compositors with...", EGUI_ThemeColor_Gray)) ED.action = EAction_ReplaceBlock;
     if (InspectorButton(&area, "Delete block", EGUI_ThemeColor_Red)) ED.action = EAction_DeleteBlock;
 }
 
@@ -2952,8 +3068,11 @@ static void DrawMediaInspector(Rectangle area)
     DrawMediaTags(&area, media);
     TakeTop(&area, 6);
     PlayButtons(TakeTop(&area, RowHeight()), ESource_Media, media->id, false, true);
-    if (InspectorButton(&area, "Relink...", EGUI_ThemeColor_Abstractica)) ED.action = EAction_Relink;
-    if (InspectorButton(&area, "Refresh info", EGUI_ThemeColor_Gray)) ED.action = EAction_RefreshMedia;
+    if (media->missing && InspectorButton(&area, "Relink...", EGUI_ThemeColor_Abstractica)) ED.action = EAction_Relink;
+    if (InspectorButton(&area, "Replace file (better quality)...", EGUI_ThemeColor_Abstractica)) ED.action = EAction_ReplaceMedia;
+    if (InspectorButton(&area, "Rename id...", EGUI_ThemeColor_Gray)) ED.action = EAction_RenameMedia;
+    if (!media->missing && InspectorButton(&area, "Move / rename file...", EGUI_ThemeColor_Gray)) ED.action = EAction_MoveMedia;
+    if (InspectorButton(&area, "Reimport (refresh info)", EGUI_ThemeColor_Gray)) ED.action = EAction_RefreshMedia;
     if (InspectorButton(&area, "Remove from library", EGUI_ThemeColor_Red)) {
         char id[ID_LEN];
         Util_CopyString(id, sizeof(id), media->id);

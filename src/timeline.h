@@ -42,6 +42,9 @@ bool    Timeline_Remove(Project *project, Timeline *timeline, int index);
 bool    Timeline_Move(Project *project, Timeline *timeline, int from, int to);
 bool    Timeline_DuplicateEntry(Project *project, Timeline *timeline, int index);
 bool    Timeline_SplitEntry(Project *project, Timeline *timeline, int index, int64_t offset_ms);
+// Replaces every use of block `old_id` by `new_id` in every timeline. Returns the number of
+// entries changed, or -1 with Error_Set.
+int     Timeline_ReplaceBlock(Project *project, const char *old_id, const char *new_id);
 bool    Timeline_TrimEntry(Project *project, Timeline *timeline, int index, int64_t start_ms, int64_t end_ms);
 
 int64_t Timeline_Duration(Project *project, const Timeline *timeline);

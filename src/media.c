@@ -2,9 +2,15 @@
 #include "ini.h"
 #include "project.h"
 
+#include "block.h"
+
+#include <dirent.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
 
 // > PERSISTENCE
 // `tags=a,b` -> media->tags. A bad id makes the file unreadable rather than dropping the tag.
@@ -339,3 +345,221 @@ bool Media_Thumbnail(Project *project, const Media *media, int64_t time_ms, int 
     return true;
 }
 // < THUMBNAILS
+
+// > LIBRARY MAINTENANCE
+static const char *MEDIA_EXTENSIONS[] = {
+    "mp4", "mkv", "mov", "avi", "webm", "m4v", "mpg", "mpeg", "ts", "mts", "m2ts", "wmv", "flv", "3gp",
+    "mp3", "wav", "m4a", "aac", "flac", "ogg", "opus", "wma",
+};
+
+bool Media_IsMediaFile(const char *path)
+{
+    const char *dot = strrchr(Util_BaseName(path), '.');
+    if (dot == NULL) return false;
+    for (size_t i = 0; i < sizeof(MEDIA_EXTENSIONS) / sizeof(MEDIA_EXTENSIONS[0]); i++) {
+        if (strcasecmp(dot + 1, MEDIA_EXTENSIONS[i]) == 0) return true;
+    }
+    return false;
+}
+
+static bool IsKnownPath(Project *project, const char *absolute)
+{
+    for (int i = 0; i < project->media_count; i++) {
+        if (strcmp(project->media[i].path, absolute) == 0) return true;
+    }
+    return false;
+}
+
+// Folders of the project that never hold source media.
+static bool IsSkippedFolder(Project *project, const char *path)
+{
+    static const char *generated[] = { "cache", "export", "workspace" };
+    for (size_t i = 0; i < sizeof(generated) / sizeof(generated[0]); i++) {
+        char skip[PATH_LEN];
+        Project_Path(project, generated[i], skip, sizeof(skip));
+        if (strcmp(skip, path) == 0) return true;
+    }
+    return false;
+}
+
+static void ScanFolder(Project *project, const char *dir, int depth, Media_ScanResult *result)
+{
+    if (depth > 32 || IsSkippedFolder(project, dir)) return;
+    DIR *handle = opendir(dir);
+    if (handle == NULL) return;
+    // Names first, sorted, so imports happen in a stable order.
+    char **names = NULL;
+    int count = 0, cap = 0;
+    struct dirent *entry;
+    while ((entry = readdir(handle)) != NULL) {
+        if (entry->d_name[0] == '.') continue;
+        ARRAY_RESERVE_ONE(names, count, cap);
+        names[count++] = Util_StringDup(entry->d_name);
+    }
+    closedir(handle);
+    for (int i = 0; i < count; i++) {
+        for (int j = i + 1; j < count; j++) {
+            if (strcmp(names[j], names[i]) < 0) { char *t = names[i]; names[i] = names[j]; names[j] = t; }
+        }
+    }
+    for (int i = 0; i < count; i++) {
+        char path[PATH_LEN];
+        Util_JoinPath(path, sizeof(path), dir, names[i]);
+        struct stat info;
+        if (lstat(path, &info) != 0 || S_ISLNK(info.st_mode)) continue;     // Symlinks could loop
+        if (S_ISDIR(info.st_mode)) { ScanFolder(project, path, depth + 1, result); continue; }
+        if (!S_ISREG(info.st_mode) || !Media_IsMediaFile(path)) continue;
+        if (IsKnownPath(project, path)) { result->known++; continue; }
+        if (Media_Import(project, path, NULL, false, NULL)) result->imported++;
+        else result->failed++;
+    }
+    Util_FreeList(names, count);
+}
+
+bool Media_Scan(Project *project, const char *dir, Media_ScanResult *out)
+{
+    *out = (Media_ScanResult){ 0 };
+    char absolute[PATH_LEN];
+    if (!Util_AbsolutePath(absolute, sizeof(absolute), dir != NULL ? dir : project->root)) return false;
+    if (!Util_DirExists(absolute)) {
+        Error_Set("folder not found: %s", absolute);
+        return false;
+    }
+    ScanFolder(project, absolute, 0, out);
+    return true;
+}
+
+bool Media_Rename(Project *project, const char *id, const char *new_id)
+{
+    Media *media = Media_Find(project, id);
+    if (media == NULL) { Error_Set("media '%s' not found", id); return false; }
+    if (!Util_IsValidId(new_id)) { Error_Set("invalid media id '%s' (use letters, digits, '_', '-', '.')", new_id); return false; }
+    if (strcmp(id, new_id) == 0) return true;
+    if (Media_Find(project, new_id) != NULL) { Error_Set("media id '%s' already exists", new_id); return false; }
+
+    char relative[ID_LEN + 16], new_ini[PATH_LEN];
+    snprintf(relative, sizeof(relative), "media/%s.ini", new_id);
+    Project_Path(project, relative, new_ini, sizeof(new_ini));
+    if (Util_FileExists(new_ini)) { Error_Set("%s already exists", new_ini); return false; }
+
+    // The INI text moves as it is (comments, unknown keys); then the id is written into it.
+    Ini ini;
+    if (!Ini_Load(&ini, media->ini_path)) return false;
+    Ini_Set(&ini, "media", "id", new_id);
+    bool saved = Ini_Save(&ini, new_ini);
+    Ini_Free(&ini);
+    if (!saved) return false;
+    char old_ini[PATH_LEN];
+    Util_CopyString(old_ini, sizeof(old_ini), media->ini_path);
+    Util_CopyString(media->id, sizeof(media->id), new_id);
+    Util_CopyString(media->ini_path, sizeof(media->ini_path), new_ini);
+
+    // Blocks first, the old INI last: an interruption leaves both INIs, never a dangling block.
+    bool ok = true;
+    for (int i = 0; i < project->block_count && ok; i++) {
+        Block *block = &project->blocks[i];
+        if (strcmp(block->media_id, id) != 0) continue;
+        Util_CopyString(block->media_id, sizeof(block->media_id), new_id);
+        ok = Block_Save(project, block);
+    }
+    if (ok) ok = Util_RemoveFile(old_ini);
+    return ok;
+}
+
+bool Media_Move(Project *project, const char *id, const char *new_path)
+{
+    Media *media = Media_Find(project, id);
+    if (media == NULL) { Error_Set("media '%s' not found", id); return false; }
+    if (media->missing) { Error_Set("media '%s' is missing: relink it instead of moving", id); return false; }
+    char target[PATH_LEN];
+    // A relative destination is relative to the project directory.
+    if (Util_IsAbsolutePath(new_path)) Util_CopyString(target, sizeof(target), new_path);
+    else Project_Path(project, new_path, target, sizeof(target));
+    if (Util_DirExists(target)) {
+        char inside[PATH_LEN];
+        Util_JoinPath(inside, sizeof(inside), target, Util_BaseName(media->path));
+        Util_CopyString(target, sizeof(target), inside);
+    }
+    if (strcmp(target, media->path) == 0) return true;
+    struct stat info;
+    if (lstat(target, &info) == 0) { Error_Set("%s already exists; nothing was moved", target); return false; }
+
+    char folder[PATH_LEN];
+    Util_CopyString(folder, sizeof(folder), target);
+    char *slash = strrchr(folder, '/');
+    if (slash != NULL && slash != folder) { *slash = '\0'; if (!Util_MakeDirs(folder)) return false; }
+    if (rename(media->path, target) != 0) {
+        if (errno == EXDEV) Error_Set("cannot move '%s' to another disk (it would need a copy); copy it yourself and use replace", id);
+        else Error_Set("cannot move %s: %s", media->path, strerror(errno));
+        return false;
+    }
+    Media updated = *media;
+    MakeStoredPath(project, target, updated.file, sizeof(updated.file));
+    Media_ResolvePath(&updated);
+    if (!Media_Save(&updated)) {
+        rename(target, media->path);        // Put the file back so the INI still matches it
+        return false;
+    }
+    *media = updated;
+    return true;
+}
+
+bool Media_Replace(Project *project, const char *id, const char *new_path, bool force)
+{
+    Media *media = Media_Find(project, id);
+    if (media == NULL) { Error_Set("media '%s' not found", id); return false; }
+    char absolute[PATH_LEN];
+    if (!Util_AbsolutePath(absolute, sizeof(absolute), new_path)) return false;
+    Ffmpeg_ProbeInfo info;
+    if (!Ffmpeg_Probe(absolute, &info)) return false;
+    if (!force) {
+        for (int i = 0; i < project->block_count; i++) {
+            const Block *block = &project->blocks[i];
+            if (strcmp(block->media_id, id) == 0 && block->end_ms > info.duration_ms) {
+                Error_Set("block '%s' ends at %lld ms but the new file lasts %lld ms (use force to replace anyway)",
+                          block->id, (long long)block->end_ms, (long long)info.duration_ms);
+                return false;
+            }
+        }
+    }
+    return Media_Relink(project, id, absolute);
+}
+
+static bool FindByName(const char *dir, const char *name, int depth, char *found, size_t size, int *matches)
+{
+    if (depth > 32) return false;
+    DIR *handle = opendir(dir);
+    if (handle == NULL) return false;
+    struct dirent *entry;
+    while ((entry = readdir(handle)) != NULL && *matches < 2) {
+        if (entry->d_name[0] == '.') continue;
+        char path[PATH_LEN];
+        Util_JoinPath(path, sizeof(path), dir, entry->d_name);
+        struct stat info;
+        if (lstat(path, &info) != 0 || S_ISLNK(info.st_mode)) continue;
+        if (S_ISDIR(info.st_mode)) FindByName(path, name, depth + 1, found, size, matches);
+        else if (S_ISREG(info.st_mode) && strcmp(entry->d_name, name) == 0) {
+            if (++*matches == 1) Util_CopyString(found, size, path);
+        }
+    }
+    closedir(handle);
+    return *matches == 1;
+}
+
+int Media_FindMissing(Project *project, int *still_missing)
+{
+    int found_count = 0, missing = 0;
+    for (int i = 0; i < project->media_count; i++) {
+        Media *media = &project->media[i];
+        if (!media->missing) continue;
+        char found[PATH_LEN];
+        int matches = 0;
+        // Only an unambiguous match (one file with that name) is relinked.
+        if (FindByName(project->root, Util_BaseName(media->path), 0, found, sizeof(found), &matches) &&
+            Media_Relink(project, media->id, found)) found_count++;
+        else missing++;
+    }
+    if (still_missing != NULL) *still_missing = missing;
+    return found_count;
+}
+// < LIBRARY MAINTENANCE

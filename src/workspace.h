@@ -128,5 +128,9 @@ bool        Workspace_Remove(Workspace *ws, const char *id);
 const Layout *Workspace_FindLayout(const Workspace *ws, const char *id);
 Layout_Monitor *Workspace_FindMonitor(Workspace *ws, const char *id);
 
+// Points players showing `type` `id` at `new_id`, in the active workspace and every preset
+// (file edits keep comments and unknown keys). Returns the number of player files changed.
+int         Workspace_RenameSource(const Project *project, ESource type, const char *id, const char *new_id);
+
 // Reports missing sources and media, invalid A/B ranges, unknown monitors, layouts and slots.
 int         Workspace_Validate(Project *project, Workspace *ws, Project_Issues *issues);

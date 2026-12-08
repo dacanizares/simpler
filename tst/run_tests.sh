@@ -414,6 +414,48 @@ rm workspace/windows/broken.ini
 check "workspace is plain text" sh -c '! grep -rIL . workspace | grep -q .'
 check "workspace operations never touched media" sh -c '[ "$(find . -name "*.mp4" | wc -l)" -eq 1 ]'
 
+echo "# library maintenance"
+L="$WORK/library project"
+"$V" project create "$L" >/dev/null
+mkdir -p "$L/footage/day 1" "$L/footage/day 2" "$L/cache"
+cp "$FX/red.mp4" "$L/footage/day 1/take one.mp4"
+cp "$FX/blue.mp4" "$L/footage/day 2/take two.mp4"
+cp "$FX/song.mp3" "$L/footage/music.mp3"
+cp "$FX/red.mp4" "$L/cache/generated.mp4"
+printf 'not media\n' > "$L/footage/notes.txt"
+check "scan imports every media file in subfolders" sh -c "'$V' -C '$L' media scan | grep -q '^scan: 3 imported, 0 already'"
+check "scan skips cache/ and non-media files" sh -c "[ \"\$('$V' -C '$L' media list | wc -l)\" -eq 3 ]"
+check "scan again imports nothing new" sh -c "'$V' -C '$L' media scan | grep -q '^scan: 0 imported, 3 already'"
+"$V" -C "$L" block create take_one shot 0 1500 >/dev/null
+"$V" -C "$L" block create take_two other 0 1000 >/dev/null
+"$V" -C "$L" timeline append main shot other shot >/dev/null
+"$V" -C "$L" workspace add-player media take_one >/dev/null
+printf '; my note\n' >> "$L/media/take_one.ini"
+expect_code 0 "rename a media id" "$V" -C "$L" media rename take_one red_take
+check "renamed media keeps its INI notes, old INI gone" sh -c "grep -q '; my note' '$L/media/red_take.ini' && test ! -e '$L/media/take_one.ini'"
+check "blocks follow a renamed media" grep -q "^media=red_take$" "$L/blocks/shot.ini"
+check "players follow a renamed media" grep -q "^source=red_take$" "$L/workspace/windows/player001.ini"
+expect_code 1 "rename to an id in use is refused" "$V" -C "$L" media rename red_take take_two
+expect_code 0 "move a media file" "$V" -C "$L" media move red_take "footage/sorted/red.mp4"
+check "moved file is at the new place, not the old one" sh -c "test -f '$L/footage/sorted/red.mp4' && test ! -e '$L/footage/day 1/take one.mp4'"
+check "media points at the moved file" grep -q "^file=../footage/sorted/red.mp4$" "$L/media/red_take.ini"
+expect_code 1 "move never overwrites" "$V" -C "$L" media move take_two "footage/sorted/red.mp4"
+check "a refused move leaves the file alone" test -f "$L/footage/day 2/take two.mp4"
+expect_code 0 "project validates after rename and move" "$V" -C "$L" project validate
+mv "$L/footage/day 2/take two.mp4" "$L/footage/moved by hand.mp4"
+mkdir -p "$L/elsewhere" && mv "$L/footage/moved by hand.mp4" "$L/elsewhere/take two.mp4"
+expect_code 3 "a file moved by hand is missing" "$V" -C "$L" project validate
+check "find-missing relinks it by name" sh -c "'$V' -C '$L' media find-missing | grep -q '^find-missing: 1 relinked, 0 still missing'"
+expect_code 0 "project validates after find-missing" "$V" -C "$L" project validate
+gen -i "$FX/red.mp4" -t 1 -c copy "$WORK/short red.mp4"
+expect_code 1 "replace with a file shorter than a block is refused" "$V" -C "$L" media replace red_take "$WORK/short red.mp4"
+check "a refused replace keeps the media file" grep -q "^file=../footage/sorted/red.mp4$" "$L/media/red_take.ini"
+expect_code 0 "replace with a better file" "$V" -C "$L" media replace red_take "$FX/cam one.mp4"
+check "replaced media has the new picture size, blocks unchanged" sh -c "'$V' -C '$L' media info red_take | grep -q '^width=640$' && grep -q '^end_ms=1500$' '$L/blocks/shot.ini'"
+check "the old file is still on disk after replace" test -f "$L/footage/sorted/red.mp4"
+check "block replace swaps every use" sh -c "'$V' -C '$L' block replace shot other | grep -q 'in 2 compositor entries' && [ \"\$(grep -c '=other$' '$L/timelines/main.ini')\" -eq 3 ]"
+expect_code 0 "export after library maintenance" "$V" -C "$L" export main "$WORK/library.mp4"
+
 echo "# cancellation"
 "$V" timeline create long >/dev/null
 for i in 1 2 3 4 5 6 7 8; do "$V" timeline append long intro scene01 scene02 >/dev/null; done

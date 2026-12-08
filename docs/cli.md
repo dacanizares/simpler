@@ -47,6 +47,11 @@ Errors go to stderr as `video: <message>`.
 | `media info ID` | All fields as `key=value` |
 | `media relink ID PATH` | Point a media ID at a moved/renamed file (metadata is refreshed; blocks keep working) |
 | `media refresh ID` | Re-run ffprobe and update the technical sections |
+| `media replace ID PATH [--force]` | Use another file for the media (a better encode, for example). Blocks keep their times; refused when a block would end past the new file, unless `--force`. The old file is not touched |
+| `media rename ID NEW_ID` | Change the media ID: `media/NEW_ID.ini` (comments kept), blocks and workspace/preset players follow |
+| `media move ID PATH` | Move or rename the media file on disk and update `file=`. PATH is relative to the project (or absolute); a folder keeps the file name. Same disk only, never overwrites |
+| `media scan [DIR]` | Import every media file (video and audio extensions) under DIR, default the project folder, recursively; skips `cache/`, `export/`, `workspace/`, hidden entries and files already imported |
+| `media find-missing` | Relink each missing media to the one file with the same name inside the project folder (exit 3 when some stay missing) |
 | `media remove ID` | Delete the media INI (never the media file). Refused while blocks use it |
 | `media thumb ID [TIME] [OUT.png]` | Extract a frame (cached in `cache/thumbs/`); prints the PNG path |
 
@@ -66,6 +71,7 @@ Media IDs are derived from file names (`My Camera 01.MP4` → `my_camera_01`) an
 | Command | Description |
 |---|---|
 | `block create MEDIA ID START END [--name NAME]` | New block; times are source-media times |
+| `block replace ID NEW_ID` | Use block NEW_ID instead of ID in every compositor entry |
 | `block list` / `block info ID` | Show blocks and how many timeline entries use them |
 | `block rename ID NAME` | Change the display name |
 | `block duplicate ID NEW_ID` | Independent copy |

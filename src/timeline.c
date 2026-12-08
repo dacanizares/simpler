@@ -374,3 +374,24 @@ bool Timeline_BuildSegments(Project *project, const Timeline *timeline, Ffmpeg_S
     return true;
 }
 // < TIME
+
+// > REPLACE
+int Timeline_ReplaceBlock(Project *project, const char *old_id, const char *new_id)
+{
+    if (Block_Find(project, new_id) == NULL) { Error_Set("block '%s' not found", new_id); return -1; }
+    if (strcmp(old_id, new_id) == 0) return 0;
+    int changed = 0;
+    for (int t = 0; t < project->timeline_count; t++) {
+        Timeline *timeline = &project->timelines[t];
+        int in_timeline = 0;
+        for (int i = 0; i < timeline->entry_count; i++) {
+            if (strcmp(timeline->entries[i], old_id) != 0) continue;
+            Util_CopyString(timeline->entries[i], ID_LEN, new_id);
+            in_timeline++;
+        }
+        if (in_timeline > 0 && !Timeline_Save(project, timeline)) return -1;
+        changed += in_timeline;
+    }
+    return changed;
+}
+// < REPLACE

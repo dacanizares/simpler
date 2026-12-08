@@ -26,6 +26,11 @@ static const char *USAGE =
     "media tag ID TAG...                  apply tags to a media (the tags must exist)\n"
     "media untag ID TAG...                take tags off a media\n"
     "media relink ID PATH                 point a media ID at a new/moved file\n"
+    "media replace ID PATH [--force]      use another file (e.g. better quality); blocks must still fit\n"
+    "media rename ID NEW_ID               change the ID; blocks and players follow\n"
+    "media move ID PATH                   move/rename the file on disk (same disk, never overwrites)\n"
+    "media scan [DIR]                     import every media file under DIR (default: the project)\n"
+    "media find-missing                   relink missing files found by name inside the project\n"
     "media refresh ID                     re-read technical metadata with ffprobe\n"
     "media remove ID                      forget a media (the file is never deleted)\n"
     "media thumb ID [TIME] [OUT.png]      extract a thumbnail (cached in cache/)\n"
@@ -36,6 +41,7 @@ static const char *USAGE =
     "tag delete ID [--force]              --force also takes it off every media\n"
     "\n"
     "block create MEDIA ID START END [--name NAME]\n"
+    "block replace ID NEW_ID              use NEW_ID instead of ID in every compositor\n"
     "block list | info ID\n"
     "block rename ID NAME\n"
     "block duplicate ID NEW_ID\n"
@@ -237,7 +243,7 @@ static int CmdImport(Project *project, Args *args)
 
 static int CmdMedia(Project *project, Args *args)
 {
-    if (args->count < 1) return Usage("media list|info|tag|untag|relink|refresh|remove|thumb ...");
+    if (args->count < 1) return Usage("media list|info|tag|untag|relink|replace|rename|move|scan|find-missing|refresh|remove|thumb ...");
     const char *sub = args->items[0];
     char **rest = args->items + 1;
     int rest_count = args->count - 1;
@@ -280,6 +286,43 @@ static int CmdMedia(Project *project, Args *args)
         printf("relinked ");
         PrintMedia(Media_Find(project, rest[0]));
         return CLI_OK;
+    }
+    if (strcmp(sub, "replace") == 0) {
+        Args replace = { rest_count, rest };
+        bool force = TakeOption(&replace, "--force", false) != NULL;
+        if (HasUnknownOption(&replace) || replace.count != 2) return Usage("media replace ID PATH [--force]");
+        if (!Media_Replace(project, replace.items[0], replace.items[1], force)) return FailEngine();
+        printf("replaced ");
+        PrintMedia(Media_Find(project, replace.items[0]));
+        return CLI_OK;
+    }
+    if (strcmp(sub, "rename") == 0) {
+        if (rest_count != 2) return Usage("media rename ID NEW_ID");
+        if (!Media_Rename(project, rest[0], rest[1])) return FailEngine();
+        int players = Workspace_RenameSource(project, ESource_Media, rest[0], rest[1]);
+        printf("renamed media %s to %s (%d player file(s) updated)\n", rest[0], rest[1], players);
+        return CLI_OK;
+    }
+    if (strcmp(sub, "move") == 0) {
+        if (rest_count != 2) return Usage("media move ID PATH");
+        if (!Media_Move(project, rest[0], rest[1])) return FailEngine();
+        printf("moved ");
+        PrintMedia(Media_Find(project, rest[0]));
+        return CLI_OK;
+    }
+    if (strcmp(sub, "scan") == 0) {
+        if (rest_count > 1) return Usage("media scan [DIR]");
+        Media_ScanResult result;
+        if (!Media_Scan(project, rest_count == 1 ? rest[0] : NULL, &result)) return FailEngine();
+        printf("scan: %d imported, %d already in the library, %d unreadable\n", result.imported, result.known, result.failed);
+        return CLI_OK;
+    }
+    if (strcmp(sub, "find-missing") == 0) {
+        if (rest_count != 0) return Usage("media find-missing");
+        int still = 0;
+        int found = Media_FindMissing(project, &still);
+        printf("find-missing: %d relinked, %d still missing\n", found, still);
+        return still > 0 ? CLI_INVALID : CLI_OK;
     }
     if (strcmp(sub, "refresh") == 0) {
         if (rest_count != 1) return Usage("media refresh ID");
@@ -409,6 +452,13 @@ static int CmdBlock(Project *project, Args *args)
         if (!Block_Create(project, rest.items[0], rest.items[1], start, end, name)) return FailEngine();
         printf("created ");
         PrintBlock(project, Block_Find(project, rest.items[1]));
+        return CLI_OK;
+    }
+    if (strcmp(sub, "replace") == 0) {
+        if (rest.count != 2) return Usage("block replace ID NEW_ID");
+        int changed = Timeline_ReplaceBlock(project, rest.items[0], rest.items[1]);
+        if (changed < 0) return FailEngine();
+        printf("replaced %s by %s in %d compositor entr%s\n", rest.items[0], rest.items[1], changed, changed == 1 ? "y" : "ies");
         return CLI_OK;
     }
     if (strcmp(sub, "rename") == 0) {

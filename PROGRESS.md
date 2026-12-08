@@ -133,6 +133,13 @@ I/O = A/B, R repeat, M mute, [ ] speed, Ctrl+C copy frame info, 0 reset view, Ct
 - [x] MP3 (any file without video): import, blocks, export (black picture), player plays the sound
       and shows AUDIO ONLY with progress. Tests: `test_player` audio-only section, functional export.
 
+## Library maintenance
+
+- [x] `media scan` / **Import folder**: every media file under the project folder (recursive).
+- [x] `media rename` (blocks, players and presets follow), `media move` (file on disk, rename(2)
+      only), `media replace` (better file, blocks must fit), `media find-missing`,
+      `block replace` (every compositor use). GUI: 1 Media menu lists all media; inspector buttons.
+
 ## Possible follow-ups
 
 - UI scale (F7/F8) is one value for every monitor and is not saved; persist it in the workspace.

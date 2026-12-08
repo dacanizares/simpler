@@ -27,7 +27,9 @@ Commit and push every completed change (after `make test` passes), in small focu
 - The engine must not depend on raylib; CLI and GUI call the same engine functions.
 - Project files are the source of truth: save every change immediately with atomic writes, keep
   unknown keys and comments (use `Ini_LoadOrEmpty` + `Ini_Set`, never rewrite from scratch).
-- Never modify or delete media files; never silently drop project data.
+- Never modify the contents of media files or delete them; never silently drop project data.
+  The only file operation on media is `Media_Move` (`media move`, an explicit user action):
+  rename(2) on the same disk, never overwriting, never copy + delete.
 - Times are `int64_t` milliseconds. IDs follow `Util_IsValidId`.
 - Subprocesses: argv arrays via `Ffmpeg_Spawn`, paths as `file:<path>`, never a shell.
 - Engine functions return `bool` and set `Error_Set(...)`.
