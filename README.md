@@ -101,7 +101,13 @@ the monitor. **Window** opens more players and toggles panels and the Workspace 
 (monitors, layouts, desktop mode, presets). The arrangement is saved in `workspace/` and restored
 next time ([docs/workspace.md](docs/workspace.md)).
 
-- **Import**: 1 Media > Import video, or drop files on the window. Drop a folder to open it as a project.
+- **Import**: 1 Media > Import media (video or audio such as MP3), or drop files on the window;
+  **Import folder** adds every media file under the project folder. Drop a folder to open it as a
+  project. The 1 Media menu lists every media; the inspector can **Replace file** (a better encode;
+  blocks keep their times), **Rename id**, **Move / rename file** and **Reimport**; **Find missing**
+  relinks files moved inside the project.
+- **Windows** menu: every window front to back, a click brings it to the front; **Reorder and edit
+  windows...** opens the Windows manager (Front/Up/Down/Back and each window's properties).
 - **Players**: up to 10, each with its own source, volume, mute, speed and A/B repeat. Every video and
   block has **Play Active** (load into the active player, title marked `*`, and play) and
   **Play New** (open a new player and play), in its list row and in the inspector. Clicking a row
@@ -129,6 +135,11 @@ next time ([docs/workspace.md](docs/workspace.md)).
   `0` reset view, `Ctrl+N` new player.
 - **Docking**: drag a window onto the centre of a slot of its monitor's layout to dock it; a
   taken slot swaps. **Desktop mode** spans the editor over all used monitors.
+- **Tracks**: **+ Track** adds a track on top. Each track is a lane; the top one covers the ones
+  below where it has a picture, and every unmuted track is heard. Drop a block on a lane to place
+  it at that time, drag clips in time or to another lane, `Del` removes the selected clip. The
+  compositor inspector lists the tracks: **Up/Down** (priority), **Mute**, **Vol-/+**, **Place**
+  (selected block at the playhead), **Del** (empty track). The compositor's player plays all tracks.
 - **Export**: Export > Export (`Ctrl+E`); progress and Cancel are in the status bar.
 - **Zoom**: `Ctrl`+wheel or `+`/`-`; wheel scrolls; **Fit** shows the whole compositor. Zoom and
   scroll are saved.
@@ -155,8 +166,9 @@ creates a new block, so other uses do not change; editing a block in the inspect
 
 ## Scope
 
-One sequential audiovisual track without gaps. Not included (yet): multiple tracks, separate
-audio tracks, transitions, effects, titles, keyframes, undo (use Git: the project is plain text).
+A main sequence plus layered tracks with freely placed clips (video, or audio only such as MP3
+music). Not included (yet): transitions, effects, titles, keyframes, picture-in-picture sizing,
+undo (use Git: the project is plain text).
 
 ## License
 

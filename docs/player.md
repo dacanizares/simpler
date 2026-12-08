@@ -27,6 +27,13 @@ shows "audio only"). Blocks can be cut from them and used in compositors; export
 while they play. A player on an audio-only source plays its sound on the audio clock (A/B repeat,
 speed and volume work as usual) and shows **AUDIO ONLY** with a progress bar instead of a picture.
 
+## Compositors with tracks
+
+A player on a compositor with several tracks plays every track: the main track in the player
+itself and each other track in a player of its own that follows it (play, pause, seeks, speed,
+volume times the track volume, mute). The picture is drawn bottom track first, each track only
+where it has a clip with a picture, as in the export.
+
 ## Modes
 
 The title-bar button switches between:

@@ -81,6 +81,17 @@ bool Source_Build(Project *project, ESource type, const char *id, Source_Info *o
     } else if (type == ESource_Timeline) {
         Timeline *timeline = Timeline_Find(project, id);
         if (timeline == NULL) { Error_Set("unknown timeline '%s'", id); return false; }
+        if (timeline->track_count > 1) {
+            // Layered: the main track, padded with a gap to the length of the longest track (the
+            // GUI plays the other tracks in players of their own, kept in sync with this one).
+            int main_track = Timeline_MainTrack(timeline);
+            if (!Timeline_TrackSegments(project, timeline, main_track, Timeline_Duration(project, timeline), false, &out->segments, &out->count)) return false;
+            out->width  = timeline->export.width;
+            out->height = timeline->export.height;
+            Util_CopyString(out->fps, sizeof(out->fps), timeline->export.fps);
+            for (int i = 0; i < out->count; i++) out->duration_ms += out->segments[i].end_ms - out->segments[i].start_ms;
+            return true;
+        }
         out->segments = calloc((size_t)(timeline->entry_count > 0 ? timeline->entry_count : 1), sizeof(Ffmpeg_Segment));
         for (int i = 0; i < timeline->entry_count; i++) {
             Block *block = Block_Find(project, timeline->entries[i]);

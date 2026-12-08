@@ -72,6 +72,8 @@ typedef enum {
     EDrag_TrimEnd,
     EDrag_LibraryPending,
     EDrag_LibraryBlock,     // Dragging a block from the library into the timeline
+    EDrag_ClipPending,      // Pressed on a clip of a layered track
+    EDrag_Clip,             // Moving that clip (in time, or to another track)
     EDrag_Playhead
 } EDrag;
 
@@ -106,6 +108,8 @@ typedef enum {
     EAction_ZoomIn,
     EAction_ZoomOut,
     EAction_ZoomFit,
+    EAction_AddTrack,
+    EAction_PlaceOnTrack,       // action_arg: track id; the selected block goes there at the playhead
     EAction_NewPlayer,
     EAction_DuplicatePlayer,
     EAction_ToggleWindow,       // action_arg: library, inspector, timeline, panel, manager
@@ -155,6 +159,11 @@ typedef struct {
     // Player windows
     Player      *player;
     Texture2D   texture;
+    // Layered compositor: one player per track other than main (NULL at main's index), kept in
+    // sync with `player`, which plays the main track.
+    Player      *layers[TIMELINE_MAX_TRACKS];
+    Texture2D   layer_textures[TIMELINE_MAX_TRACKS];
+    int         layer_count;        // Tracks of the timeline when the layers were built (0 = none)
     int         image_w;            // Source picture size (1:1 zoom, crop)
     int         image_h;
     bool        source_dirty;       // Rebuild the segments after project edits
@@ -220,6 +229,9 @@ typedef struct {
     int         drag_entry;
     Vector2     drag_start;
     char        drag_block[ID_LEN];
+    char        clip_track[ID_LEN];         // Selected clip of a layered track ("" = none)...
+    int         clip_index;                 // ...and its index in that track
+    int64_t     clip_grab_ms;               // Where the clip was grabbed, from its start
     int64_t     drag_delta_ms;
 
     // Inspector fields
@@ -631,6 +643,107 @@ static void Win_SetZ(Editor_Win *win, int pos)
 }
 // < WINDOWS
 
+static void UploadPlayerFrame(Player *player, Texture2D *texture)
+{
+    int width = 0, height = 0;
+    const unsigned char *pixels = Player_Frame(player, &width, &height, NULL);
+    if (pixels == NULL) return;
+    bool size_changed = texture->id == 0 || texture->width != width || texture->height != height;
+    if (size_changed) {
+        if (texture->id != 0) UnloadTexture(*texture);
+        Image image = { .data = (void *)pixels, .width = width, .height = height, .mipmaps = 1, .format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 };
+        *texture = LoadTextureFromImage(image);
+        SetTextureFilter(*texture, TEXTURE_FILTER_BILINEAR);
+    } else {
+        UpdateTexture(*texture, pixels);
+    }
+}
+
+static void UploadFrame(Editor_Win *win)
+{
+    UploadPlayerFrame(win->player, &win->texture);
+}
+
+// > TRACK LAYERS
+static void PlayerWin_ClearLayers(Editor_Win *win)
+{
+    for (int t = 0; t < TIMELINE_MAX_TRACKS; t++) {
+        if (win->layers[t] != NULL) Player_Destroy(win->layers[t]);
+        if (win->layer_textures[t].id != 0) UnloadTexture(win->layer_textures[t]);
+        win->layers[t] = NULL;
+        win->layer_textures[t] = (Texture2D){ 0 };
+    }
+    win->layer_count = 0;
+}
+
+// The timeline a player shows, when it has tracks besides main.
+static Timeline *LayeredTimeline(const Ws_Player *p)
+{
+    if (p->source_type != ESource_Timeline) return NULL;
+    Timeline *timeline = Timeline_Find(&ED.project, p->source);
+    return timeline != NULL && timeline->track_count > 1 ? timeline : NULL;
+}
+
+static void PlayerWin_BuildLayers(Editor_Win *win, const Ws_Player *p, Player_Config config)
+{
+    PlayerWin_ClearLayers(win);
+    Timeline *timeline = LayeredTimeline(p);
+    if (timeline == NULL) return;
+    int64_t total = Timeline_Duration(&ED.project, timeline);
+    for (int t = 0; t < timeline->track_count; t++) {
+        if (strcmp(timeline->tracks[t].id, TIMELINE_MAIN_TRACK) == 0) continue;
+        Ffmpeg_Segment *segments = NULL;
+        int count = 0;
+        if (!Timeline_TrackSegments(&ED.project, timeline, t, total, false, &segments, &count) || count == 0) { free(segments); continue; }
+        win->layers[t] = Player_Create();
+        Player_SetSource(win->layers[t], segments, count, config);
+        free(segments);
+    }
+    win->layer_count = timeline->track_count;
+}
+
+// Keeps every track player on the main player's clock: play/pause, speed, volume (track x
+// player), and a seek when one drifts more than 150 ms (or shows another frame while paused).
+static void PlayerWin_SyncLayers(Editor_Win *win)
+{
+    Ws_Window *state = Win_State(win);
+    Timeline *timeline = state != NULL ? LayeredTimeline(&state->player) : NULL;
+    if (win->layer_count == 0 || timeline == NULL || timeline->track_count != win->layer_count) return;
+    const Ws_Player *p = &state->player;
+    bool playing = Player_IsPlaying(win->player);
+    int64_t position = Player_Position(win->player);
+    for (int t = 0; t < win->layer_count; t++) {
+        Player *layer = win->layers[t];
+        if (layer == NULL) continue;
+        const Timeline_Track *track = &timeline->tracks[t];
+        Player_SetSpeed(layer, p->speed > 0 ? p->speed : 1.0);
+        Player_SetVolume(layer, ClampFloat(track->volume * p->volume, 0, 2));
+        Player_SetMuted(layer, p->muted || track->muted);
+        int64_t drift = Player_Position(layer) - position;
+        if (drift < 0) drift = -drift;
+        if (playing) {
+            if (drift > 150) Player_Seek(layer, position);
+            if (!Player_IsPlaying(layer) && position < Player_Duration(layer)) Player_Play(layer);
+        } else {
+            if (Player_IsPlaying(layer)) Player_Pause(layer);
+            if (drift > (int64_t)Player_FrameMs(win->player)) Player_Seek(layer, position);
+        }
+        if (Player_Update(layer)) UploadPlayerFrame(layer, &win->layer_textures[t]);
+    }
+}
+
+// Whether track `t` shows a picture at `time_ms` (a clip of a media with video).
+static bool TrackShowsPicture(const Timeline *timeline, int t, int64_t time_ms)
+{
+    int clip = Timeline_TrackClipAt(&ED.project, timeline, t, time_ms);
+    if (clip < 0) return false;
+    const char *block_id = strcmp(timeline->tracks[t].id, TIMELINE_MAIN_TRACK) == 0 ? timeline->entries[clip] : timeline->tracks[t].clips[clip].block;
+    Block *block = Block_Find(&ED.project, block_id);
+    Media *media = block != NULL ? Media_Find(&ED.project, block->media_id) : NULL;
+    return media != NULL && media->has_video && !media->missing;
+}
+// < TRACK LAYERS
+
 // > PLAYERS
 static void FitPreviewSize(int source_w, int source_h, int *out_w, int *out_h)
 {
@@ -655,6 +768,7 @@ static void PlayerWin_Apply(Editor_Win *win, int64_t seek_ms, bool play)
     win->source_dirty = false;
     Source_Info info;
     if (p->source_type == ESource_None || !Source_Build(&ED.project, p->source_type, p->source, &info)) {
+        PlayerWin_ClearLayers(win);
         Player_Clear(win->player);
         UpdateTitle(win);
         return;
@@ -663,6 +777,7 @@ static void PlayerWin_Apply(Editor_Win *win, int64_t seek_ms, bool play)
     FitPreviewSize(info.width, info.height, &config.width, &config.height);
     if (config.fps <= 0 || config.fps > 60) config.fps = 30;
     Player_SetSource(win->player, info.segments, info.count, config);
+    PlayerWin_BuildLayers(win, p, config);
     win->image_w = info.width > 0 ? info.width : config.width;
     win->image_h = info.height > 0 ? info.height : config.height;
     Source_Free(&info);
@@ -693,21 +808,6 @@ static void PlayerWin_SetSource(Editor_Win *win, ESource type, const char *id, i
     MarkWorkspaceDirty();
 }
 
-static void UploadFrame(Editor_Win *win)
-{
-    int width = 0, height = 0;
-    const unsigned char *pixels = Player_Frame(win->player, &width, &height, NULL);
-    if (pixels == NULL) return;
-    bool size_changed = win->texture.id == 0 || win->texture.width != width || win->texture.height != height;
-    if (size_changed) {
-        if (win->texture.id != 0) UnloadTexture(win->texture);
-        Image image = { .data = (void *)pixels, .width = width, .height = height, .mipmaps = 1, .format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 };
-        win->texture = LoadTextureFromImage(image);
-        SetTextureFilter(win->texture, TEXTURE_FILTER_BILINEAR);
-    } else {
-        UpdateTexture(win->texture, pixels);
-    }
-}
 
 // A/B: A is the shown frame's start, B the end of the shown frame (B is exclusive), so marking
 // the same frame twice selects exactly that frame.
@@ -940,6 +1040,7 @@ static Editor_Win *OpenEditorWin(const char *id)
 
 static void ReleaseEditorWin(Editor_Win *win)
 {
+    PlayerWin_ClearLayers(win);
     if (win->player != NULL) Player_Destroy(win->player);
     if (win->texture.id != 0) UnloadTexture(win->texture);
     if (GUI_GetWindow(win->win_id) != NULL) GUI_RemoveWindow(win->win_id);
@@ -1473,6 +1574,7 @@ static void UpdatePlayers(void)
         }
         Player_SetMixGain(win->player, gain);
         if (Player_Update(win->player)) UploadFrame(win);
+        PlayerWin_SyncLayers(win);
     }
     ED.mix_gain = gain;
 }
@@ -1704,6 +1806,7 @@ static void SelectEntry(int index)
 {
     Timeline *timeline = CurrentTimeline();
     ED.selected_entry = index;
+    ED.clip_track[0]  = '\0';
     if (timeline != NULL && index >= 0 && index < timeline->entry_count) {
         Util_CopyString(ED.selected_block, sizeof(ED.selected_block), timeline->entries[index]);
         Block *block = SelectedBlock();
@@ -1728,6 +1831,14 @@ static void ActionSplit(void)
 static void ActionRemoveEntry(void)
 {
     Timeline *timeline = CurrentTimeline();
+    if (timeline != NULL && ED.clip_track[0]) {
+        char track[ID_LEN];
+        Util_CopyString(track, sizeof(track), ED.clip_track);
+        ED.clip_track[0] = '\0';
+        if (Timeline_RemoveClip(&ED.project, timeline, track, ED.clip_index)) { AfterEdit(); SetStatus(false, "Removed the clip from track '%s' (the block is kept)", track); }
+        else SetStatus(true, "%s", Error_Get());
+        return;
+    }
     if (timeline == NULL || ED.selected_entry < 0) { SetStatus(true, "Select a clip in the compositor first"); return; }
     char removed[ID_LEN];
     Util_CopyString(removed, sizeof(removed), timeline->entries[ED.selected_entry]);
@@ -1917,6 +2028,24 @@ static void RunAction(EAction action, Rectangle timeline_area)
     case EAction_Quit:              ED.quit = true; break;
     case EAction_Split:             ActionSplit(); break;
     case EAction_RemoveEntry:       ActionRemoveEntry(); break;
+    case EAction_AddTrack:
+        if (timeline == NULL) break;
+        if (Timeline_AddTrack(&ED.project, timeline, NULL, NULL)) { AfterEdit(); SetStatus(false, "Added track '%s' on top of '%s'", timeline->tracks[0].id, timeline->id); }
+        else SetStatus(true, "%s", Error_Get());
+        break;
+    case EAction_PlaceOnTrack: {
+        Block *block = SelectedBlock();
+        if (timeline == NULL || block == NULL) { SetStatus(true, "Select a block first (library or compositor)"); break; }
+        char block_id[ID_LEN];
+        Util_CopyString(block_id, sizeof(block_id), block->id);
+        int index = Timeline_AddClip(&ED.project, timeline, ED.action_arg, block_id, ED.playhead_ms);
+        if (index < 0) { SetStatus(true, "%s", Error_Get()); break; }
+        AfterEdit();
+        Util_CopyString(ED.clip_track, sizeof(ED.clip_track), ED.action_arg);
+        ED.clip_index = index;
+        SetStatus(false, "Placed '%s' on track '%s' at the playhead", block_id, ED.action_arg);
+        break;
+    }
     case EAction_DuplicateEntry:    ActionDuplicateEntry(); break;
     case EAction_AddBlock:          ActionAddBlock(); break;
     case EAction_ChangePasskey:     OpenPrompt(EPrompt_PasskeyOld, "Current passkey:", ""); break;
@@ -2679,7 +2808,19 @@ static void PlayerWin_Screen(Editor_Win *win, Ws_Player *p, Rectangle screen)
     if (win->crop_mode) view.crop_enabled = false;     // Show the whole picture while cropping
     float image_w = (float)(win->image_w > 0 ? win->image_w : 16);
     float image_h = (float)(win->image_h > 0 ? win->image_h : 9);
-    if (win->texture.id != 0 && Player_HasSource(win->player)) {
+    Timeline *layered = win->layer_count > 0 ? LayeredTimeline(p) : NULL;
+    if (layered != NULL && layered->track_count == win->layer_count) {
+        // Bottom track first; each track draws only where it has a clip with a picture.
+        int64_t at = Player_Position(win->player);
+        for (int t = win->layer_count - 1; t >= 0; t--) {
+            Texture2D texture = win->layers[t] != NULL ? win->layer_textures[t] : win->texture;
+            View_Rect src, dst;
+            if (texture.id == 0 || !TrackShowsPicture(layered, t, at)) continue;
+            if (View_Compute(&view, ToView(screen), (float)texture.width, (float)texture.height, image_w, image_h, &src, &dst)) {
+                DrawTexturePro(texture, FromView(src), FromView(dst), (Vector2){ 0, 0 }, 0, WHITE);
+            }
+        }
+    } else if (win->texture.id != 0 && Player_HasSource(win->player)) {
         View_Rect src, dst;
         if (View_Compute(&view, ToView(screen), (float)win->texture.width, (float)win->texture.height, image_w, image_h, &src, &dst)) {
             DrawTexturePro(win->texture, FromView(src), FromView(dst), (Vector2){ 0, 0 }, 0, WHITE);
@@ -3084,6 +3225,49 @@ static void DrawMediaInspector(Rectangle area)
     }
 }
 
+// Tracks of the compositor in priority order (1 = top): Up / Down change the priority, Mute,
+// Vol -/+, Place puts the selected block on that track at the playhead, Del removes an empty track.
+static void DrawTrackList(Rectangle area, Timeline *timeline)
+{
+    GUI_ThemeColors colors = Colors();
+    TakeTop(&area, 6);
+    Rectangle header = TakeTop(&area, RowHeight());
+    Label("TRACKS (1 = on top)", (Vector2){ header.x + 4, header.y + 2 * Scale() }, colors.tx_color_1, 0.7f);
+    if (AtButton(TakeRight(&header, header.width * 0.35f), "+ Track", EGUI_ThemeColor_Green)) ED.action = EAction_AddTrack;
+    for (int t = 0; t < timeline->track_count && area.height >= RowHeight(); t++) {
+        Timeline_Track track = timeline->tracks[t];
+        bool main = strcmp(track.id, TIMELINE_MAIN_TRACK) == 0;
+        Rectangle row = TakeTop(&area, RowHeight());
+        float cell = row.width / 9.0f;
+        Label(TextFormat("%d %s  %.0f%%", t + 1, track.name, (double)track.volume * 100), (Vector2){ row.x + 4, row.y + 2 * Scale() },
+              main ? SKYBLUE : colors.tx_color_0, 0.65f);
+        TakeLeft(&row, cell * 3);
+        bool changed = false, ok = true;
+        if (AtButton(Inset(TakeLeft(&row, cell), 1), "Up", EGUI_ThemeColor_Gray) && t > 0) { ok = Timeline_MoveTrack(&ED.project, timeline, track.id, t - 1); changed = true; }
+        if (AtButton(Inset(TakeLeft(&row, cell), 1), "Down", EGUI_ThemeColor_Gray) && t < timeline->track_count - 1) { ok = Timeline_MoveTrack(&ED.project, timeline, track.id, t + 1); changed = true; }
+        if (AtButton(Inset(TakeLeft(&row, cell), 1), track.muted ? "Muted" : "Mute", track.muted ? EGUI_ThemeColor_Red : EGUI_ThemeColor_Gray)) {
+            ok = Timeline_SetTrack(&ED.project, timeline, track.id, track.name, track.volume, !track.muted); changed = true;
+        }
+        if (AtButton(Inset(TakeLeft(&row, cell), 1), "Vol-", EGUI_ThemeColor_Gray)) {
+            ok = Timeline_SetTrack(&ED.project, timeline, track.id, track.name, ClampFloat(track.volume - 0.1f, 0, 2), track.muted); changed = true;
+        }
+        if (AtButton(Inset(TakeLeft(&row, cell), 1), "Vol+", EGUI_ThemeColor_Gray)) {
+            ok = Timeline_SetTrack(&ED.project, timeline, track.id, track.name, ClampFloat(track.volume + 0.1f, 0, 2), track.muted); changed = true;
+        }
+        if (!main && AtButton(Inset(TakeLeft(&row, cell), 1), "Place", EGUI_ThemeColor_Abstractica)) {
+            ED.action = EAction_PlaceOnTrack;
+            Util_CopyString(ED.action_arg, sizeof(ED.action_arg), track.id);
+        }
+        if (!main && AtButton(Inset(row, 1), "Del", EGUI_ThemeColor_Red)) {
+            ok = Timeline_RemoveTrack(&ED.project, timeline, track.id, false); changed = true;
+        }
+        if (changed) {
+            if (ok) AfterEdit(); else SetStatus(true, "%s", Error_Get());
+            break;          // The track array changed: draw the rest next frame
+        }
+    }
+}
+
 static void DrawTimelineInspector(Rectangle area)
 {
     GUI_ThemeColors colors = Colors();
@@ -3127,6 +3311,7 @@ static void DrawTimelineInspector(Rectangle area)
         }
     }
     if (InspectorButton(&area, "Export...", EGUI_ThemeColor_Abstractica)) ED.action = EAction_Export;
+    DrawTrackList(area, timeline);
     if (InspectorButton(&area, "New compositor...", EGUI_ThemeColor_Gray)) ED.action = EAction_NewTimeline;
 }
 
@@ -3170,10 +3355,11 @@ static void DrawToolbar(Rectangle bar)
     if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Zoom -", NULL))    ED.action = EAction_ZoomOut;
     if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Zoom +", NULL))    ED.action = EAction_ZoomIn;
     if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Fit", NULL))       ED.action = EAction_ZoomFit;
+    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "+ Track", NULL))   ED.action = EAction_AddTrack;
     Timeline *timeline = CurrentTimeline();
     if (timeline != NULL) {
         const char *text = TextFormat("Compositor: %s  \"%s\"", timeline->id, timeline->name);
-        float buttons_end = bar.x + 6 * 170 * Scale();
+        float buttons_end = bar.x + 7 * 170 * Scale();
         if (bar.x + bar.width - LabelWidth(text, 0.8f) - 12 > buttons_end) Label(text, (Vector2){ bar.x + bar.width - LabelWidth(text, 0.8f) - 12, bar.y + 2 }, SKYBLUE, 0.8f);
     }
 }
@@ -3282,6 +3468,126 @@ static void SeekTimeline(int64_t ms)
     else Player_Seek(player->player, ms);
 }
 
+// > TRACK LANES
+static Rectangle LaneRect(Rectangle lanes, int count, int index)
+{
+    float height = lanes.height / (float)(count > 0 ? count : 1);
+    return (Rectangle){ lanes.x, lanes.y + height * (float)index, lanes.width, height - 2 };
+}
+
+static int LaneAt(Rectangle lanes, int count, float y)
+{
+    if (y < lanes.y || y >= lanes.y + lanes.height || count <= 0) return -1;
+    int index = (int)((y - lanes.y) / (lanes.height / (float)count));
+    return index < count ? index : count - 1;
+}
+
+// Clips of the layered tracks: click selects (and seeks), drag moves in time or to another
+// track, Delete removes (ActionRemoveEntry). The main track's lane only gets its label here.
+static void DrawTrackLanes(Rectangle lanes, Timeline *timeline, int main_track, int64_t total)
+{
+    GUI_ThemeColors colors = Colors();
+    Vector2 mouse = GetMousePosition();
+    bool over = WindowPointer(lanes);
+    bool pressed = over && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && ED.drag == EDrag_None;
+    bool released = IsMouseButtonReleased(MOUSE_BUTTON_LEFT);
+    int target_lane = LaneAt(lanes, timeline->track_count, mouse.y);
+    int64_t target_start = XToTime(lanes, mouse.x) - ED.clip_grab_ms;
+    if (target_start < 0) target_start = 0;
+    bool hit_clip = false;
+
+    for (int t = 0; t < timeline->track_count; t++) {
+        Timeline_Track *track = &timeline->tracks[t];
+        Rectangle lane = LaneRect(lanes, timeline->track_count, t);
+        if (t != main_track) {
+            DrawRectangleRec(lane, ColorAlpha(BLACK, track->muted ? 0.35f : 0.15f));
+            for (int c = 0; c < track->clip_count; c++) {
+                Timeline_Clip *clip = &track->clips[c];
+                Block *block = Block_Find(&ED.project, clip->block);
+                int64_t end = Timeline_ClipEnd(&ED.project, clip);
+                Rectangle shape = { TimeToX(lanes, clip->start_ms), lane.y, FloatMax(4, (float)(end - clip->start_ms) * ED.px_per_ms - 1), lane.height };
+                Media *media = block != NULL ? Media_Find(&ED.project, block->media_id) : NULL;
+                Color base = block == NULL ? MAROON : media != NULL && !media->has_video ? ColorBrightness(MediaColor(block->media_id), -0.4f) : MediaColor(block->media_id);
+                DrawRectangleRec(shape, base);
+                BeginScissorModeRect(RectIntersection(shape, lanes));
+                Label(TextFormat("%s%s", clip->block, media != NULL && !media->has_video ? "  (audio)" : ""), (Vector2){ shape.x + 3, shape.y }, WHITE, 0.65f);
+                EndScissorMode();
+                BeginScissorModeRect((Rectangle){ lanes.x, lanes.y, lanes.width, lanes.height });
+                bool selected = strcmp(ED.clip_track, track->id) == 0 && ED.clip_index == c;
+                DrawRectangleLinesEx(shape, selected ? 3 : 1, selected ? GOLD : ColorAlpha(BLACK, 0.6f));
+                if (pressed && CheckCollisionPointRec(mouse, shape)) {
+                    hit_clip = true;
+                    ED.selected_entry = -1;
+                    Util_CopyString(ED.clip_track, sizeof(ED.clip_track), track->id);
+                    ED.clip_index   = c;
+                    ED.clip_grab_ms = XToTime(lanes, mouse.x) - clip->start_ms;
+                    ED.drag_start   = mouse;
+                    ED.drag         = EDrag_ClipPending;
+                    if (block != NULL) {
+                        Util_CopyString(ED.selected_block, sizeof(ED.selected_block), block->id);
+                        Util_CopyString(ED.selected_media, sizeof(ED.selected_media), block->media_id);
+                        ED.inspector = EInspector_Block;
+                    }
+                    SeekTimeline(XToTime(lanes, mouse.x));
+                }
+            }
+        }
+        // Label: priority number, name, mute.
+        const char *label = TextFormat("%d %s%s", t + 1, track->name, track->muted ? " (muted)" : "");
+        Rectangle tag = { lane.x + 2, lane.y + lane.height - 16 * Scale(), LabelWidth(label, 0.6f) + 8, 15 * Scale() };
+        DrawRectangleRec(tag, ColorAlpha(colors.bg_color_2, 0.85f));
+        Label(label, (Vector2){ tag.x + 4, tag.y }, t == main_track ? SKYBLUE : colors.tx_color_0, 0.6f);
+    }
+
+    // Pressing an empty part of a track lane seeks and clears the clip selection.
+    bool on_other_lane = target_lane >= 0 && target_lane != main_track;
+    if (pressed && !hit_clip && on_other_lane) {
+        ED.clip_track[0] = '\0';
+        int64_t at = XToTime(lanes, mouse.x);
+        SeekTimeline(at < total ? at : total);
+    }
+
+    int source = Timeline_FindTrack(timeline, ED.clip_track);
+    if (ED.drag == EDrag_ClipPending) {
+        if (Vector2Distance(mouse, ED.drag_start) > EDITOR_DRAG_THRESHOLD) ED.drag = EDrag_Clip;
+        if (released) ED.drag = EDrag_None;
+    } else if (ED.drag == EDrag_Clip && source >= 0 && ED.clip_index < timeline->tracks[source].clip_count) {
+        Timeline_Clip moving = timeline->tracks[source].clips[ED.clip_index];
+        bool valid_lane = on_other_lane;
+        Rectangle ghost_lane = LaneRect(lanes, timeline->track_count, valid_lane ? target_lane : source);
+        int64_t length = Timeline_ClipEnd(&ED.project, &moving) - moving.start_ms;
+        Rectangle ghost = { TimeToX(lanes, target_start), ghost_lane.y, FloatMax(4, (float)length * ED.px_per_ms), ghost_lane.height };
+        DrawRectangleLinesEx(ghost, 2, valid_lane ? GOLD : RED);
+        if (released) {
+            ED.drag = EDrag_None;
+            char from[ID_LEN], to[ID_LEN];
+            Util_CopyString(from, sizeof(from), timeline->tracks[source].id);
+            Util_CopyString(to, sizeof(to), valid_lane ? timeline->tracks[target_lane].id : from);
+            bool ok;
+            int index = ED.clip_index;
+            if (strcmp(from, to) == 0) {
+                ok = Timeline_MoveClip(&ED.project, timeline, from, index, target_start);
+                if (ok) index = Timeline_TrackClipAt(&ED.project, timeline, source, target_start);
+            } else {
+                // Another track: placed there first, removed here only when that worked.
+                index = Timeline_AddClip(&ED.project, timeline, to, moving.block, target_start);
+                ok = index >= 0 && Timeline_RemoveClip(&ED.project, timeline, from, ED.clip_index);
+            }
+            if (ok) {
+                AfterEdit();
+                Util_CopyString(ED.clip_track, sizeof(ED.clip_track), to);
+                ED.clip_index = index;
+                SetStatus(false, "Moved '%s' to %s at %.2f s", moving.block, to, (double)target_start / 1000.0);
+            } else {
+                SetStatus(true, "%s", Error_Get());
+            }
+        }
+    } else if (ED.drag == EDrag_Clip) {
+        ED.drag = EDrag_None;
+    }
+}
+// < TRACK LANES
+
 static void DrawTimeline(Rectangle area)
 {
     GUI_ThemeColors colors = Colors();
@@ -3293,6 +3599,13 @@ static void DrawTimeline(Rectangle area)
     Rectangle ruler = TakeTop(&area, 18 * Scale());
     Rectangle scrollbar = TakeBottom(&area, 10 * Scale());
     Rectangle track = Inset(area, 4);
+    // Layered timelines: one lane per track in priority order (top covers the others). The main
+    // sequence keeps the editing below in its own lane; DrawTrackLanes handles the other tracks.
+    Rectangle lanes = track;
+    int main_track = Timeline_MainTrack(timeline);
+    bool layered = timeline->track_count > 1 && main_track >= 0;
+    if (layered) track = LaneRect(lanes, timeline->track_count, main_track);
+    Rectangle clip_area = { track.x, ruler.y, track.width, lanes.y + lanes.height - ruler.y };
     if (timeline->entry_count == 0) {
         ListHint(track, "Last step: drag blocks here (or select one and press Add to compositor).",
                  "Then Export > Export... to render the video.");
@@ -3308,7 +3621,8 @@ static void DrawTimeline(Rectangle area)
     ED.timeline_area = track;
     Vector2 mouse = GetMousePosition();
     bool over_ruler = WindowPointer(ruler);
-    bool over_track = WindowPointer((Rectangle){ track.x, ruler.y, track.width, track.y + track.height - ruler.y });
+    bool over_lanes = WindowPointer(clip_area);
+    bool over_track = layered ? WindowPointer(track) : over_lanes;
 
     // A/B of the timeline's player are the timeline marks.
     Editor_Win *player = TimelineWindowPlayer(false);
@@ -3318,7 +3632,7 @@ static void DrawTimeline(Rectangle area)
 
     // Wheel: scroll; Ctrl+wheel: zoom around the mouse.
     float wheel = GetMouseWheelMove();
-    if (over_track && wheel != 0) {
+    if (over_lanes && wheel != 0) {
         bool ctrl = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
         if (ctrl) ZoomAround(wheel > 0 ? 1.25f : 0.8f, mouse.x, track);
         else      ED.scroll_ms -= wheel * 80.0f / ED.px_per_ms;
@@ -3332,7 +3646,7 @@ static void DrawTimeline(Rectangle area)
     if (over_ruler && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) ED.drag = EDrag_Playhead;
 
     // Entries
-    BeginScissorModeRect((Rectangle){ track.x, ruler.y, track.width, track.height + ruler.height });
+    BeginScissorModeRect(clip_area);
     int64_t start = 0;
     int hovered_entry = -1;
     bool hover_start_edge = false, hover_end_edge = false;
@@ -3369,7 +3683,7 @@ static void DrawTimeline(Rectangle area)
                     BeginScissorModeRect(RectIntersection(shape, track));
                     GUI_Image(*texture, (Rectangle){ shape.x + 3, shape.y + label_h, thumb_h * 16.0f / 9.0f, thumb_h });
                     EndScissorMode();
-                    BeginScissorModeRect((Rectangle){ track.x, ruler.y, track.width, track.height + ruler.height });
+                    BeginScissorModeRect(clip_area);
                 }
             }
             float text_x = shape.x + 3;
@@ -3379,7 +3693,7 @@ static void DrawTimeline(Rectangle area)
             FormatShort(length, sizeof(length), duration);
             Label(TextFormat("%s  %s", block->id, length), (Vector2){ text_x, shape.y + 18 * Scale() }, ColorAlpha(WHITE, 0.75f), 0.6f);
             EndScissorMode();
-            BeginScissorModeRect((Rectangle){ track.x, ruler.y, track.width, track.height + ruler.height });
+            BeginScissorModeRect(clip_area);
             DrawRectangleLinesEx(shape, selected ? 3 : 1, selected ? GOLD : ColorAlpha(BLACK, 0.6f));
         }
         if (over_track && CheckCollisionPointRec(mouse, shape)) {
@@ -3388,6 +3702,11 @@ static void DrawTimeline(Rectangle area)
             hover_end_edge   = shape.x + shape.width - mouse.x <= EDITOR_TRIM_HANDLE;
         }
         start += duration;
+    }
+
+    if (layered) {
+        DrawTrackLanes(lanes, timeline, main_track, total);
+        BeginScissorModeRect(clip_area);
     }
 
     // Drop marker for reorder / library drops
@@ -3407,13 +3726,13 @@ static void DrawTimeline(Rectangle area)
             DrawRectangleRec((Rectangle){ x0, ruler.y, x1 - x0, ruler.height }, ColorAlpha(GOLD, 0.45f));
             DrawRectangleRec((Rectangle){ x0, track.y, x1 - x0, track.height }, ColorAlpha(GOLD, 0.18f));
         }
-        if (mark_a >= 0) DrawRectangleRec((Rectangle){ x0 - 1, ruler.y, 2, track.y + track.height - ruler.y }, GOLD);
-        if (mark_b >= 0) DrawRectangleRec((Rectangle){ x1 - 1, ruler.y, 2, track.y + track.height - ruler.y }, GOLD);
+        if (mark_a >= 0) DrawRectangleRec((Rectangle){ x0 - 1, ruler.y, 2, lanes.y + lanes.height - ruler.y }, GOLD);
+        if (mark_b >= 0) DrawRectangleRec((Rectangle){ x1 - 1, ruler.y, 2, lanes.y + lanes.height - ruler.y }, GOLD);
     }
 
     // Playhead
     float playhead_x = TimeToX(track, ED.playhead_ms);
-    DrawRectangleRec((Rectangle){ playhead_x - 1, ruler.y, 2, track.y + track.height - ruler.y }, player_state != NULL ? RED : ColorAlpha(RED, 0.4f));
+    DrawRectangleRec((Rectangle){ playhead_x - 1, ruler.y, 2, lanes.y + lanes.height - ruler.y }, player_state != NULL ? RED : ColorAlpha(RED, 0.4f));
     DrawTriangle((Vector2){ playhead_x - 6, ruler.y }, (Vector2){ playhead_x, ruler.y + 8 }, (Vector2){ playhead_x + 6, ruler.y }, RED);
     EndScissorMode();
 
@@ -3494,11 +3813,25 @@ static void DrawTimeline(Rectangle area)
     case EDrag_LibraryBlock:
         if (released) {
             ED.drag = EDrag_None;
+            // On another track's lane the block is placed exactly where it was dropped.
+            int lane = layered && WindowPointer(lanes) ? LaneAt(lanes, timeline->track_count, mouse.y) : -1;
+            if (lane >= 0 && lane != main_track) {
+                char track_id[ID_LEN];
+                Util_CopyString(track_id, sizeof(track_id), timeline->tracks[lane].id);
+                int index = Timeline_AddClip(&ED.project, timeline, track_id, ED.drag_block, XToTime(track, mouse.x));
+                if (index >= 0) { AfterEdit(); Util_CopyString(ED.clip_track, sizeof(ED.clip_track), track_id); ED.clip_index = index; SetStatus(false, "Placed '%s' on track '%s'", ED.drag_block, track_id); }
+                else SetStatus(true, "%s", Error_Get());
+                break;
+            }
             if (!over_track) break;
             int index = DropIndex(timeline, XToTime(track, mouse.x));
             if (Timeline_Insert(&ED.project, timeline, index, ED.drag_block)) { AfterEdit(); SelectEntry(index); SetStatus(false, "Inserted '%s' at position %d", ED.drag_block, index + 1); }
             else SetStatus(true, "%s", Error_Get());
         }
+        break;
+    case EDrag_ClipPending:
+    case EDrag_Clip:            // DrawTrackLanes; a timeline that lost its tracks ends the drag
+        if (!layered) ED.drag = EDrag_None;
         break;
     case EDrag_None:
         break;

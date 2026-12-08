@@ -148,7 +148,10 @@ I/O = A/B, R repeat, M mute, [ ] speed, Ctrl+C copy frame info, 0 reset view, Ct
       overlaps refused, block delete/replace/references include clips, validation.
 - [x] Export: one ffmpeg run, tracks overlaid bottom to top (gaps and audio-only transparent),
       unmuted tracks mixed at their volume. Functional tests check colours and audio.
-- [ ] GUI: track lanes, + Track, priority, clips placed/moved by dragging; preview of all tracks.
+- [x] GUI: one lane per track (priority order), **+ Track**, track list in the compositor
+      inspector (Up/Down, Mute, Vol, Place, Del), blocks dropped on a lane at that time, clips
+      dragged in time or to another track, Delete removes. Preview: one synced player per track,
+      drawn bottom to top where each track has a picture (checked on screen).
 
 ## Possible follow-ups
 
