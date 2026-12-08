@@ -2410,6 +2410,7 @@ static void DrawMediaList(Rectangle area)
             strncat(tags, tag != NULL ? tag->name : media->tags[t], sizeof(tags) - strlen(tags) - 1);
         }
         const char *details = media->missing ? "MISSING - relink" :
+            !media->has_video ? TextFormat("%s  audio only (%s)%s", duration, media->audio_codec, tags) :
             TextFormat("%s  %dx%d%s%s", duration, media->width, media->height, media->has_audio ? "" : "  no audio", tags);
         Label(details, (Vector2){ text_x, item.y + item_h * 0.45f }, media->missing ? RED : colors.tx_color_1, 0.7f);
         BeginScissorModeRect(area);
@@ -2422,7 +2423,7 @@ static void DrawMediaList(Rectangle area)
     DrawListHeader(&full, TextFormat("1 MEDIA - videos (%d)", ED.project.media_count));
     GUI_GridReset(buttons);
     GUI_GridForXY(buttons.width / 2, buttons.height, 0);
-    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Import video", NULL)) ED.action = EAction_Import;
+    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Import media", NULL)) ED.action = EAction_Import;
     if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Relink", NULL)) ED.action = EAction_Relink;
 }
 
@@ -2543,6 +2544,16 @@ static void PlayerWin_Scrub(Editor_Win *win, Ws_Player *p, Rectangle bar)
 
 // Picture with zoom (wheel at the cursor), pan (right or middle drag), double-click reset, and
 // crop editing (left drag while Crop is armed). Only the view changes, never the media.
+static bool SourceHasVideo(Player *player)
+{
+    int count = 0;
+    const Ffmpeg_Segment *segments = Player_Segments(player, &count);
+    for (int i = 0; i < count; i++) {
+        if (segments[i].has_video) return true;
+    }
+    return false;
+}
+
 static void PlayerWin_Screen(Editor_Win *win, Ws_Player *p, Rectangle screen)
 {
     DrawRectangleRec(screen, BLACK);
@@ -2555,6 +2566,16 @@ static void PlayerWin_Screen(Editor_Win *win, Ws_Player *p, Rectangle screen)
         if (View_Compute(&view, ToView(screen), (float)win->texture.width, (float)win->texture.height, image_w, image_h, &src, &dst)) {
             DrawTexturePro(win->texture, FromView(src), FromView(dst), (Vector2){ 0, 0 }, 0, WHITE);
         }
+    }
+    // A source without any picture (MP3, WAV...) shows what plays instead of a black screen.
+    if (Player_HasSource(win->player) && !SourceHasVideo(win->player)) {
+        float size = FloatMin(1.4f, screen.height / (120 * Scale()));
+        const char *text = TextFormat("AUDIO ONLY  %s %s", SourceLabel(p->source_type), p->source);
+        Label(text, (Vector2){ screen.x + (screen.width - LabelWidth(text, size)) / 2, screen.y + screen.height * 0.4f }, GOLD, size);
+        float progress = Player_Duration(win->player) > 0 ? (float)Player_Position(win->player) / (float)Player_Duration(win->player) : 0;
+        Rectangle bar = { screen.x + screen.width * 0.1f, screen.y + screen.height * 0.6f, screen.width * 0.8f, 6 * Scale() };
+        DrawRectangleRec(bar, DARKGRAY);
+        DrawRectangleRec((Rectangle){ bar.x, bar.y, bar.width * progress, bar.height }, GOLD);
     }
 
     Vector2 mouse = GetMousePosition();

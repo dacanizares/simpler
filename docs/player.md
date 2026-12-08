@@ -20,6 +20,13 @@ range (see [playback.md](playback.md#several-players)).
 - Closing a player window (its `x`) stops its decoders, frees its audio stream and removes its
   file from `workspace/windows/`.
 
+## Audio-only sources
+
+MP3, WAV, M4A and other files without a picture import like videos (**Import media**; the library
+shows "audio only"). Blocks can be cut from them and used in compositors; exports show black
+while they play. A player on an audio-only source plays its sound on the audio clock (A/B repeat,
+speed and volume work as usual) and shows **AUDIO ONLY** with a progress bar instead of a picture.
+
 ## Modes
 
 The title-bar button switches between:

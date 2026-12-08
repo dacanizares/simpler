@@ -109,8 +109,8 @@ static PullStats PullAudio(Player *player, double ms, int64_t loop_a, int64_t lo
 
 int main(int argc, char **argv)
 {
-    if (argc != 3) {
-        fprintf(stderr, "usage: test_player RED.mp4 BLUE.mp4\n");
+    if (argc != 4) {
+        fprintf(stderr, "usage: test_player RED.mp4 BLUE.mp4 SONG.mp3\n");
         return 2;
     }
     // red[500,1500) + blue[0,1000) + red[1000,1500) = 2500 ms
@@ -249,6 +249,24 @@ int main(int argc, char **argv)
     Player_Destroy(one);
     Player_Destroy(two);
     Player_Destroy(three);
+
+    // > AUDIO ONLY
+    // An MP3 has no picture: the player plays its sound on the audio clock and shows no frames.
+    Ffmpeg_Segment song = MakeSegment(argv[3], 500, 2500);
+    song.has_video = false;
+    song.has_audio = true;
+    Player *audio = Player_Create();
+    Player_SetSource(audio, &song, 1, manual);
+    CHECK(Player_Duration(audio) == 2000, "audio-only source lasts 2000 ms (got %lld)", (long long)Player_Duration(audio));
+    Player_Seek(audio, 300);
+    Player_Play(audio);
+    PullStats sound = PullAudio(audio, 600, 0, 0, 40, 1);
+    CHECK(sound.peak > 1000, "audio-only source is heard (peak %.0f)", sound.peak);
+    CHECK(Player_Position(audio) > 700 && Player_Position(audio) < 1200, "audio-only playback advances on the audio clock (at %lld ms)", (long long)Player_Position(audio));
+    CHECK(Player_SetLoop(audio, 200, 700, true), "A/B repeat on an audio-only source");
+    PullStats looped = PullAudio(audio, 1200, 0, 0, 40, 1);
+    CHECK(Player_Position(audio) >= 200 && Player_Position(audio) < 700 && looped.peak > 1000, "audio-only repeat stays in [200, 700) (at %lld ms)", (long long)Player_Position(audio));
+    Player_Destroy(audio);
 
     // > LIFETIME
     int files_before = OpenFileCount();

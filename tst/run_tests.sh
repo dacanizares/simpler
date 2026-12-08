@@ -59,6 +59,8 @@ gen -f lavfi -i "smptebars=size=360x640:rate=24" -t 4 -c:v libx264 -pix_fmt yuv4
 gen -f lavfi -i "color=c=red:s=320x180:r=30" -f lavfi -i "sine=frequency=300:sample_rate=48000" \
     -t 2 -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest "$FX/red.mp4"
 gen -f lavfi -i "color=c=blue:s=640x360:r=24" -t 2 -c:v libx264 -pix_fmt yuv420p "$FX/blue.mp4"
+# Audio only: MP3, 600 Hz mono 44.1 kHz, 3 s
+gen -f lavfi -i "sine=frequency=600:sample_rate=44100" -t 3 -c:a libmp3lame "$FX/song.mp3"
 # Variable frame rate: 10 frames 100 ms apart, then frames 20 ms apart (nominal rate 50/1)
 gen -f lavfi -i "testsrc=size=320x240:rate=50" -t 2 -vf "setpts='if(lt(N,10),N*0.1/TB,(1+(N-10)*0.02)/TB)'" \
     -fps_mode vfr -c:v libx264 -pix_fmt yuv420p "$FX/vfr.mp4"
@@ -69,7 +71,7 @@ mkdir -p "$WORK/engine"
 if "$ROOT/bin/test_engine" "$WORK/engine" > "$WORK/engine.log" 2>&1; then ok "test_engine"; else bad "test_engine"; grep FAIL "$WORK/engine.log"; fi
 
 echo "# player tests"
-if "$ROOT/bin/test_player" "$FX/red.mp4" "$FX/blue.mp4" > "$WORK/player.log" 2>&1; then ok "test_player"; else bad "test_player"; grep FAIL "$WORK/player.log"; fi
+if "$ROOT/bin/test_player" "$FX/red.mp4" "$FX/blue.mp4" "$FX/song.mp3" > "$WORK/player.log" 2>&1; then ok "test_player"; else bad "test_player"; grep FAIL "$WORK/player.log"; fi
 
 echo "# cli workflow"
 P="$WORK/my video's [project]"
@@ -302,6 +304,16 @@ check "blocks from ranges made no video files" sh -c '[ "$(find . -name "*.mp4" 
 expect_code 0 "A/B blocks export" "$V" export ab "$WORK/ab.mp4"
 # red_ab 1.0 s + red_a_ab 0.5 s + blue_a_ab 0.7 s
 check "A/B export is 2.2 s [$(format_duration "$WORK/ab.mp4")]" near "$(format_duration "$WORK/ab.mp4")" 2.2 0.05
+
+echo "# audio only"
+expect_code 0 "import an MP3" "$V" import "$FX/song.mp3" --id song
+check "MP3 media has audio and no video" sh -c "'$V' media info song | grep -q '^video=no$'"
+expect_code 0 "block from the MP3" "$V" block create song song_mid 500 2500
+"$V" timeline create music >/dev/null
+"$V" timeline append music song_mid red_ab >/dev/null
+expect_code 0 "export a timeline with an audio-only block" "$V" export music "$WORK/music.mp4"
+check "audio-only block exports as 2 s of black with sound [$(format_duration "$WORK/music.mp4")]" near "$(format_duration "$WORK/music.mp4")" 3.0 0.05
+check "export with an audio-only block has video and audio" sh -c "[ \"\$(ffprobe -v error -show_entries stream=codec_type -of csv=p=0 '$WORK/music.mp4' | sort | tr '\\n' ' ')\" = 'audio video ' ]"
 
 echo "# workspace"
 expect_code 0 "workspace show (empty)" "$V" workspace show

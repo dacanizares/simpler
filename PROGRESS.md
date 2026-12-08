@@ -128,6 +128,11 @@ I/O = A/B, R repeat, M mute, [ ] speed, Ctrl+C copy frame info, 0 reset view, Ct
 - [x] **Windows** manager window (type `manager`): Front / Up / Down / Back, and the selected
       window's placement and player properties, edited in place. Autotest checks the reordering.
 
+## Audio-only media
+
+- [x] MP3 (any file without video): import, blocks, export (black picture), player plays the sound
+      and shows AUDIO ONLY with progress. Tests: `test_player` audio-only section, functional export.
+
 ## Possible follow-ups
 
 - UI scale (F7/F8) is one value for every monitor and is not saved; persist it in the workspace.
