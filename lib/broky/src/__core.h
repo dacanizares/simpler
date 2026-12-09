@@ -324,6 +324,12 @@ typedef struct {
 } GUI_GridTemp;
 // < END SUBMODULE: GRID
 
+// Style (font and colors) and grid the next controls draw with (GUI_GetDrawState)
+typedef struct {
+    GUI_Opt         opt;
+    GUI_GridTemp    grid;
+} GUI_DrawState;
+
 //
 // <<<<<<< END SUBMODULES
 //
@@ -367,7 +373,7 @@ const GUI_MenuItem *GUI_MenuItemGetSelected(GUI_MenuItems *items)
 
 typedef struct {
     const void      *id_ptr;            // Control Owner. A unique pointer representing the control owner
-    GUI_GridTemp    grid;               // Grid state when the overlay draw was queued
+    GUI_DrawState   draw_state;         // Style and grid when the overlay draw was queued
     EGUI_ThemeColor colors;             // Colors when the overlay draw was queued
     bool            just_enabled;       // TRUE if the overlay was JUST ENABLED on this frame
     Rectangle       final_shape;        // Final shape of the overlay
@@ -447,6 +453,8 @@ GUI_Temp        GUI_MakeTempDefault(void);
 void            GUI_SetContext(GUI_State* state, GUI_Setup* setup, GUI_Temp* temp);
 GUI_State*      GUI_GetState(void);
 GUI_Setup*      GUI_GetSetup(void);
+GUI_DrawState   GUI_GetDrawState(void);
+void            GUI_SetDrawState(GUI_DrawState draw_state);
 // > WINDOW RUNTIME EVENTS
 void            GUI_ProcessWindow(GUI_Window* window, Rectangle limits);
 void            GUI_AfterWindowContents(GUI_Window* window);

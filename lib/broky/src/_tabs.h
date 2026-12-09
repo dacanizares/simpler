@@ -170,17 +170,18 @@ bool GUI_TabView(GUI_Box box, GUI_Tabs *tabs)
     }
 
     const GUI_Tab *tab = &tabs->tabs[*tabs->selected];
-    if (tab->contents != NULL) {   // On the panel's grid and the view's style; the caller's come back after
-        GUI_GridTemp grid = GUI_CTX.temp->grid;
-        GUI_Opt opt = GUI_CTX.temp->opt;
+    if (tab->contents != NULL) {
+        // The contents draw in the panel under the strip, with the view's
+        // style. Then the caller gets its own style and grid back, and its
+        // grid grows by what the contents took past the view's height.
+        GUI_DrawState caller = GUI_GetDrawState();  // To set back after the contents
         GUI_GridReset(AddRect(box.shape, border, strip_h, -border * 2, -strip_h - border));   // Not the grown panel
         GUI_CTX.temp->opt = box.opt;                // As a window does: the contents' GUI_MakeBox take the view's style
         tab->contents();
         GUI_GridAutoJump();
         tabs->height = strip_h + border * 2 + GUI_CTX.temp->grid.used_height;
-        GUI_CTX.temp->grid = grid;
+        GUI_SetDrawState(caller);
         GUI_CTX.temp->grid.used_height += FloatMax(0, tabs->height - box.shape.height);
-        GUI_CTX.temp->opt = opt;
     }
     return changed;
 }

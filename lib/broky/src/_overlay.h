@@ -28,7 +28,7 @@ GUI_Overlay GUI_MakeOverlay(void)
 {
     GUI_Overlay overlay = {
         .id_ptr             = NULL,
-        .grid               = GUI_MakeGrid(),
+        .draw_state         = { .opt = { .colors = EGUI_ThemeColor_Gray, .font = EGUI_Font_Default }, .grid = GUI_MakeGrid() },
         .colors             = EGUI_ThemeColor_Gray,
         .just_enabled       = false,
         .final_shape        = (Rectangle){0,0,0,0},
@@ -93,7 +93,7 @@ void GUI_OverlayOpenFor(const void* id)
 
 void GUI_OverlaySetDrawCall(bool just_enabled, EGUI_ThemeColor colors, void (*draw_function)(void))
 {
-    GUI_CTX.temp->overlay.grid             = GUI_CTX.temp->grid;
+    GUI_CTX.temp->overlay.draw_state       = GUI_GetDrawState();
     GUI_CTX.temp->overlay.just_enabled     = just_enabled;
     GUI_CTX.temp->overlay.colors           = colors;
     GUI_CTX.temp->overlay.function         = draw_function;
@@ -110,7 +110,6 @@ void GUI_OverlaySetFinalShape(Rectangle shape)
         .height = shape.height
     };
 
-    GUI_CTX.temp->overlay.grid.current_scroll = -GUI_CTX.temp->grid.current_scroll;
     GUI_CTX.temp->overlay.final_shape = final_shape;
 }
 
@@ -153,10 +152,9 @@ bool GUI_OverlayIsDrawing(void)
 void GUI_BeginOverlay(bool force_overflow, bool restore_grid)
 {
     GUI_Overlay *overlay    = &GUI_CTX.temp->overlay;
-    // Prepare state
-    if (restore_grid) {
-        GUI_CTX.temp->grid = overlay->grid;
-    } else {
+    // Prepare state: the style where it was opened, and its grid or the screen's
+    GUI_SetDrawState(overlay->draw_state);
+    if (!restore_grid) {
         GUI_GridResetForScreen();
     }
     GUI_CTX.temp->grid.force_overflow = force_overflow;

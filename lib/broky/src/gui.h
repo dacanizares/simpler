@@ -103,6 +103,19 @@ GUI_Setup* GUI_GetSetup(void)
     return GUI_CTX.setup;
 }
 
+// Style and grid the next controls draw with. Where the caller's must come
+// back (GUI_TabView), get them before changing them and set them after.
+GUI_DrawState GUI_GetDrawState(void)
+{
+    return (GUI_DrawState){ GUI_CTX.temp->opt, GUI_CTX.temp->grid };
+}
+
+void GUI_SetDrawState(GUI_DrawState draw_state)
+{
+    GUI_CTX.temp->opt   = draw_state.opt;
+    GUI_CTX.temp->grid  = draw_state.grid;
+}
+
 // > WINDOW RUNTIME EVENTS
 void GUI_ProcessWindow(GUI_Window* window, Rectangle limits)
 {
