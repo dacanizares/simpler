@@ -5116,6 +5116,8 @@ static GUI_Setup LoadBrokySetup(void)
     SetTraceLogLevel(LOG_ERROR);
     GUI_Setup setup = GUI_LoadSetupDefault();
     SetTraceLogLevel(LOG_WARNING);
+    setup.font = EGUI_Font_GUI;     // Broky's default (unifont) is not vendored; windows keep the GUI font
+
     if (original[0] != '\0') ChangeDirectory(original);
     return setup;
 }

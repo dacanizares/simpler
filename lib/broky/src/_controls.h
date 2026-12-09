@@ -459,6 +459,7 @@ bool GUI_ButtonMenu(
         } else {
             // Set overlay call
             GUI_OverlaySetDrawCall(just_interacted, box.opt.colors, draw_function);
+            GUI_OverlaySetOwnerShape(box.shape);
         }
     }
 
@@ -491,6 +492,10 @@ bool GUI_ButtonMenuContents(int x, int x_end, int start_row, EGUI_ThemeColor col
     bool changed        = false;
     int final_row       = start_row + visible_rows - 1;
     *final_shape        = GUI_GridBetween(x, start_row, x_end, final_row);
+    // Kept on the screen: above or beside its owner when it overflows
+    Vector2 offset      = GUI_OverlayFitOffset(*final_shape);
+    final_shape->x     += offset.x;
+    final_shape->y     += offset.y;
     GUI_DrawShadow(*final_shape);
     if (GUI_OverlayWasJustEnabled() == false) {
         int draw_row = start_row;
@@ -499,6 +504,8 @@ bool GUI_ButtonMenuContents(int x, int x_end, int start_row, EGUI_ThemeColor col
 
             const GUI_MenuItem *item = &items->elements[item_index];
             Rectangle item_shape = GUI_GridBetween(x, draw_row, x_end, draw_row);
+            item_shape.x += offset.x;
+            item_shape.y += offset.y;
             if (GUI_Button(GUI_MakeBoxColor(item_shape, colors), item->label, GUI_GetIconTexture(item->icon))) {
                 changed = *items->selected_value != item->value;
                 *items->selected_value = item->value;

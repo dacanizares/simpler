@@ -25,6 +25,8 @@ void            GUI_UpdateAndDrawWindows(Rectangle limits);
 GUI_Window*     GUI_OpenWindow(
                     int id, const char *title, EGUI_ThemeColor colors,
                     Texture2D *icon, bool focused_face, void (*contents)(GUI_Window*));
+GUI_WindowOpt   GUI_MakeWindowOpt(int id, void (*contents)(GUI_Window*));
+GUI_Window*     GUI_OpenWindowOpt(GUI_WindowOpt opt);
 void            GUI_RemoveWindow(int id);
 
 GUI_Window*     GUI_GetWindow(int id);
@@ -147,7 +149,7 @@ void GUI_DrawWindow(GUI_Window* window,  EGUI_ControlStatus status, EGUI_Font fo
     GUI_BeginInnerControlScissor(shape_title, border, scale);
         GUI_DrawAdjustedTextEx(window->title,
             (Vector2) { shape_title.x + icon_w + (border) * scale, shape_title.y + (border) * scale },
-            colors.tx_color_0, scale, EGUI_Font_GUI);
+            colors.tx_color_0, scale, GUI_CTX.setup->font);
     EndScissorMode();
 
     Vector2 icon_position = { shape_title.x + border * scale, shape_title.y + border * scale };
@@ -190,7 +192,7 @@ void GUI_DrawWindow(GUI_Window* window,  EGUI_ControlStatus status, EGUI_Font fo
 
 void GUI_UpdateAndDrawWindow(GUI_Window *window, Rectangle limits)
 {
-    EGUI_Font font          = EGUI_Font_GUI;
+    EGUI_Font font          = GUI_CTX.setup->font;
     Rectangle shape_title   = GUI_GetWindowTitle(window->shape);
     Rectangle shape_panel   = GUI_GetWindowPanel(window->shape);
     Rectangle shape_bottom  = GUI_GetWindowBottom(window->shape);
@@ -455,20 +457,50 @@ GUI_Window* GUI_OpenWindow(
     int id, const char *title, EGUI_ThemeColor colors,
     Texture2D *icon, bool focused_face, void (*contents)(GUI_Window*))
 {
-    GUI_Window *existing = GUI_GetWindow(id);
-    if (existing)
+    GUI_WindowOpt opt   = GUI_MakeWindowOpt(id, contents);
+    opt.title           = title;
+    opt.colors          = colors;
+    opt.icon            = icon;
+    opt.focused_face    = focused_face;
+    return GUI_OpenWindowOpt(opt);
+}
+
+GUI_WindowOpt GUI_MakeWindowOpt(int id, void (*contents)(GUI_Window*))
+{
+    GUI_WindowOpt opt = {
+        .id             = id,
+        .title          = "",
+        .colors         = EGUI_ThemeColor_Gray,
+        .icon           = NULL,
+        .shape          = GUI_MIN_WIN_RECT,
+        .focused_face   = true,
+        .contents       = contents,
+    };
+    return opt;
+}
+
+// Opens window `opt.id` in front of the others; if it is already open,
+// raises it and returns it unchanged. The raise applies in the next
+// GUI_UpdateAndDrawWindows; of several opened before it, the last is in front.
+GUI_Window* GUI_OpenWindowOpt(GUI_WindowOpt opt)
+{
+    GUI_Window *existing = GUI_GetWindow(opt.id);
+    if (existing) {
+        GUI_ForceZindex(opt.id);
         return existing;
+    }
 
     for (int i = 0; i < GUI_MAX_OPEN_WINS; ++i) {
         GUI_Window* window = &GUI_CTX.state->window_s[i];
         if (window->id == 0) {
-            window->id              = id;
-            window->shape           = GUI_MIN_WIN_RECT;
-            window->colors          = colors;
-            window->title           = title;
-            window->icon            = icon;
-            window->focused_face    = focused_face;
-            window->contents        = contents;
+            window->id              = opt.id;
+            window->shape           = opt.shape;
+            window->colors          = opt.colors;
+            window->title           = opt.title;
+            window->icon            = opt.icon;
+            window->focused_face    = opt.focused_face;
+            window->contents        = opt.contents;
+            GUI_ForceZindex(opt.id);
             return window;
         }
     }
@@ -508,14 +540,14 @@ void GUI_RemoveWindow(int id)
 // > WINDOW GEOMETRY
 Rectangle GUI_GetWindowTitle(Rectangle shape)
 {
-    float border    = GUI_GetFontSetup(EGUI_Font_GUI)->border;
+    float border    = GUI_GetFontSetup(GUI_CTX.setup->font)->border;
     float scale     = GUI_CTX.state->scale;
 
     Rectangle shape_title = {
         shape.x + border * scale,
         shape.y + border * scale,
         shape.width - (border * scale * 2),
-        GUI_CalcDefaultHeightScaled(EGUI_Font_GUI)
+        GUI_CalcDefaultHeightScaled(GUI_CTX.setup->font)
     };
     return shape_title;
 }
@@ -524,7 +556,7 @@ Rectangle GUI_GetWindowPanel(Rectangle shape)
 {
     Rectangle shape_title = GUI_GetWindowTitle(shape);
 
-    float border            = GUI_GetFontSetup(EGUI_Font_GUI)->border;
+    float border            = GUI_GetFontSetup(GUI_CTX.setup->font)->border;
     float scale             = GUI_CTX.state->scale;
     float icon_sm_width     = GUI_GetIconSmallWidth();
 
@@ -541,7 +573,7 @@ Rectangle GUI_GetWindowPanel(Rectangle shape)
 
 Rectangle GUI_GetWindowBottom(Rectangle shape)
 {
-    float border            = GUI_GetFontSetup(EGUI_Font_GUI)->border;
+    float border            = GUI_GetFontSetup(GUI_CTX.setup->font)->border;
     float scale             = GUI_CTX.state->scale;
     float bottom_height     = border * scale * 3;
 
@@ -556,7 +588,7 @@ Rectangle GUI_GetWindowBottom(Rectangle shape)
 
 void GUI_WindowUpdateShapeForContent(GUI_Window *window)
 {
-    float border            = GUI_GetFontSetup(EGUI_Font_GUI)->border;
+    float border            = GUI_GetFontSetup(GUI_CTX.setup->font)->border;
     float scale             = GUI_CTX.state->scale;
 
     Rectangle shape_title   = GUI_GetWindowTitle(window->shape);

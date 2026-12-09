@@ -16,6 +16,7 @@
 #include "_overlay.h"
 #include "_controls.h"
 #include "_window.h"
+#include "_tabs.h"
 
 
 
@@ -121,7 +122,7 @@ void GUI_ProcessWindow(GUI_Window* window, Rectangle limits)
     GUI_UpdateAndDrawWindow(window, limits);
 
     GUI_GridReset(window->workspace);
-    GUI_SetFont(EGUI_Font_GUI);
+    GUI_SetFont(GUI_CTX.setup->font);
     GUI_SetThemeColors(window->colors);
 
     // Vertical scroll
@@ -216,7 +217,7 @@ void GUI_BeginDraw(EGUI_Cursor cursor_style)
 void GUI_ResetStyleDefaults(void)
 {
     GUI_GridReset(GetScreenRect());
-    GUI_SetFont(EGUI_Font_Default);
+    GUI_SetFont(GUI_CTX.setup->font);
     GUI_SetThemeColors(EGUI_ThemeColor_Gray);
 }
 

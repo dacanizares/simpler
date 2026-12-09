@@ -188,6 +188,7 @@ typedef struct {
     GUI_IconSetup       icons;
     GUI_FontSetup       fonts[EGUI_Font_Count];
     GUI_CursorSetup     cursors[EGUI_Cursor_Count];
+    EGUI_Font           font;           // The whole GUI's font: windows, titles and outside them
 } GUI_Setup;
 // < END SUBMODULE: SETUP
 
@@ -288,6 +289,17 @@ typedef struct GUI_Window {
     void (*contents) (struct GUI_Window*);
 } GUI_Window;
 
+// Options to open a window (GUI_OpenWindowOpt); GUI_MakeWindowOpt fills the defaults
+typedef struct {
+    int             id;
+    const char      *title;
+    EGUI_ThemeColor colors;
+    Texture2D       *icon;
+    Rectangle       shape;          // Initial shape, only when the window is created
+    bool            focused_face;
+    void (*contents) (GUI_Window*);
+} GUI_WindowOpt;
+
 // < END SUBMODULE: WINDOW
 
 // > TYPES
@@ -359,6 +371,7 @@ typedef struct {
     EGUI_ThemeColor colors;             // Colors when the overlay draw was queued
     bool            just_enabled;       // TRUE if the overlay was JUST ENABLED on this frame
     Rectangle       final_shape;        // Final shape of the overlay
+    Rectangle       owner_shape;        // Shape of the control that opened it (GUI_ButtonMenu), to place it
     bool            is_drawing;         // True if *function is being executed
     void            (*function)(void);  // Draw function
 }  GUI_Overlay;
