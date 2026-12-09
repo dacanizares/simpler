@@ -39,19 +39,16 @@ where it has a clip with a picture, as in the export.
 The title-bar button (**Advanced** / **Minimal**) or `Tab` switches between (saved as
 `mode=compact|edit`):
 
-Both have the position bar and, under it, the transport beside two tabs, **Play** and
-**Block** (the tab shown is kept per player):
+- **Minimal** (new players): picture and one bar with play/pause, position bar, time, and A,
+  B (with their nudges), New block. For watching and cutting blocks.
+- **Advanced**: adds the A/B line with the exact frame number, and under the picture the
+  transport beside two tabs, **Playback** and **Block** (the tab shown is kept per player):
 
-- **Minimal** (new players): one row per tab. Play: Mute, Fit, HQ/LQ, FSR On/Off; Block: A, B
-  (with their nudges), Repeat, Clear, Save block. The time is on the tab strip.
-- **Advanced**: adds the A/B line with the exact frame number, and two rows per tab (all of the
-  tables below).
-
-| Transport (always shown) | |
+| Transport (beside the tabs) | |
 |---|---|
 | `\|<` `<` Play `>` `>\|` | Start (A when repeating), frame back, play/pause, frame forward, end |
 
-| Play tab | |
+| Playback tab | |
 |---|---|
 | Vol -, Vol + | Volume 0–200 % in steps of 10 % |
 | Mute | Silence this player only. New players start muted |
@@ -76,7 +73,7 @@ Both have the position bar and, under it, the transport beside two tabs, **Play*
 
 A and B are times of the player's source: media time, time inside the block, or timeline time.
 Marking the same frame as A and B selects exactly that frame. **Save A..B as new block** (`B`;
-**Save block** in Minimal) creates:
+**New block** in Minimal) creates:
 
 - one block for a media or block source, a new range of the same media;
 - one block per timeline entry the range crosses for a timeline source, each a range of that

@@ -169,10 +169,9 @@ I/O = A/B, R repeat, M mute, [ ] speed, Ctrl+C copy frame info, 0 reset view, Ct
 - [x] Players: HQ (decode at the size on screen, shared pixel budget) / LQ (960x540), Lanczos,
       FSR 1 (EASU + RCAS shaders) On/Off, saved as `[video] quality` and `fsr`; edit mode has
       the transport beside Play and Block tabs.
-- [x] Compact players have the Play and Block tabs too (one row each: Mute, Fit, HQ/LQ, FSR;
-      A, B, nudges, Repeat, Clear, Save block), with the time on the tab strip.
 - [x] Player modes renamed Minimal / Advanced (title-bar button, inspector); `Tab` switches the
-      active player (the workspace keeps `mode=compact|edit`).
+      active player (the workspace keeps `mode=compact|edit`). Minimal is the one-bar player (no
+      tabs); Advanced has the Playback and Block tabs.
 
 ## Possible follow-ups
 
