@@ -166,6 +166,9 @@ I/O = A/B, R repeat, M mute, [ ] speed, Ctrl+C copy frame info, 0 reset view, Ct
       the shown frame (steps wait for the seek's frames).
 - [x] Broky updated (tabs, draw state). Players use the dark theme (Abstractica); Broky tabs in
       the Inspector and the Workspace panel, and Editor | Music tabs in the menu bar.
+- [x] Players: HQ (decode at the size on screen, shared pixel budget) / LQ (960x540), Lanczos,
+      FSR 1 (EASU + RCAS shaders) On/Off, saved as `[video] quality` and `fsr`; edit mode has
+      the transport beside Play and Block tabs.
 
 ## Possible follow-ups
 

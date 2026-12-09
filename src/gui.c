@@ -17,6 +17,7 @@
 #include <stdarg.h>
 #include <unistd.h>
 #include "frames.h"
+#include "fsr.h"
 #include "ini.h"
 #include "gui.h"
 #include "player.h"
@@ -34,6 +35,7 @@
 #define EDITOR_HQ_BUDGET        (4.0 * 1920 * 1080)     // ...and all of them at most four 1080p pictures
 #define EDITOR_HQ_CHANGE        0.15                    // HQ re-decodes when the size on screen changes this much
 #define EDITOR_HQ_WAIT          0.5                     // seconds after the last change (a resize drag)
+#define EDITOR_FSR_STOPS        0.2f                    // RCAS sharpness: 0 is the strongest (AMD's default 0.2)
 #define EDITOR_DRAG_THRESHOLD   6.0f
 #define EDITOR_TRIM_HANDLE      6.0f
 #define EDITOR_MIN_BLOCK_MS     40
@@ -182,6 +184,12 @@ typedef struct {
     int         decode_h;
     double      resize_since;       // When the HQ size started to differ from decode_w (0 = same)
     int         tab;                // Edit mode: Play or Block tab
+    // FSR: where the picture was drawn last frame, and EASU's upscaled picture for this frame
+    bool        fsr_drawn;          // Last frame drew with FSR: fsr_src and fsr_dst are valid
+    Rectangle   fsr_src;            // Texture texels shown
+    Rectangle   fsr_dst;            // Screen rectangle
+    RenderTexture2D fsr_target;     // EASU output at fsr_dst's size in render pixels
+    bool        fsr_upscaled;       // fsr_target holds this frame's picture
     GUI_Tabs    tabs;
     bool        source_dirty;       // Rebuild the segments after project edits
     bool        scrubbing;
@@ -715,6 +723,95 @@ static void UploadFrame(Editor_Win *win)
     UploadPlayerFrame(win->player, &win->texture);
 }
 
+// > FSR
+// AMD FidelityFX FSR 1 for player pictures (fsr.h): EASU upscales into a render texture before
+// the frame is drawn, RCAS sharpens while drawing it. Without the shaders, pictures draw as before.
+static struct {
+    bool    ready;              // Both shaders compiled
+    Shader  easu;
+    Shader  rcas;
+    int     easu_in_size;
+    int     rcas_texel;
+    int     rcas_sharpness;
+} FSR;
+
+static void Fsr_Load(void)
+{
+    FSR.easu = LoadShaderFromMemory(NULL, FSR_EASU_FS);
+    FSR.rcas = LoadShaderFromMemory(NULL, FSR_RCAS_FS);
+    unsigned int fallback = rlGetShaderIdDefault();     // What raylib returns when a shader fails
+    FSR.ready = FSR.easu.id != 0 && FSR.easu.id != fallback && FSR.rcas.id != 0 && FSR.rcas.id != fallback;
+    FSR.easu_in_size   = GetShaderLocation(FSR.easu, "in_size");
+    FSR.rcas_texel     = GetShaderLocation(FSR.rcas, "texel");
+    FSR.rcas_sharpness = GetShaderLocation(FSR.rcas, "sharpness");
+    if (!FSR.ready) TraceLog(LOG_WARNING, "FSR shaders did not compile: players draw without FSR");
+}
+
+static void Fsr_Unload(void)
+{
+    unsigned int fallback = rlGetShaderIdDefault();
+    if (FSR.easu.id != 0 && FSR.easu.id != fallback) UnloadShader(FSR.easu);
+    if (FSR.rcas.id != 0 && FSR.rcas.id != fallback) UnloadShader(FSR.rcas);
+    FSR.ready = false;
+}
+
+static bool SameRect(Rectangle a, Rectangle b)
+{
+    return fabsf(a.x - b.x) < 0.5f && fabsf(a.y - b.y) < 0.5f && fabsf(a.width - b.width) < 0.5f && fabsf(a.height - b.height) < 0.5f;
+}
+
+// EASU, before BeginDrawing: last frame's source texels into fsr_target at the screen size of
+// last frame's picture. Only when that upscales; at about 1:1 (HQ) RCAS alone sharpens.
+static void PlayerWin_FsrUpscale(Editor_Win *win)
+{
+    win->fsr_upscaled = false;
+    if (!FSR.ready || !win->fsr_drawn || win->texture.id == 0) return;
+    float dpi = GetScreenWidth() > 0 ? (float)GetRenderWidth() / (float)GetScreenWidth() : 1.0f;
+    int out_w = (int)(win->fsr_dst.width * dpi + 0.5f);
+    int out_h = (int)(win->fsr_dst.height * dpi + 0.5f);
+    if (out_w <= win->fsr_src.width * 1.05f && out_h <= win->fsr_src.height * 1.05f) return;
+    if (out_w < 2 || out_h < 2 || out_w > 8192 || out_h > 8192) return;
+    if (win->fsr_target.id == 0 || win->fsr_target.texture.width != out_w || win->fsr_target.texture.height != out_h) {
+        if (win->fsr_target.id != 0) UnloadRenderTexture(win->fsr_target);
+        win->fsr_target = LoadRenderTexture(out_w, out_h);
+        SetTextureFilter(win->fsr_target.texture, TEXTURE_FILTER_BILINEAR);
+    }
+    Vector2 in_size = { (float)win->texture.width, (float)win->texture.height };
+    BeginTextureMode(win->fsr_target);
+        ClearBackground(BLACK);
+        BeginShaderMode(FSR.easu);
+            SetShaderValue(FSR.easu, FSR.easu_in_size, &in_size, SHADER_UNIFORM_VEC2);
+            DrawTexturePro(win->texture, win->fsr_src, (Rectangle){ 0, 0, (float)out_w, (float)out_h }, (Vector2){ 0, 0 }, 0, WHITE);
+        EndShaderMode();
+    EndTextureMode();
+    win->fsr_upscaled = true;
+}
+
+static void UpscalePlayers(void)
+{
+    for (int i = 0; i < GUI_MAX_OPEN_WINS; i++) {
+        if (ED.wins[i].used && ED.wins[i].type == EWs_Player) PlayerWin_FsrUpscale(&ED.wins[i]);
+    }
+}
+
+// RCAS while drawing: the EASU picture when it matches this frame's rectangles, else the
+// decoded texture (1:1 in HQ, or the first frame after a resize).
+static void PlayerWin_DrawFsr(Editor_Win *win, Rectangle src, Rectangle dst)
+{
+    bool upscaled = win->fsr_upscaled && win->fsr_drawn && SameRect(src, win->fsr_src) && SameRect(dst, win->fsr_dst);
+    Texture2D texture = upscaled ? win->fsr_target.texture : win->texture;
+    // Render textures are stored upside down: a negative height flips them back.
+    Rectangle from = upscaled ? (Rectangle){ 0, 0, (float)texture.width, -(float)texture.height } : src;
+    Vector2 texel = { 1.0f / (float)texture.width, 1.0f / (float)texture.height };
+    float sharpness = exp2f(-EDITOR_FSR_STOPS);
+    BeginShaderMode(FSR.rcas);
+        SetShaderValue(FSR.rcas, FSR.rcas_texel, &texel, SHADER_UNIFORM_VEC2);
+        SetShaderValue(FSR.rcas, FSR.rcas_sharpness, &sharpness, SHADER_UNIFORM_FLOAT);
+        DrawTexturePro(texture, from, dst, (Vector2){ 0, 0 }, 0, WHITE);
+    EndShaderMode();
+}
+// < FSR
+
 // > TRACK LAYERS
 static void PlayerWin_ClearLayers(Editor_Win *win)
 {
@@ -1140,6 +1237,7 @@ static void ReleaseEditorWin(Editor_Win *win)
     PlayerWin_ClearLayers(win);
     if (win->player != NULL) Player_Destroy(win->player);
     if (win->texture.id != 0) UnloadTexture(win->texture);
+    if (win->fsr_target.id != 0) UnloadRenderTexture(win->fsr_target);
     if (GUI_GetWindow(win->win_id) != NULL) GUI_RemoveWindow(win->win_id);
     *win = (Editor_Win){ 0 };
 }
@@ -3065,6 +3163,7 @@ static void PlayerWin_Screen(Editor_Win *win, Ws_Player *p, Rectangle screen)
         win->want_w = (int)(image_w * image_dst.width / image_src.width * dpi);
         win->want_h = (int)(image_h * image_dst.height / image_src.height * dpi);
     }
+    bool fsr = false;
     Timeline *layered = win->layer_count > 0 ? LayeredTimeline(p) : NULL;
     if (layered != NULL && layered->track_count == win->layer_count) {
         // Bottom track first; each track draws only where it has a clip with a picture.
@@ -3080,9 +3179,14 @@ static void PlayerWin_Screen(Editor_Win *win, Ws_Player *p, Rectangle screen)
     } else if (win->texture.id != 0 && Player_HasSource(win->player)) {
         View_Rect src, dst;
         if (View_Compute(&view, ToView(screen), (float)win->texture.width, (float)win->texture.height, image_w, image_h, &src, &dst)) {
-            DrawTexturePro(win->texture, FromView(src), FromView(dst), (Vector2){ 0, 0 }, 0, WHITE);
+            fsr = p->fsr && FSR.ready;
+            if (fsr) PlayerWin_DrawFsr(win, FromView(src), FromView(dst));
+            else     DrawTexturePro(win->texture, FromView(src), FromView(dst), (Vector2){ 0, 0 }, 0, WHITE);
+            win->fsr_src = FromView(src);
+            win->fsr_dst = FromView(dst);
         }
     }
+    win->fsr_drawn = fsr;       // Layered compositors draw without FSR
     // A source without any picture (MP3, WAV...) shows what plays instead of a black screen.
     if (Player_HasSource(win->player) && !SourceHasVideo(win->player)) {
         float size = FloatMin(1.4f, screen.height / (120 * Scale()));
@@ -5330,6 +5434,7 @@ int Editor_Run(const char *project_dir)
     static GUI_Temp  gui_temp;
     gui_state = GUI_MakeStateDefault(screen_max);
     gui_setup = LoadBrokySetup();
+    Fsr_Load();
     gui_temp  = GUI_MakeTempDefault();
     gui_state.scale = 0.75f;
     // ShareTech is taller than Broky's default GUI font: shrink it to fit Broky's row height.
@@ -5490,6 +5595,7 @@ int Editor_Run(const char *project_dir)
         }
         Rectangle window_limits = ED.has_ws && ED.ws.desktop_mode ? full : ED.region;
 
+        UpscalePlayers();       // FSR's EASU renders into textures: before the frame starts
         BeginDrawing();
         ClearBackground(Colors().bg_color_3);
         GUI_BeginDraw(EGUI_Cursor_Default);
@@ -5542,6 +5648,7 @@ int Editor_Run(const char *project_dir)
     Frame_CacheShutdown();
     Thumbs_Stop();
     if (ED.has_project) Project_Free(&ED.project);
+    Fsr_Unload();
     GUI_UnloadSetup(&gui_setup);
     GUI_UnloadState(&gui_state);
     CloseAudioDevice();

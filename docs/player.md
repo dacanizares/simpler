@@ -156,5 +156,11 @@ Workspace panel shows the current factor.
   player decodes again at the new size once it has changed by 15 % for half a second.
 - **LQ** decodes at most at 960×540, or 640×360 when more than 4 players are open.
 - ffmpeg scales with Lanczos. HQ, LQ and FSR change only the preview: never media or exports.
+- **FSR On** draws the picture with AMD FidelityFX FSR 1 (`src/fsr.h`, MIT): when the picture
+  is shown larger than it was decoded (LQ, a small source, zoom, crop), EASU upscales it into a
+  render texture at the size on screen before the frame is drawn, smoothing edges without
+  ringing; RCAS then sharpens it while drawing (0.2 stops). In HQ at 1:1 only RCAS runs. A
+  compositor with several picture tracks draws without FSR. If the shaders do not compile, the
+  players draw as with FSR Off.
 - A frame is uploaded to the GPU only when a new one is ready.
 - Frame indexes are built once per file on one background thread and kept for the session.

@@ -48,6 +48,7 @@ a small engine that edits those files, a CLI and a GUI that call the engine, and
 | `x11win.c` | X11 fullscreen over several monitors for desktop mode (Xlib apart from raylib headers) |
 | `cli.c` | Argument parsing and output for every engine operation |
 | `gui.c` | Broky windows (library, inspector, timeline, players, workspace panel), docking, desktop mode, dialogs |
+| `fsr.h` | AMD FidelityFX FSR 1 (EASU, RCAS) as GLSL shaders for player pictures; included only by `gui.c` |
 | `main.c` | `video gui ...` opens the GUI, anything else is the CLI |
 
 The engine (`util ini media block timeline project ffmpeg source frames viewport layout
