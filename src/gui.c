@@ -3301,8 +3301,10 @@ static void PlayerWin_Info(Editor_Win *win, Ws_Player *p, Rectangle info)
         else if (failed)  snprintf(frame, sizeof(frame), "frame n/a");
     }
     const char *left = TextFormat("A %s  B %s%s", a, b, p->repeat ? "  REPEAT" : "");
-    const char *right = TextFormat("%s  %s / %s  %.2gx  vol %d%%%s", frame, now, total, Player_Speed(win->player),
-                                   (int)lroundf(p->volume * 100), p->muted ? " MUTED" : "");
+    // Beside the volume: how the picture is decoded (HI-Q / LOW-Q) and drawn (FSR when on).
+    const char *right = TextFormat("%s  %s / %s  %.2gx  vol %d%%%s  %s%s", frame, now, total, Player_Speed(win->player),
+                                   (int)lroundf(p->volume * 100), p->muted ? " MUTED" : "",
+                                   p->low_quality ? "LOW-Q" : "HI-Q", p->fsr ? "  FSR ON" : "");
     Label(left, (Vector2){ info.x + 4, info.y }, p->repeat ? GOLD : colors.tx_color_1, 0.7f);
     Label(right, (Vector2){ info.x + info.width - LabelWidth(right, 0.7f) - 6, info.y }, colors.tx_color_0, 0.7f);
 }

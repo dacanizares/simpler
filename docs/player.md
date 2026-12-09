@@ -41,7 +41,8 @@ The title-bar button (**Advanced** / **Minimal**) or `Tab` switches between (sav
 
 - **Minimal** (new players): picture and one bar with play/pause, position bar, time, and A,
   B (with their nudges), New block. For watching and cutting blocks.
-- **Advanced**: adds the A/B line with the exact frame number, and under the picture the
+- **Advanced**: adds the info line (A/B, exact frame number, time, speed, volume, `HI-Q` or `LOW-Q`, and
+  `FSR ON` when on), and under the picture the
   transport beside two tabs, **Playback** and **Block** (the tab shown is kept per player):
 
 | Transport (beside the tabs) | |
