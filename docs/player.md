@@ -1,6 +1,6 @@
 # Players
 
-The editor can show up to 10 players at once. Each one is an independent window that shows a
+The editor can show up to 16 players at once. Each one is an independent window that shows a
 **source**: a media file, a block, or a timeline. Players share nothing except the read-only
 source files: each has its own decoders, buffers, clock, audio stream, volume, speed and A/B
 range (see [playback.md](playback.md#several-players)).
@@ -151,8 +151,8 @@ Workspace panel shows the current factor.
 
 ## Performance
 
-- At most 10 players (Broky has 16 windows; library, inspector, timeline and the workspace panel
-  use the rest).
+- At most 16 players: each has one of the 16 audio streams (`PLAYER_MAX_AUDIO`). Broky allows
+  256 windows.
 - **HQ** (default) decodes the picture at the size it takes on screen (zoom and crop included,
   HiDPI pixels), never above the source, at most 2560×1440 per player; all HQ players together
   stay within four 1080p pictures (each gets smaller when they want more). After a resize the

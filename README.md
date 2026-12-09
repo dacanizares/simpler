@@ -121,7 +121,7 @@ next time ([docs/workspace.md](docs/workspace.md)).
   **Editor** goes back. Saved as `minimal` in `workspace/active.ini`.
 - **Windows** menu: every window front to back, a click brings it to the front; **Reorder and edit
   windows...** opens the Windows manager (Front/Up/Down/Back and each window's properties).
-- **Players**: up to 10, each with its own source, volume, mute, speed and A/B repeat. New players
+- **Players**: up to 16, each with its own source, volume, mute, speed and A/B repeat. New players
   start muted and repeating (the whole source until A/B are marked). Every video and block has **Play Active** (load into the active player, title marked `*`, and play) and
   **Play New** (open a new player and play), in its list row and in the inspector. Clicking a row
   only selects it. Players

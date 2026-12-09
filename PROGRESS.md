@@ -178,6 +178,8 @@ I/O = A/B, R repeat, M mute, [ ] speed, Ctrl+C copy frame info, 0 reset view, Ct
       files in a dialog (file manager opened on the first conflict) and `cache/moves-report.txt`.
       `media move` also fixed: a folder given with a trailing `/`, and media sharing one file.
 
+- [x] Broky 9728d83 allows 256 open windows (was 16): up to 16 players (one audio stream each).
+
 ## Possible follow-ups
 
 - UI scale (F7/F8) is one value for every monitor and is not saved; persist it in the workspace.

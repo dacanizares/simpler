@@ -43,7 +43,7 @@
 #define EDITOR_MIN_BLOCK_MS     40
 #define EDITOR_FONT             EGUI_Font_ShareTech     // Smooth TTF atlas shipped with Broky
 #define PLAYER_THEME            EGUI_ThemeColor_Abstractica  // Broky's dark theme: players are dark
-#define EDITOR_MAX_PLAYERS      10                      // Broky has 16 windows; 4 are panels
+#define EDITOR_MAX_PLAYERS      PLAYER_MAX_AUDIO        // One audio slot each (Broky allows 256 windows)
 #define WINDOW_MENU_PRESETS     8                       // Presets listed in the Window menu
 #define MEDIA_MENU_ITEMS        20                      // Media listed in the 1 Media menu
 #define EDITOR_SAVE_DELAY       0.8                     // Seconds of quiet before the workspace autosave
