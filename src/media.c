@@ -4,6 +4,7 @@
 
 #include "album.h"
 #include "block.h"
+#include "moves.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -464,35 +465,63 @@ bool Media_Move(Project *project, const char *id, const char *new_path)
     if (media == NULL) { Error_Set("media '%s' not found", id); return false; }
     if (media->missing) { Error_Set("media '%s' is missing: relink it instead of moving", id); return false; }
     char target[PATH_LEN];
-    // A relative destination is relative to the project directory.
+    // A relative destination is relative to the project directory. An existing folder, or a
+    // path ending in '/', keeps the file name.
     if (Util_IsAbsolutePath(new_path)) Util_CopyString(target, sizeof(target), new_path);
     else Project_Path(project, new_path, target, sizeof(target));
-    if (Util_DirExists(target)) {
+    size_t length = strlen(new_path);
+    bool folder_given = length > 0 && new_path[length - 1] == '/';
+    if (folder_given || Util_DirExists(target)) {
         char inside[PATH_LEN];
         Util_JoinPath(inside, sizeof(inside), target, Util_BaseName(media->path));
         Util_CopyString(target, sizeof(target), inside);
     }
+    Util_NormalizePath(target);
     if (strcmp(target, media->path) == 0) return true;
     struct stat info;
     if (lstat(target, &info) == 0) { Error_Set("%s already exists; nothing was moved", target); return false; }
 
     char folder[PATH_LEN];
-    Util_CopyString(folder, sizeof(folder), target);
-    char *slash = strrchr(folder, '/');
-    if (slash != NULL && slash != folder) { *slash = '\0'; if (!Util_MakeDirs(folder)) return false; }
-    if (rename(media->path, target) != 0) {
+    Util_DirName(folder, sizeof(folder), target);
+    if (!Util_DirExists(folder) && !Util_MakeDirs(folder)) return false;
+    char source[PATH_LEN];
+    Util_CopyString(source, sizeof(source), media->path);
+    if (rename(source, target) != 0) {
         if (errno == EXDEV) Error_Set("cannot move '%s' to another disk (it would need a copy); copy it yourself and use replace", id);
-        else Error_Set("cannot move %s: %s", media->path, strerror(errno));
+        else Error_Set("cannot move %s: %s", source, strerror(errno));
         return false;
     }
-    Media updated = *media;
-    MakeStoredPath(project, target, updated.file, sizeof(updated.file));
-    Media_ResolvePath(&updated);
-    if (!Media_Save(&updated)) {
-        rename(target, media->path);        // Put the file back so the INI still matches it
+
+    // Every media of that file follows it (two ids can share one file after a relink).
+    bool ok = true;
+    int saved = 0;
+    for (int i = 0; i < project->media_count && ok; i++) {
+        if (strcmp(project->media[i].path, source) != 0) continue;
+        Media updated = project->media[i];
+        MakeStoredPath(project, target, updated.file, sizeof(updated.file));
+        Media_ResolvePath(&updated);
+        ok = Media_Save(&updated);
+        if (ok) saved++;
+    }
+    if (ok) ok = Moves_Record(project, id, source, target);
+    if (!ok) {
+        // Put the file and the INIs back so the project still matches the disk.
+        char reason[512];
+        Util_CopyString(reason, sizeof(reason), Error_Get());
+        rename(target, source);
+        for (int i = 0; i < project->media_count && saved > 0; i++) {
+            if (strcmp(project->media[i].path, source) != 0) continue;
+            Media_Save(&project->media[i]);
+            saved--;
+        }
+        Error_Set("move of '%s' undone: %s", id, reason);
         return false;
     }
-    *media = updated;
+    for (int i = 0; i < project->media_count; i++) {
+        if (strcmp(project->media[i].path, source) != 0) continue;
+        MakeStoredPath(project, target, project->media[i].file, sizeof(project->media[i].file));
+        Media_ResolvePath(&project->media[i]);
+    }
     return true;
 }
 

@@ -49,7 +49,8 @@ Errors go to stderr as `video: <message>`.
 | `media refresh ID` | Re-run ffprobe and update the technical sections |
 | `media replace ID PATH [--force]` | Use another file for the media (a better encode, for example). Blocks keep their times; refused when a block would end past the new file, unless `--force`. The old file is not touched |
 | `media rename ID NEW_ID` | Change the media ID: `media/NEW_ID.ini` (comments kept), blocks and workspace/preset players follow |
-| `media move ID PATH` | Move or rename the media file on disk and update `file=`. PATH is relative to the project (or absolute); a folder keeps the file name. Same disk only, never overwrites |
+| `media move ID PATH` | Move or rename the media file on disk and update `file=` (of every media of that file). PATH is relative to the project (or absolute); a folder, or a path ending in `/`, keeps the file name. Same disk only, never overwrites. Logged in `moves.ini` |
+| `media moves [list\|apply\|done N]` | The moves log on this computer: `list` the state of each move (exit 3 when some are pending or need the user), `apply` replays the pending ones (renames only) and writes `cache/moves-report.txt` (exit 3 on conflicts or missing files), `done N` marks move N done here |
 | `media scan [DIR]` | Import every media file (video and audio extensions) under DIR, default the project folder, recursively; skips `cache/`, `export/`, `workspace/`, hidden entries and files already imported |
 | `media find-missing` | Relink each missing media to the one file with the same name inside the project folder (exit 3 when some stay missing) |
 | `media remove ID` | Delete the media INI (never the media file). Refused while blocks use it |

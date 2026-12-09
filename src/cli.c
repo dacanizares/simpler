@@ -1,5 +1,6 @@
 #include "cli.h"
 #include "frames.h"
+#include "moves.h"
 #include "project.h"
 #include "workspace.h"
 
@@ -31,6 +32,7 @@ static const char *USAGE =
     "media move ID PATH                   move/rename the file on disk (same disk, never overwrites)\n"
     "media scan [DIR]                     import every media file under DIR (default: the project)\n"
     "media find-missing                   relink missing files found by name inside the project\n"
+    "media moves [list|apply|done N]      the file moves log: state here, replay it, mark one done\n"
     "media refresh ID                     re-read technical metadata with ffprobe\n"
     "media remove ID                      forget a media (the file is never deleted)\n"
     "media thumb ID [TIME] [OUT.png]      extract a thumbnail (cached in cache/)\n"
@@ -257,7 +259,7 @@ static int CmdImport(Project *project, Args *args)
 
 static int CmdMedia(Project *project, Args *args)
 {
-    if (args->count < 1) return Usage("media list|info|tag|untag|relink|replace|rename|move|scan|find-missing|refresh|remove|thumb ...");
+    if (args->count < 1) return Usage("media list|info|tag|untag|relink|replace|rename|move|moves|scan|find-missing|refresh|remove|thumb ...");
     const char *sub = args->items[0];
     char **rest = args->items + 1;
     int rest_count = args->count - 1;
@@ -323,6 +325,36 @@ static int CmdMedia(Project *project, Args *args)
         printf("moved ");
         PrintMedia(Media_Find(project, rest[0]));
         return CLI_OK;
+    }
+    if (strcmp(sub, "moves") == 0) {
+        // The moves log (moves.ini) and its state on this computer; see docs/project-format.md.
+        const char *action = rest_count > 0 ? rest[0] : "list";
+        Moves moves;
+        if (strcmp(action, "done") == 0) {
+            int number = 0;
+            if (rest_count != 2 || !Util_ParseInt(rest[1], &number) || number <= 0) return Usage("media moves done N");
+            if (!Moves_MarkDone(project, number)) return FailEngine();
+            printf("move.%d marked done on this computer\n", number);
+            return CLI_OK;
+        }
+        bool apply = strcmp(action, "apply") == 0;
+        if ((!apply && strcmp(action, "list") != 0) || rest_count > 1) return Usage("media moves [list|apply|done N]");
+        if (!(apply ? Moves_Apply(project, &moves) : Moves_Load(project, &moves))) return FailEngine();
+        for (int i = 0; i < moves.count; i++) {
+            const Move_Entry *entry = &moves.entries[i];
+            printf("move.%-4d %-8s %-20s %s -> %s%s%s\n", entry->number, Moves_StateName(entry->state), entry->media_id,
+                   entry->from, entry->to, entry->detail[0] ? "  # " : "", entry->detail);
+        }
+        printf("moves: %d entries, this computer is at move.%d; %d moved now, %d pending, %d conflicts, %d missing, %d failed\n",
+               moves.count, moves.applied, moves.moved_now, moves.pending, moves.conflicts, moves.missing, moves.failed);
+        if (apply) {
+            char report[PATH_LEN];
+            Moves_WriteReport(project, &moves, report, sizeof(report));
+            printf("report: %s\n", report);
+        }
+        bool problems = moves.conflicts + moves.missing + moves.failed > 0 || (!apply && moves.pending > 0);
+        Moves_Free(&moves);
+        return problems ? CLI_INVALID : CLI_OK;
     }
     if (strcmp(sub, "scan") == 0) {
         if (rest_count > 1) return Usage("media scan [DIR]");

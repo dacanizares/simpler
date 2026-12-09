@@ -16,9 +16,11 @@
 #include <pthread.h>
 #include <stdarg.h>
 #include <unistd.h>
+#include <sys/wait.h>
 #include "frames.h"
 #include "fsr.h"
 #include "ini.h"
+#include "moves.h"
 #include "gui.h"
 #include "player.h"
 #include "project.h"
@@ -107,6 +109,7 @@ typedef enum {
     EAction_MoveMedia,
     EAction_ScanProject,        // Import every media file under the project folder
     EAction_FindMissing,
+    EAction_LibraryMoves,       // Replays the moves log (moves.ini) and opens its dialog
     EAction_RefreshAllMedia,
     EAction_SelectMedia,        // action_arg: media id
     EAction_ReplaceBlock,
@@ -312,6 +315,11 @@ typedef struct {
     char        action_arg[ID_LEN];
     bool        quit;
     bool        modal;
+
+    // Library moves dialog (moves.ini replayed on this computer)
+    bool        moves_open;
+    Moves       moves;
+    float       moves_scroll;
 } Editor;
 
 static Editor ED;
@@ -1933,6 +1941,7 @@ static bool RecallProject(char *out, size_t size)
 // < RECENT PROJECT
 
 static void OpenPrompt(EPrompt prompt, const char *title, const char *initial);
+static void CheckMoves(bool always_show);
 
 // Loads a project whose passkey was already checked.
 static bool OpenUnlockedProject(const char *root)
@@ -1959,6 +1968,8 @@ static bool OpenUnlockedProject(const char *root)
     ED.playhead_ms      = 0;
     AfterEdit();
     LoadWorkspace();
+    ED.moves_open = false;
+    CheckMoves(false);
     SetWindowTitle(TextFormat("%s - Flat Video Editor", ED.project.name));
     RememberProject(ED.project.root);
     if (ED.project.load_issue_count > 0) SetStatus(true, "Opened %s with %d unreadable file(s): run Validate", ED.project.name, ED.project.load_issue_count);
@@ -1999,6 +2010,7 @@ static void ReloadProject(bool external)
     }
     AfterEdit();
     SetStatus(false, external ? "Reloaded external changes from disk" : "Reloaded project from disk");
+    CheckMoves(false);      // moves.ini may have come from another computer
 }
 
 // Poll project files once a second so external edits (text editor, CLI, agents) show up.
@@ -2385,6 +2397,7 @@ static void RunAction(EAction action, Rectangle timeline_area)
         SetStatus(result.failed > 0, "Project folder: %d imported, %d already in the library, %d unreadable", result.imported, result.known, result.failed);
         break;
     }
+    case EAction_LibraryMoves: CheckMoves(true); break;
     case EAction_FindMissing: {
         int still = 0;
         int found = Media_FindMissing(&ED.project, &still);
@@ -2703,6 +2716,7 @@ static void Menu_Media(void)
         MenuItem(1, "Import media...  Ctrl+I", EAction_Import);
         MenuItem(2, "Import all in the project folder", EAction_ScanProject);
         MenuItem(3, "Find missing files", EAction_FindMissing);
+        MenuItem(6, "Library moves (other computers)...", EAction_LibraryMoves);
         MenuItem(4, "Reimport all (refresh info)", EAction_RefreshAllMedia);
         MenuItem(5, "Delete tag...", EAction_DeleteTag);
         // Every media: a click selects it in the inspector (Replace, Rename, Move, Reimport there).
@@ -4851,6 +4865,195 @@ static void DrawStatusBar(Rectangle bar)
 }
 // < STATUS BAR
 
+// > LIBRARY MOVES
+// moves.ini records every file move; on another computer with the same library the moves it has
+// not run yet are replayed when the project opens (rename only, never a copy or an overwrite).
+// Conflicts and missing files open this dialog and the file manager, and are listed in
+// cache/moves-report.txt.
+static pid_t FILE_MANAGERS[8];
+
+// The file manager at `path` (a folder, or the folder holding a file). Never in the smoke tests.
+static void OpenInFileManager(const char *path)
+{
+    const char *autotest = getenv("VIDEO_GUI_AUTOTEST"), *acceptance = getenv("VIDEO_GUI_ACCEPTANCE");
+    if ((autotest != NULL && autotest[0]) || (acceptance != NULL && acceptance[0])) return;
+    char folder[PATH_LEN];
+    if (Util_DirExists(path)) Util_CopyString(folder, sizeof(folder), path);
+    else                      Util_DirName(folder, sizeof(folder), path);
+    while (!Util_DirExists(folder) && strcmp(folder, "/") != 0) {      // The nearest existing parent
+        char parent[PATH_LEN];
+        Util_DirName(parent, sizeof(parent), folder);
+        if (strcmp(parent, folder) == 0) break;
+        Util_CopyString(folder, sizeof(folder), parent);
+    }
+    const char *argv[] = { "xdg-open", folder, NULL };
+    Ffmpeg_Process process;
+    if (!Ffmpeg_Spawn(&process, argv, false, NULL)) { SetStatus(true, "Cannot open the file manager: %s", Error_Get()); return; }
+    for (int i = 0; i < 8; i++) if (FILE_MANAGERS[i] == 0) { FILE_MANAGERS[i] = process.pid; return; }
+    waitpid(process.pid, NULL, 0);
+}
+
+// xdg-open returns once the file manager is up; collect it without blocking.
+static void ReapFileManagers(void)
+{
+    for (int i = 0; i < 8; i++) {
+        if (FILE_MANAGERS[i] != 0 && waitpid(FILE_MANAGERS[i], NULL, WNOHANG) != 0) FILE_MANAGERS[i] = 0;
+    }
+}
+
+static int MissingMediaCount(void)
+{
+    int missing = 0;
+    for (int i = 0; i < ED.project.media_count; i++) missing += ED.project.media[i].missing ? 1 : 0;
+    return missing;
+}
+
+// Replays the pending moves of the log, then opens the dialog when something needs the user
+// (or always, from the menu). The file manager opens on the first conflict.
+static void CheckMoves(bool always_show)
+{
+    if (!ED.has_project) return;
+    Moves_Free(&ED.moves);
+    if (!Moves_Load(&ED.project, &ED.moves)) { SetStatus(true, "Moves log: %s", Error_Get()); return; }
+    bool had_pending = ED.moves.pending > 0;
+    if (had_pending || always_show) {
+        Moves_Free(&ED.moves);
+        if (!Moves_Apply(&ED.project, &ED.moves)) { SetStatus(true, "Moves log: %s", Error_Get()); return; }
+        AfterEdit();
+    } else {
+        Moves_WriteReport(&ED.project, &ED.moves, NULL, 0);
+    }
+    int problems = ED.moves.conflicts + ED.moves.missing + ED.moves.failed;
+    if (ED.moves.moved_now > 0 || problems > 0) {
+        SetStatus(problems > 0, "Library moves: %d file(s) moved to match the log (this computer is at move.%d of %d)%s",
+                  ED.moves.moved_now, ED.moves.applied, ED.moves.count, problems > 0 ? TextFormat("; %d need you", problems) : "");
+    }
+    bool show = always_show || problems > 0;
+    if (show && !ED.moves_open) {
+        ED.moves_scroll = 0;
+        for (int i = 0; i < ED.moves.count && !always_show; i++) {
+            const Move_Entry *entry = &ED.moves.entries[i];
+            if (entry->state != EMove_Conflict) continue;
+            // Both places: one window when they share a folder.
+            char new_dir[PATH_LEN], old_dir[PATH_LEN];
+            Util_DirName(new_dir, sizeof(new_dir), entry->to_path);
+            Util_DirName(old_dir, sizeof(old_dir), entry->from_path);
+            OpenInFileManager(entry->to_path);
+            if (strcmp(new_dir, old_dir) != 0) OpenInFileManager(entry->from_path);
+            break;
+        }
+    }
+    ED.moves_open = ED.moves_open || show;
+}
+
+static bool DialogButton(Rectangle *row, float width, const char *text, EGUI_ThemeColor color)
+{
+    return GUI_Button(GUI_MakeBoxColor(Inset(TakeRight(row, width), 1), color), text, NULL);
+}
+
+static void DrawMovesDialog(void)
+{
+    if (!ED.moves_open || !ED.has_project) return;
+    ReapFileManagers();
+    GUI_ThemeColors colors = Colors();
+    float row = RowHeight();
+    DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), ColorAlpha(BLACK, 0.45f));
+    float width  = FloatMin((float)GetScreenWidth() - 40, 1300 * Scale());
+    float height = FloatMin((float)GetScreenHeight() - 80, row * 16);
+    Rectangle box = { ((float)GetScreenWidth() - width) / 2, ((float)GetScreenHeight() - height) / 3, width, height };
+    GUI_DrawShadow(box);
+    DrawRectangleRec(box, colors.bg_color_1);
+    DrawRectangleLinesEx(box, 2, colors.bg_color_0);
+    Rectangle area = Inset(box, 8 * Scale());
+
+    const Moves *moves = &ED.moves;
+    int missing_media = MissingMediaCount();
+    Label("Library moves (moves.ini)", (Vector2){ area.x, area.y - 4 * Scale() }, colors.tx_color_0, 0.9f);
+    TakeTop(&area, row);
+    Label(TextFormat("%d move(s) in the log; this computer is at move.%d. Moved now: %d. Conflicts: %d, missing: %d, failed: %d. Media without their file: %d.",
+                     moves->count, moves->applied, moves->moved_now, moves->conflicts, moves->missing, moves->failed, missing_media),
+          (Vector2){ area.x, area.y - 4 * Scale() }, colors.tx_color_1, 0.7f);
+    TakeTop(&area, row * 0.8f);
+    Label("Files are only renamed, never copied, overwritten or deleted. Fix a problem in the file manager, then Retry; or Mark done.",
+          (Vector2){ area.x, area.y - 4 * Scale() }, colors.tx_color_1, 0.7f);
+    TakeTop(&area, row * 0.9f);
+
+    // Bottom buttons
+    Rectangle bottom = TakeBottom(&area, row);
+    TakeBottom(&area, 4 * Scale());
+    if (DialogButton(&bottom, 160 * Scale(), "Close", EGUI_ThemeColor_Red) || IsKeyPressed(KEY_ESCAPE)) { ED.moves_open = false; return; }
+    if (DialogButton(&bottom, 200 * Scale(), "Open report", EGUI_ThemeColor_Gray)) {
+        char report[PATH_LEN];
+        Moves_WriteReport(&ED.project, moves, report, sizeof(report));
+        const char *argv[] = { "xdg-open", report, NULL };
+        Ffmpeg_Process process;
+        if (Ffmpeg_Spawn(&process, argv, false, NULL)) {
+            for (int i = 0; i < 8; i++) if (FILE_MANAGERS[i] == 0) { FILE_MANAGERS[i] = process.pid; break; }
+        }
+    }
+    if (missing_media > 0 && DialogButton(&bottom, 220 * Scale(), "Find missing files", EGUI_ThemeColor_Gray)) {
+        int still = 0;
+        int found = Media_FindMissing(&ED.project, &still);
+        AfterEdit();
+        SetStatus(still > 0, "Find missing: %d relinked, %d still missing", found, still);
+        Moves_WriteReport(&ED.project, moves, NULL, 0);
+    }
+    if (DialogButton(&bottom, 160 * Scale(), "Retry", EGUI_ThemeColor_Green)) { ED.moves_open = false; CheckMoves(true); return; }
+
+    // One block per entry that needs the user, then the media without their file.
+    BeginScissorModeRect(area);
+    float y = area.y - ED.moves_scroll;
+    int action_mark = 0;
+    const Move_Entry *open_a = NULL, *open_b = NULL;
+    for (int i = 0; i < moves->count; i++) {
+        const Move_Entry *entry = &moves->entries[i];
+        if (entry->state == EMove_Done || entry->state == EMove_Pending) continue;
+        Rectangle line = { area.x, y, area.width, row };
+        bool visible = y >= area.y - 1 && y + row * 2.2f <= area.y + area.height + 1;
+        if (!visible) { y += row * 2.2f; continue; }      // Only whole rows take clicks
+        Color tint = entry->state == EMove_Conflict ? GOLD : (Color){ 255, 120, 110, 255 };
+        Rectangle buttons = line;
+        if (DialogButton(&buttons, 160 * Scale(), "Mark done", EGUI_ThemeColor_Gray)) action_mark = entry->number;
+        if (DialogButton(&buttons, 160 * Scale(), "Open new", EGUI_ThemeColor_Gray)) open_b = entry;
+        if (DialogButton(&buttons, 160 * Scale(), "Open old", EGUI_ThemeColor_Gray)) open_a = entry;
+        BeginScissorModeRect((Rectangle){ line.x, area.y, buttons.width - line.x + area.x - 6, area.height });
+        Label(TextFormat("%s move.%d  %s: %s", Moves_StateName(entry->state), entry->number, entry->media_id, entry->detail), (Vector2){ line.x + 4, line.y - 4 * Scale() }, tint, 0.75f);
+        Label(TextFormat("old: %s", entry->from), (Vector2){ line.x + 24, line.y + row * 0.75f - 4 * Scale() }, colors.tx_color_1, 0.65f);
+        Label(TextFormat("new: %s", entry->to), (Vector2){ line.x + 24, line.y + row * 1.4f - 4 * Scale() }, colors.tx_color_1, 0.65f);
+        BeginScissorModeRect(area);
+        y += row * 2.2f;
+    }
+    if (missing_media > 0) {
+        Label(TextFormat("Media without their file (%d), also in cache/moves-report.txt:", missing_media), (Vector2){ area.x + 4, y - 4 * Scale() }, colors.tx_color_0, 0.75f);
+        y += row * 0.8f;
+        for (int i = 0; i < ED.project.media_count; i++) {
+            const Media *media = &ED.project.media[i];
+            if (!media->missing) continue;
+            Label(TextFormat("%s  %s", media->id, media->path), (Vector2){ area.x + 24, y - 4 * Scale() }, colors.tx_color_1, 0.65f);
+            y += row * 0.65f;
+        }
+    }
+    if (moves->conflicts + moves->missing + moves->failed == 0 && missing_media == 0) {
+        Label("Nothing to do: every move of the log is done on this computer.", (Vector2){ area.x + 4, y - 4 * Scale() }, colors.tx_color_0, 0.75f);
+        y += row;
+    }
+    EndScissorMode();
+    float content = y + ED.moves_scroll - area.y;
+    if (CheckCollisionPointRec(GetMousePosition(), area)) ED.moves_scroll -= GetMouseWheelMove() * row * 2;
+    ED.moves_scroll = ClampFloat(ED.moves_scroll, 0, FloatMax(0, content - area.height));
+
+    if (open_a != NULL) OpenInFileManager(open_a->from_path);
+    if (open_b != NULL) OpenInFileManager(open_b->to_path);
+    if (action_mark > 0) {
+        if (Moves_MarkDone(&ED.project, action_mark)) SetStatus(false, "move.%d marked done on this computer", action_mark);
+        else                                          SetStatus(true, "Mark done: %s", Error_Get());
+        Moves_Free(&ED.moves);
+        Moves_Load(&ED.project, &ED.moves);
+        Moves_WriteReport(&ED.project, &ED.moves, NULL, 0);
+    }
+}
+// < LIBRARY MOVES
+
 // > PROMPT
 static void DrawPrompt(void)
 {
@@ -4912,7 +5115,7 @@ static void HandleDroppedFiles(void)
 
 static void HandleShortcuts(void)
 {
-    if (ED.prompt != EPrompt_None || InputFocused() || !ED.has_project) return;
+    if (ED.prompt != EPrompt_None || ED.moves_open || InputFocused() || !ED.has_project) return;
     bool ctrl  = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
     bool shift = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
     // Transport keys act on the active player (the last focused player window, marked "*").
@@ -5635,7 +5838,7 @@ int Editor_Run(const char *project_dir)
             GUI_SetFont(EDITOR_FONT);
             GUI_SetThemeColors(EGUI_ThemeColor_Gray);
             // While a dialog is open, hide the cursor from Broky so nothing behind it reacts.
-            ED.modal = ED.prompt != EPrompt_None;
+            ED.modal = ED.prompt != EPrompt_None || ED.moves_open;
             Vector2 cursor = GUI_CTX.temp->cursor_current;
             if (ED.modal) GUI_CTX.temp->cursor_current = (Vector2){ -10000, -10000 };
             if (ED.has_project && ED.ws.minimal) DrawMinimalPlayer(screen);
@@ -5645,6 +5848,7 @@ int Editor_Run(const char *project_dir)
             GUI_GridReset(menu);
             DrawMenuBar(menu);
             GUI_CTX.temp->cursor_current = cursor;
+            DrawMovesDialog();
             DrawPrompt();
         GUI_EndDraw();
 

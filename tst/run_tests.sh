@@ -451,6 +451,40 @@ mkdir -p "$L/elsewhere" && mv "$L/footage/moved by hand.mp4" "$L/elsewhere/take 
 expect_code 3 "a file moved by hand is missing" "$V" -C "$L" project validate
 check "find-missing relinks it by name" sh -c "'$V' -C '$L' media find-missing | grep -q '^find-missing: 1 relinked, 0 still missing'"
 expect_code 0 "project validates after find-missing" "$V" -C "$L" project validate
+check "moves log records the move, relative to the project" sh -c "grep -q '^from=footage/day 1/take one.mp4$' '$L/moves.ini' && grep -q '^to=footage/sorted/red.mp4$' '$L/moves.ini'"
+check "moves log: done on this computer" sh -c "'$V' -C '$L' media moves | grep -q 'is at move.1; 0 moved now, 0 pending'"
+
+# Moves replayed on another computer: a copy of the library before the moves gets the INIs
+# and moves.ini (not cache/), and replays the moves (renames only).
+M1="$WORK/moves pc1"; M2="$WORK/moves pc2"
+rm -rf "$M1" "$M2"; mkdir -p "$M1/lib"
+cp "$FX/red.mp4" "$FX/blue.mp4" "$FX/cam one.mp4" "$M1/lib/"
+"$V" project create "$M1" >/dev/null
+"$V" -C "$M1" import "$M1/lib/red.mp4" "$M1/lib/blue.mp4" "$M1/lib/cam one.mp4" >/dev/null
+"$V" -C "$M1" media relink cam_one "$M1/lib/blue.mp4" >/dev/null
+cp -a "$M1" "$M2"; rm -rf "$M2/cache"
+expect_code 0 "move into a new folder given with a trailing /" "$V" -C "$M1" media move red "sorted/"
+check "the file kept its name in the new folder" test -f "$M1/sorted/red.mp4"
+expect_code 0 "a second move of the same file" "$V" -C "$M1" media move red "sorted/red final.mp4"
+expect_code 0 "move a file two media share" "$V" -C "$M1" media move blue "clips/blue.mp4"
+check "both media of a shared file follow it" sh -c "grep -q '^file=../clips/blue.mp4$' '$M1/media/blue.ini' && grep -q '^file=../clips/blue.mp4$' '$M1/media/cam_one.ini'"
+cp "$M1/media/"*.ini "$M2/media/"; cp "$M1/moves.ini" "$M2/"
+check "the other computer sees the moves pending" sh -c "'$V' -C '$M2' media moves | grep -q 'is at move.0; 0 moved now, 3 pending'"
+expect_code 0 "the other computer replays the moves" "$V" -C "$M2" media moves apply
+check "replayed: files at their new places, nothing copied" sh -c "test -f '$M2/sorted/red final.mp4' && test -f '$M2/clips/blue.mp4' && test ! -e '$M2/lib/red.mp4' && test ! -e '$M2/sorted/red.mp4'"
+check "replay is noted for this computer" grep -q "^applied=3$" "$M2/cache/moves-local.ini"
+expect_code 0 "project validates after the replay" "$V" -C "$M2" project validate
+expect_code 0 "a second replay does nothing" "$V" -C "$M2" media moves apply
+# A conflict (a file at both places) and a missing file are reported, never overwritten.
+M3="$WORK/moves pc3"; rm -rf "$M3"; mkdir -p "$M3/lib" "$M3/clips"
+cp -a "$M1/project.ini" "$M1/media" "$M1/moves.ini" "$M3/"
+cp "$FX/red.mp4" "$FX/blue.mp4" "$M3/lib/"; cp "$FX/red.mp4" "$M3/clips/blue.mp4"
+rm "$M3/lib/red.mp4"
+expect_code 3 "conflicts and missing files are reported" "$V" -C "$M3" media moves apply
+check "a conflict leaves both files" sh -c "test -f '$M3/lib/blue.mp4' && test -f '$M3/clips/blue.mp4' && cmp -s '$M3/clips/blue.mp4' '$FX/red.mp4'"
+check "the report lists the conflict and the missing entries" sh -c "grep -q '^CONFLICT move.3' '$M3/cache/moves-report.txt' && grep -q '^MISSING move.1' '$M3/cache/moves-report.txt'"
+expect_code 0 "mark a conflict done by hand" "$V" -C "$M3" media moves done 3
+check "a marked entry counts as done" sh -c "'$V' -C '$M3' media moves | grep -q 'move.3 *done'"
 gen -i "$FX/red.mp4" -t 1 -c copy "$WORK/short red.mp4"
 expect_code 1 "replace with a file shorter than a block is refused" "$V" -C "$L" media replace red_take "$WORK/short red.mp4"
 check "a refused replace keeps the media file" grep -q "^file=../footage/sorted/red.mp4$" "$L/media/red_take.ini"

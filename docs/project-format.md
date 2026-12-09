@@ -16,12 +16,15 @@ my-video/
     main.ini
   albums/               ordered collections of media (created with the first album)
     trip.ini
-  cache/                generated (thumbnails, export log); safe to delete
+  moves.ini             log of media file moves, replayed on other computers (below)
+  cache/                generated (thumbnails, export log, moves state of this computer); safe to delete
   export/               default export location
   .gitignore            ignores cache/ and export/
 ```
 
-Media files are never modified, moved or deleted by the application.
+Media files are never modified, copied or deleted by the application. They move only when the user
+moves one (`media move`, or **Move / rename file** in the editor), and when another computer
+replays those moves from `moves.ini` (below): always rename(2) on the same disk, never overwriting.
 
 ## INI syntax
 
@@ -279,3 +282,51 @@ printf '[timeline]\nname=Main\n[sequence]\n1=a\n2=b\n3=a\n' > demo/timelines/mai
 video -C demo project validate       # also fills in cam's technical metadata
 video -C demo export main demo.mp4
 ```
+
+## moves.ini (media file moves)
+
+Every media file move is appended to `moves.ini`, which travels with the project. A copy of the
+project on another computer, whose heavy library is still where it was, replays the moves it has
+not run yet when the editor opens the project (or with `video media moves apply`), so the library
+never has to be copied again.
+
+```ini
+; Media file moves, in order (video media move, or Move / rename file in the editor).
+[move.1]
+time=2026-12-09T17:12:36
+media=red
+from=footage/red.mp4
+to=sorted/red final.mp4
+```
+
+| Key | Meaning |
+|---|---|
+| `[move.N]` | One move; N counts up from 1 and gives the order. Do not renumber |
+| `time` | When it was made (local time) |
+| `media` | The media ID at that time (for reading only) |
+| `from`, `to` | Relative to the project folder, or absolute when outside it |
+
+How far the log ran on each computer is kept in `cache/moves-local.ini`, in a section named after
+the computer's `/etc/machine-id` (copying the project with its cache to another computer does not
+mark anything done there):
+
+```ini
+[2a4bf382f3e84a7c94423e4777c6585d]
+host=fedora
+applied=3                     ; move.1..move.3 are done here
+done=5                        ; done out of order (marked by hand)
+entry.1=moved here 2026-12-09T17:12:36
+```
+
+Each entry is also checked on disk, so deleting the cache is safe. In log order, an entry is:
+
+| State | When | What happens |
+|---|---|---|
+| done | already ran here, or the file is already at `to` (or a later entry moved it on) | nothing |
+| pending | the file is at `from` and `to` is free | renamed to `to` (folders are created) |
+| CONFLICT | there are files at both places | nothing; the user keeps one, then Retry or Mark done |
+| MISSING | the file is at neither place | nothing; the user brings the file, or marks it done |
+| FAILED | the rename failed (another disk, permissions) | nothing; never copied automatically |
+
+`cache/moves-report.txt` lists the entries that need the user and every media whose file is
+missing. The editor opens a dialog with them (and the file manager on the first conflict).

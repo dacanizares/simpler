@@ -24,7 +24,7 @@ RAYLIB_LIBS   = $(shell pkg-config --libs raylib) -Wl,-rpath,$(shell pkg-config 
 endif
 LIBS = $(RAYLIB_LIBS) -lX11 -lXinerama -lm -lpthread -ldl
 
-ENGINE  = util ini media tag block timeline album project ffmpeg source frames viewport layout workspace cli
+ENGINE  = util ini media moves tag block timeline album project ffmpeg source frames viewport layout workspace cli
 APP     = player x11win gui main
 ENGINE_OBJ = $(ENGINE:%=bin/obj/%.o)
 APP_OBJ    = $(APP:%=bin/obj/%.o)

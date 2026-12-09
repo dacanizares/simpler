@@ -106,6 +106,10 @@ next time ([docs/workspace.md](docs/workspace.md)).
   project. The 1 Media menu lists every media; the inspector can **Replace file** (a better encode;
   blocks keep their times), **Rename id**, **Move / rename file** and **Reimport**; **Find missing**
   relinks files moved inside the project.
+- **Same library on several computers**: every **Move / rename file** is logged in `moves.ini`.
+  When the project opens on another computer with the library still in its old place, the moves
+  it has not run yet are replayed (renames only, nothing is copied). Conflicts and missing files
+  open a dialog and the file manager (1 Media > Library moves; `video media moves`).
 - **Albums**: in the media or block inspector, **New album** and one toggle per album add or take
   out the selected media or block; the media list has **All media** and one button per album
   (album order, blocks shown as "block of ..."). Blocks take tags like media (block inspector).

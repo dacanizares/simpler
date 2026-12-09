@@ -173,6 +173,11 @@ I/O = A/B, R repeat, M mute, [ ] speed, Ctrl+C copy frame info, 0 reset view, Ct
       active player (the workspace keeps `mode=compact|edit`). Minimal is the one-bar player (no
       tabs); Advanced has the Playback and Block tabs.
 
+- [x] Library moves: every `media move` is logged in `moves.ini`; another computer replays the
+      pending moves when the project opens (`media moves apply`), with conflicts and missing
+      files in a dialog (file manager opened on the first conflict) and `cache/moves-report.txt`.
+      `media move` also fixed: a folder given with a trailing `/`, and media sharing one file.
+
 ## Possible follow-ups
 
 - UI scale (F7/F8) is one value for every monitor and is not saved; persist it in the workspace.

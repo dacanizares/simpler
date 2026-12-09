@@ -14,7 +14,7 @@ Commit and push every completed change (after `make test` passes), in small focu
 
 ## Layout
 
-- `src/` engine (`util ini media tag block timeline project ffmpeg source frames viewport layout workspace`),
+- `src/` engine (`util ini media moves tag block timeline project ffmpeg source frames viewport layout workspace`),
   `player.c`, `x11win.c`, `cli.c`, `gui.c`, `main.c`
 - `tst/` `test_engine.c`, `test_player.c`, `run_tests.sh` (functional, verifies exports with ffprobe)
 - `lib/broky/` vendored Broky GUI (Broky-s-Toolkit/gui), unchanged. Only `src/gui.c` includes it
@@ -28,8 +28,9 @@ Commit and push every completed change (after `make test` passes), in small focu
 - Project files are the source of truth: save every change immediately with atomic writes, keep
   unknown keys and comments (use `Ini_LoadOrEmpty` + `Ini_Set`, never rewrite from scratch).
 - Never modify the contents of media files or delete them; never silently drop project data.
-  The only file operation on media is `Media_Move` (`media move`, an explicit user action):
-  rename(2) on the same disk, never overwriting, never copy + delete.
+  The only file operations on media are `Media_Move` (`media move`, an explicit user action) and
+  replaying those moves from `moves.ini` on another computer (`Moves_Apply`): rename(2) on the
+  same disk, never overwriting, never copy + delete.
 - Times are `int64_t` milliseconds. IDs follow `Util_IsValidId`.
 - Subprocesses: argv arrays via `Ffmpeg_Spawn`, paths as `file:<path>`, never a shell.
 - Engine functions return `bool` and set `Error_Set(...)`.

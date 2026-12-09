@@ -33,7 +33,8 @@ a small engine that edits those files, a CLI and a GUI that call the engine, and
 |---|---|
 | `util.c` | Per-thread error message, strings, IDs, time parsing, paths, atomic file writes, directory listing, SHA-256 |
 | `ini.c` | INI document that keeps every line (comments and unknown keys survive saves) |
-| `media.c` | Media INIs, import (reference or copy), relink, refresh, thumbnails |
+| `media.c` | Media INIs, import (reference or copy), relink, refresh, move, thumbnails |
+| `moves.c` | `moves.ini`: log of media file moves, replayed on other computers (state in `cache/moves-local.ini`) |
 | `tag.c` | Project tag list (`project.ini [tags]`) and the tags applied to each media |
 | `block.c` | Block INIs and operations: create, rename, duplicate, trim, split, delete, reference counts |
 | `timeline.c` | Timeline INIs, entry operations, duration, timestamp resolution, segment list for export |
