@@ -180,6 +180,8 @@ I/O = A/B, R repeat, M mute, [ ] speed, Ctrl+C copy frame info, 0 reset view, Ct
 
 - [x] Broky 9728d83 allows 256 open windows (was 16): up to 16 players (one audio stream each).
 
+- [x] HQ: no shared pixel budget; every HQ player decodes at its own size on screen (max 1440p).
+
 ## Possible follow-ups
 
 - UI scale (F7/F8) is one value for every monitor and is not saved; persist it in the workspace.

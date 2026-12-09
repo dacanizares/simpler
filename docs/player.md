@@ -154,8 +154,8 @@ Workspace panel shows the current factor.
 - At most 16 players: each has one of the 16 audio streams (`PLAYER_MAX_AUDIO`). Broky allows
   256 windows.
 - **HQ** (default) decodes the picture at the size it takes on screen (zoom and crop included,
-  HiDPI pixels), never above the source, at most 2560×1440 per player; all HQ players together
-  stay within four 1080p pictures (each gets smaller when they want more). After a resize the
+  HiDPI pixels), never above the source, at most 2560×1440; each player on its own, with no
+  shared limit (a 720p source costs about a third of a CPU core to decode). After a resize the
   player decodes again at the new size once it has changed by 15 % for half a second.
 - **LQ** decodes at most at 960×540, or 640×360 when more than 4 players are open.
 - ffmpeg scales with Lanczos. HQ, LQ and FSR change only the preview: never media or exports.

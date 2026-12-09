@@ -32,9 +32,8 @@
 #define EDITOR_THUMB_MAX        512
 #define EDITOR_PREVIEW_MAX_W    960
 #define EDITOR_PREVIEW_MAX_H    540
-#define EDITOR_HQ_MAX_W         2560                    // HQ: one player decodes at most 1440p...
+#define EDITOR_HQ_MAX_W         2560                    // HQ: each player decodes at most 1440p
 #define EDITOR_HQ_MAX_H         1440
-#define EDITOR_HQ_BUDGET        (4.0 * 1920 * 1080)     // ...and all of them at most four 1080p pictures
 #define EDITOR_HQ_CHANGE        0.15                    // HQ re-decodes when the size on screen changes this much
 #define EDITOR_HQ_WAIT          0.5                     // seconds after the last change (a resize drag)
 #define EDITOR_FSR_STOPS        0.2f                    // RCAS sharpness: 0 is the strongest (AMD's default 0.2)
@@ -901,21 +900,9 @@ static bool TrackShowsPicture(const Timeline *timeline, int t, int64_t time_ms)
 // < TRACK LAYERS
 
 // > PLAYERS
-// HQ players share EDITOR_HQ_BUDGET pixels: when they want more, every one gets smaller.
-static double HqBudgetScale(void)
-{
-    double total = 0;
-    for (int i = 0; i < GUI_MAX_OPEN_WINS; i++) {
-        const Editor_Win *win = &ED.wins[i];
-        const Ws_Window *state = win->used && win->type == EWs_Player ? Win_State(win) : NULL;
-        if (state != NULL && !state->player.low_quality) total += (double)win->want_w * (double)win->want_h;
-    }
-    return total > EDITOR_HQ_BUDGET ? sqrt(EDITOR_HQ_BUDGET / total) : 1.0;
-}
-
 // The size a player decodes at, with the source's aspect ratio and never above the source.
 // LQ: at most 960x540 (640x360 with more than 4 players). HQ: the size the picture takes on
-// screen (zoom and crop included), within the per-player cap and the shared budget.
+// screen (zoom and crop included), each player on its own, at most EDITOR_HQ_MAX_W x _H.
 static void FitPreviewSize(const Editor_Win *win, int source_w, int source_h, int *out_w, int *out_h)
 {
     const Ws_Window *state = Win_State(win);
@@ -923,9 +910,8 @@ static void FitPreviewSize(const Editor_Win *win, int source_w, int source_h, in
     int max_w = PlayerCount() > 4 ? EDITOR_PREVIEW_MAX_W * 2 / 3 : EDITOR_PREVIEW_MAX_W;
     int max_h = PlayerCount() > 4 ? EDITOR_PREVIEW_MAX_H * 2 / 3 : EDITOR_PREVIEW_MAX_H;
     if (hq) {
-        double scale = HqBudgetScale();
-        max_w = (int)FloatMin((float)(win->want_w * scale), EDITOR_HQ_MAX_W);
-        max_h = (int)FloatMin((float)(win->want_h * scale), EDITOR_HQ_MAX_H);
+        max_w = (int)FloatMin((float)win->want_w, EDITOR_HQ_MAX_W);
+        max_h = (int)FloatMin((float)win->want_h, EDITOR_HQ_MAX_H);
         if (max_w < 64) max_w = 64;
         if (max_h < 36) max_h = 36;
     }
