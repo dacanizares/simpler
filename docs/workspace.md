@@ -11,7 +11,9 @@ Every panel is a window inside the editor: **1 Media + 2 Blocks** (the library),
 **Inspector**, **3 Compositor** (the timeline, with its clip toolbar), the **Workspace panel**, and any number of **players** ([player.md](player.md)).
 Windows are moved by their title bar and resized from their bottom edge. **Window** in the menu
 bar opens players and toggles the panels. The first time a project is opened the editor creates
-library, player, inspector and timeline in the classic arrangement.
+library, player, inspector and timeline in the classic arrangement. Players use Broky's dark
+theme; the Inspector (1 Media, 2 Block, 3 Compositor) and the Workspace panel (General,
+Monitors, Presets) group their parts in tabs.
 
 **Windows** in the menu bar lists every open window front to back; a click brings one to the
 front. Its last item, **Reorder and edit windows...**, opens the **Windows** manager: the same list

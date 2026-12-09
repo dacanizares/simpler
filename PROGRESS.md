@@ -164,6 +164,8 @@ I/O = A/B, R repeat, M mute, [ ] speed, Ctrl+C copy frame info, 0 reset view, Ct
 - [x] New players start muted and repeating (whole source until A/B are marked; Clear keeps
       repeat). `add-player --sound --no-repeat`. A frame step right after a seek no longer repeats
       the shown frame (steps wait for the seek's frames).
+- [x] Broky updated (tabs, draw state). Players use the dark theme (Abstractica); Broky tabs in
+      the Inspector and the Workspace panel, and Editor | Music tabs in the menu bar.
 
 ## Possible follow-ups
 

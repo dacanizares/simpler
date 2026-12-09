@@ -481,6 +481,23 @@ static Rectangle Inset(Rectangle shape, float amount)
     return (Rectangle){ shape.x + amount, shape.y + amount, shape.width - amount * 2, shape.height - amount * 2 };
 }
 
+// The panel of a tab view, clipped: GUI_TabView resets the grid to it before a tab's contents run.
+static Rectangle TabArea(void)
+{
+    Rectangle area = GUI_CTX.temp->grid.current_workspace;
+    BeginScissorModeRect(area);
+    return area;
+}
+
+// Broky tabs in the editor's font over `area`; the selected tab draws in TabArea(), clipped to it.
+static void DrawTabView(Rectangle area, GUI_Tabs *tabs)
+{
+    GUI_Opt opt = (GUI_Opt){ .colors = EGUI_ThemeColor_Gray, .font = EDITOR_FONT };
+    BeginScissorModeRect(area);
+    GUI_TabView(GUI_MakeBoxEx(area, opt), tabs);
+    BeginScissorModeRect(area);
+}
+
 static void FormatShort(char *out, size_t size, int64_t ms)
 {
     if (ms < 0) ms = 0;
@@ -2165,7 +2182,7 @@ static void RunAction(EAction action, Rectangle timeline_area)
         }
         if (!ED.ws.minimal && ED.music != NULL) Player_Pause(ED.music);
         MarkWorkspaceDirty();
-        SetStatus(false, ED.ws.minimal ? "Minimal audio player (Window > Editor windows to go back)" : "Editor windows");
+        SetStatus(false, ED.ws.minimal ? "Minimal audio player (the Editor tab goes back)" : "Editor windows");
         break;
     case EAction_DeleteTag:         OpenPrompt(EPrompt_DeleteTag, "Delete tag (id; it must not be applied to any video):", ""); break;
     case EAction_AppendBlock:       ActionAppendBlock(); break;
@@ -2670,8 +2687,9 @@ static void DrawMenuBar(Rectangle bar)
     static const int file_owner = 0, media_owner = 0, blocks_owner = 0, compositor_owner = 0, export_owner = 0, window_owner = 0, windows_owner = 0;
     GUI_ThemeColors colors = Colors();
     DrawRectangleRec(bar, colors.bg_color_2);
-    // Seven menus: narrower than 190 px when the bar is small (Steam Deck), leaving room for the title.
-    float menu_width = FloatMin(190 * Scale(), bar.width / 7.6f);
+    // Seven menus: narrower than 190 px when the bar is small (Steam Deck), leaving room for the tabs and title.
+    float strip_width = 2 * 110 * Scale();     // The Editor and Music tabs
+    float menu_width = FloatMin(190 * Scale(), (bar.width - strip_width) / 7.6f);
     GUI_GridReset(bar);
     GUI_GridForXY(menu_width, bar.height, 0);
     GUI_ButtonMenu(GUI_MakeBox(GUI_GridNextX()), &file_owner, "File", NULL, Menu_File);
@@ -2684,7 +2702,17 @@ static void DrawMenuBar(Rectangle bar)
         GUI_ButtonMenu(GUI_MakeBox(GUI_GridNextX()), &windows_owner, "Windows", NULL, Menu_Windows);
     }
     if (ED.has_project) {
-        float menus_end = bar.x + 7 * menu_width + 16;
+        // Two views of the project, as tabs: the editor windows, or the minimal audio player.
+        static const GUI_Tab view_list[] = { { "Editor", NULL, NULL }, { "Music", NULL, NULL } };
+        static int view = 0;
+        static GUI_Tabs view_tabs = { &view, 2, view_list, 0, 0 };
+        view = ED.ws.minimal ? 1 : 0;
+        Rectangle strip = { bar.x + 7 * menu_width + 8 * Scale(), bar.y, strip_width, bar.height };
+        GUI_Opt opt = (GUI_Opt){ .colors = EGUI_ThemeColor_Gray, .font = EDITOR_FONT };
+        if (GUI_TabStrip(GUI_MakeBoxEx(strip, opt), &view_tabs)) ED.action = EAction_ToggleMinimal;
+        view_tabs.shown = view;
+
+        float menus_end = strip.x + strip.width + 16;
         const char *title = TextFormat("%s  [%s]", ED.project.name, ED.project.root);
         float x = FloatMax(menus_end, bar.x + bar.width - LabelWidth(title, 0.85f) - 16 * Scale());
         BeginScissorModeRect((Rectangle){ menus_end, bar.y, bar.width - menus_end, bar.height });
@@ -3523,29 +3551,26 @@ static void DrawTimelineInspector(Rectangle area)
     if (InspectorButton(&area, "New compositor...", EGUI_ThemeColor_Gray)) ED.action = EAction_NewTimeline;
 }
 
+// Tabs in workflow order; ED.inspector picks the tab, so a selection elsewhere switches it.
+static void InspectorTab_Media(void)    { DrawMediaInspector(TabArea()); }
+static void InspectorTab_Block(void)    { DrawBlockInspector(TabArea()); }
+static void InspectorTab_Timeline(void) { DrawTimelineInspector(TabArea()); }
+
 static void DrawInspector(Rectangle area)
 {
-    GUI_ThemeColors colors = Colors();
-    DrawRectangleRec(area, colors.bg_color_1);
-    area = Inset(area, 2);
-    Rectangle tabs = TakeTop(&area, RowHeight());
-    GUI_GridReset(tabs);
-    GUI_GridForXY(tabs.width / 3, tabs.height, 0);
-    // Tabs in workflow order.
-    const char *names[] = { "1 Media", "2 Block", "3 Compositor" };
-    const EInspector tabs_order[] = { EInspector_Media, EInspector_Block, EInspector_Timeline };
+    static const GUI_Tab tab_list[] = {
+        { "1 Media", NULL, InspectorTab_Media },
+        { "2 Block", NULL, InspectorTab_Block },
+        { "3 Compositor", NULL, InspectorTab_Timeline },
+    };
+    static const EInspector tabs_order[] = { EInspector_Media, EInspector_Block, EInspector_Timeline };
+    static int selected = 0;
+    static GUI_Tabs tabs = { &selected, 3, tab_list, 0, 0 };
     for (int i = 0; i < 3; i++) {
-        bool active = ED.inspector == tabs_order[i];
-        if (GUI_Button(GUI_MakeBoxColor(GUI_GridNextX(), active ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray), names[i], NULL)) ED.inspector = tabs_order[i];
+        if (ED.inspector == tabs_order[i]) selected = i;
     }
-    TakeTop(&area, 4);
-    BeginScissorModeRect(area);
-    switch (ED.inspector) {
-    case EInspector_Block:    DrawBlockInspector(area); break;
-    case EInspector_Media:    DrawMediaInspector(area); break;
-    case EInspector_Timeline: DrawTimelineInspector(area); break;
-    }
-    EndScissorMode();
+    DrawTabView(area, &tabs);
+    ED.inspector = tabs_order[selected];
 }
 // < INSPECTOR PANEL
 
@@ -4048,8 +4073,9 @@ static void DrawTimeline(Rectangle area)
 // < TIMELINE PANEL
 
 // > WORKSPACE PANEL
-static void DrawWorkspacePanel(Rectangle area)
+static void WorkspaceTab_General(void)
 {
+    Rectangle area = TabArea();
     GUI_ThemeColors colors = Colors();
     float row = RowHeight();
     Label(TextFormat("%s: %d window(s), %d player(s)", ED.ws.name, ED.ws.window_count, PlayerCount()), (Vector2){ area.x + 4, area.y }, colors.tx_color_0, 0.75f);
@@ -4076,9 +4102,13 @@ static void DrawWorkspacePanel(Rectangle area)
     if (GUI_Button(GUI_MakeBoxColor(desktop, ED.ws.desktop_mode ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray),
                    ED.ws.desktop_mode ? "Desktop mode: ON (all enabled monitors)" : "Desktop mode: OFF (normal window)", NULL)) ED.action = EAction_ToggleDesktop;
     BeginScissorModeRect(area);
+}
 
-    Label("MONITORS", (Vector2){ area.x + 4, area.y }, colors.tx_color_1, 0.7f);
-    TakeTop(&area, row * 0.8f);
+static void WorkspaceTab_Monitors(void)
+{
+    Rectangle area = TabArea();
+    GUI_ThemeColors colors = Colors();
+    float row = RowHeight();
     for (int i = 0; i < ED.ws.monitor_count && area.height >= row * 2; i++) {
         Layout_Monitor *monitor = &ED.ws.monitors[i];
         const Layout *layout = Workspace_FindLayout(&ED.ws, monitor->layout);
@@ -4104,8 +4134,14 @@ static void DrawWorkspacePanel(Rectangle area)
         }
         BeginScissorModeRect(area);
     }
+}
 
-    Label(ED.ws.preset[0] ? TextFormat("PRESETS  (current: %s; Save preset overwrites it)", ED.ws.preset) : "PRESETS  (none current: Save preset asks for a name)",
+static void WorkspaceTab_Presets(void)
+{
+    Rectangle area = TabArea();
+    GUI_ThemeColors colors = Colors();
+    float row = RowHeight();
+    Label(ED.ws.preset[0] ? TextFormat("Current: %s (Save preset overwrites it)", ED.ws.preset) : "None current: Save preset asks for a name",
           (Vector2){ area.x + 4, area.y }, colors.tx_color_1, 0.7f);
     TakeTop(&area, row * 0.8f);
     char **names = NULL;
@@ -4142,6 +4178,18 @@ static void DrawWorkspacePanel(Rectangle area)
     }
     Util_FreeList(names, count);
     if (count == 0) Label("none yet: Save preset keeps a snapshot", (Vector2){ area.x + 4, area.y }, colors.tx_color_1, 0.65f);
+}
+
+static void DrawWorkspacePanel(Rectangle area)
+{
+    static const GUI_Tab tab_list[] = {
+        { "General", NULL, WorkspaceTab_General },
+        { "Monitors", NULL, WorkspaceTab_Monitors },
+        { "Presets", NULL, WorkspaceTab_Presets },
+    };
+    static int selected = 0;
+    static GUI_Tabs tabs = { &selected, 3, tab_list, 0, 0 };
+    DrawTabView(area, &tabs);
 }
 // < WORKSPACE PANEL
 

@@ -109,7 +109,8 @@ next time ([docs/workspace.md](docs/workspace.md)).
 - **Albums**: in the media or block inspector, **New album** and one toggle per album add or take
   out the selected media or block; the media list has **All media** and one button per album
   (album order, blocks shown as "block of ..."). Blocks take tags like media (block inspector).
-- **Minimal audio player**: Window > Minimal audio player hides the editor windows and shows
+- **Minimal audio player**: the **Music** tab in the menu bar (or Window > Minimal audio player)
+  hides the editor windows (the **Editor** tab brings them back) and shows
   albums (Up/Down order them, New album), the chosen album's items (click plays, Up/Down/Out) or
   every audio file (**+ album** adds to the last album chosen), and a transport (previous, play,
   next, Repeat/Once, volume, seek bar). It plays the list in order. `Space`, `←`/`→`, `↑`/`↓`.
