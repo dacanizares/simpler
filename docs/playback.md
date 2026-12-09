@@ -23,7 +23,7 @@ GUI thread    Player_Update(): presents the newest frame whose time <= clock,
 - **Non-blocking GUI.** Decoding, process I/O and waiting happen on the two decoder threads.
   The GUI thread only takes a mutex briefly to swap pointers. Seeking kills the decoder processes
   (unblocking their reads), joins the threads and restarts them at the new position.
-- **Bounded memory.** At most 6 frames (+1 shown) at the preview size (≤ 960×540) and 0.5 s of
+- **Bounded memory.** At most 6 frames (+1 shown) at the preview size (HQ ≤ 2560×1440, LQ ≤ 960×540) and 0.5 s of
   audio are buffered.
 - **Timestamps.** Each segment is decoded with an accurate input seek and converted to a constant
   preview frame rate by ffmpeg's `fps` filter, which uses the real source timestamps. Frame *n* of
@@ -65,8 +65,9 @@ that 12 create/destroy cycles leave no file descriptors open.
 
 ## Preview settings
 
-- Size: the source (or timeline export) aspect ratio fitted into 960×540 (640×360 when more
-  than 4 players are open), never upscaled.
+- Size: chosen by the GUI (`Player_Config`): the source (or timeline export) aspect ratio fitted
+  into the size on screen (HQ, see [player.md](player.md#performance)) or into 960×540 (LQ;
+  640×360 when more than 4 players are open), never upscaled. ffmpeg scales with Lanczos.
 - Frame rate: the media's rate for source/block previews, the timeline's export rate for timeline
   preview (capped at 60).
 

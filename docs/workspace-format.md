@@ -52,7 +52,7 @@ that are not connected are kept.
 ## windows/&lt;id&gt;.ini
 
 Every window has the same `[window]` section (type and placement). Players add their
-`[player]`, `[playback]`, `[repeat]`, `[viewport]` and `[crop]` sections; timelines add
+`[player]`, `[playback]`, `[repeat]`, `[video]`, `[viewport]` and `[crop]` sections; timelines add
 `[timeline]`. New players start muted and repeating (whole source while A and B are unset); a
 player file without `muted` or `[repeat] enabled` loads with `true` for them.
 
@@ -86,6 +86,10 @@ muted=false
 enabled=true
 a_ms=712                ; -1 = unset
 b_ms=1083               ; exclusive
+
+[video]
+quality=hq              ; hq: decoded at the size on screen; lq: at most 960x540 (view only)
+fsr=false               ; FidelityFX FSR 1 upscaling + sharpening when drawn (view only)
 
 [viewport]
 fit=contain             ; contain, cover, original

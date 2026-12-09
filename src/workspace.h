@@ -46,6 +46,8 @@ typedef struct {
     int64_t     a_ms;               // -1 when unset
     int64_t     b_ms;
     View_State  view;
+    bool        low_quality;        // LQ: decode at most 960x540; HQ (default): at the size on screen
+    bool        fsr;                // FidelityFX FSR 1 upscaling and sharpening when drawn
 } Ws_Player;
 
 typedef struct {

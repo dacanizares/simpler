@@ -448,6 +448,8 @@ static void TestSourcesAndWorkspace(const char *work_dir)
     a->player.a_ms = 1000;
     a->player.b_ms = 2000;
     a->player.edit_mode = true;
+    a->player.low_quality = true;
+    a->player.fsr = true;
     a->player.view.zoom = 2.0f;
     a->player.view.crop_enabled = true;
     a->player.view.crop = (View_Rect){ 0.25f, 0.2f, 0.5f, 0.6f };
@@ -491,6 +493,8 @@ static void TestSourcesAndWorkspace(const char *work_dir)
           ra->player.view.crop_enabled && Near(ra->player.view.crop.height, 0.6f) && ra->docked && strcmp(ra->slot, "top_left") == 0,
           "player state round trip (position, playing, volume, A/B, mode, zoom, crop, docking)");
     CHECK(Workspace_Find(&again, "player002")->player.muted, "mute round trip");
+    CHECK(ra != NULL && ra->player.low_quality && ra->player.fsr && !Workspace_Find(&again, "player002")->player.low_quality &&
+          !Workspace_Find(&again, "player002")->player.fsr, "video quality (HQ/LQ) and FSR round trip");
     CHECK(rt != NULL && Near(rt->timeline.px_per_second, 120) && rt->timeline.scroll_ms == 5000 && rt->timeline.playhead_ms == 12500,
           "timeline zoom, scroll and playhead round trip");
     CHECK(again.desktop_mode && again.monitor_count == 1 && strcmp(again.monitors[0].layout, "grid_2x2") == 0, "monitor layout round trip");
@@ -557,6 +561,8 @@ static void TestSourcesAndWorkspace(const char *work_dir)
     Ws_Window fresh = Ws_DefaultWindow(EWs_Player);
     CHECK(fresh.player.muted && fresh.player.repeat && fresh.player.a_ms == -1 && fresh.player.b_ms == -1,
           "new players start muted, repeating the whole source");
+    CHECK(!fresh.player.low_quality && !fresh.player.fsr && !hand_written->player.low_quality && !hand_written->player.fsr,
+          "players default to HQ with FSR off");
     Project_Issues issues;
     int problems = Workspace_Validate(&project, &edited_ws, &issues);
     bool saw_ghost = false, saw_missing = false;

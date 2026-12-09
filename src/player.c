@@ -232,7 +232,7 @@ static bool SpawnVideoDecoder(Player *player, const Ffmpeg_Segment *segment, int
     SecondsArg(duration, sizeof(duration), (double)length_ms);
     snprintf(fps, sizeof(fps), "%.6f", player->config.fps);
     snprintf(filter, sizeof(filter),
-        "fps=%s,scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2:color=black,format=rgba",
+        "fps=%s,scale=%d:%d:force_original_aspect_ratio=decrease:flags=lanczos,pad=%d:%d:(ow-iw)/2:(oh-ih)/2:color=black,format=rgba",
         fps, player->config.width, player->config.height, player->config.width, player->config.height);
     const char *argv[] = {
         Ffmpeg_Binary(), "-nostdin", "-v", "error", "-ss", seek, "-t", duration, "-i", input,

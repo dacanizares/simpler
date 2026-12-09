@@ -40,18 +40,14 @@ The title-bar button switches between:
 
 - **Compact**: picture, play/pause, position bar, time, and A, B, New block. For watching and
   cutting blocks.
-- **Edit**: adds the A/B line, exact frame number, and two rows of controls:
+- **Edit**: adds the A/B line, exact frame number, the transport beside two tabs, **Play** and
+  **Block**:
 
-| Row 1 | |
+| Transport (always shown) | |
 |---|---|
 | `\|<` `<` Play `>` `>\|` | Start (A when repeating), frame back, play/pause, frame forward, end |
-| A, B | Mark A at the shown frame; mark B at the end of the shown frame |
-| A--, A++, B--, B++ | Shown with repeat on, or when the player shows a block. Move A or B one source frame earlier/later. With repeat on they move the marks (and show the edge frame), except on a block without marks; there, and with repeat off, they trim the block start/end, which changes every use of the block |
-| Repeat | Loop A..B (A inclusive, B exclusive). An unset mark is the start/end of the source, so without marks the whole source repeats. On by default |
-| Clear | Forget A and B (repeat, if on, covers the whole source again) |
-| New block | Create blocks from A..B (below) |
 
-| Row 2 | |
+| Play tab | |
 |---|---|
 | Vol -, Vol + | Volume 0–200 % in steps of 10 % |
 | Mute | Silence this player only. New players start muted |
@@ -61,6 +57,16 @@ The title-bar button switches between:
 | Crop / Uncrop | Arm crop drawing, or remove the crop |
 | Reset view | Zoom 100 %, centred, `contain` |
 | Show comp | Show the current compositor (timeline) in this player |
+| HQ / LQ | HQ (default): decode at the size the picture takes on screen. LQ: at most 960×540 (below) |
+| FSR On / Off | Draw the picture with AMD FidelityFX FSR 1: edge-aware upscaling and sharpening (below) |
+
+| Block tab | |
+|---|---|
+| A, B | Mark A at the shown frame; mark B at the end of the shown frame |
+| A--, A++, B--, B++ | Shown with repeat on, or when the player shows a block. Move A or B one source frame earlier/later. With repeat on they move the marks (and show the edge frame), except on a block without marks; there, and with repeat off, they trim the block start/end, which changes every use of the block |
+| Repeat | Loop A..B (A inclusive, B exclusive). An unset mark is the start/end of the source, so without marks the whole source repeats. On by default |
+| Clear | Forget A and B (repeat, if on, covers the whole source again) |
+| Save A..B as new block | Create blocks from A..B (below) |
 
 ## A/B and blocks
 
@@ -144,6 +150,11 @@ Workspace panel shows the current factor.
 
 - At most 10 players (Broky has 16 windows; library, inspector, timeline and the workspace panel
   use the rest).
-- Pictures are decoded at most at 960×540, or 640×360 when more than 4 players are open.
+- **HQ** (default) decodes the picture at the size it takes on screen (zoom and crop included,
+  HiDPI pixels), never above the source, at most 2560×1440 per player; all HQ players together
+  stay within four 1080p pictures (each gets smaller when they want more). After a resize the
+  player decodes again at the new size once it has changed by 15 % for half a second.
+- **LQ** decodes at most at 960×540, or 640×360 when more than 4 players are open.
+- ffmpeg scales with Lanczos. HQ, LQ and FSR change only the preview: never media or exports.
 - A frame is uploaded to the GPU only when a new one is ready.
 - Frame indexes are built once per file on one background thread and kept for the session.

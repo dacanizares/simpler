@@ -29,6 +29,11 @@
 #define EDITOR_THUMB_MAX        512
 #define EDITOR_PREVIEW_MAX_W    960
 #define EDITOR_PREVIEW_MAX_H    540
+#define EDITOR_HQ_MAX_W         2560                    // HQ: one player decodes at most 1440p...
+#define EDITOR_HQ_MAX_H         1440
+#define EDITOR_HQ_BUDGET        (4.0 * 1920 * 1080)     // ...and all of them at most four 1080p pictures
+#define EDITOR_HQ_CHANGE        0.15                    // HQ re-decodes when the size on screen changes this much
+#define EDITOR_HQ_WAIT          0.5                     // seconds after the last change (a resize drag)
 #define EDITOR_DRAG_THRESHOLD   6.0f
 #define EDITOR_TRIM_HANDLE      6.0f
 #define EDITOR_MIN_BLOCK_MS     40
@@ -171,6 +176,13 @@ typedef struct {
     int         layer_count;        // Tracks of the timeline when the layers were built (0 = none)
     int         image_w;            // Source picture size (1:1 zoom, crop)
     int         image_h;
+    int         want_w;             // HQ: decode size for one decoded pixel per screen pixel (PlayerWin_Screen)
+    int         want_h;
+    int         decode_w;           // Size the player decodes at now
+    int         decode_h;
+    double      resize_since;       // When the HQ size started to differ from decode_w (0 = same)
+    int         tab;                // Edit mode: Play or Block tab
+    GUI_Tabs    tabs;
     bool        source_dirty;       // Rebuild the segments after project edits
     bool        scrubbing;
     double      last_seek;
@@ -784,11 +796,34 @@ static bool TrackShowsPicture(const Timeline *timeline, int t, int64_t time_ms)
 // < TRACK LAYERS
 
 // > PLAYERS
-static void FitPreviewSize(int source_w, int source_h, int *out_w, int *out_h)
+// HQ players share EDITOR_HQ_BUDGET pixels: when they want more, every one gets smaller.
+static double HqBudgetScale(void)
 {
-    // Performance safeguard: with many players each one decodes a smaller picture.
+    double total = 0;
+    for (int i = 0; i < GUI_MAX_OPEN_WINS; i++) {
+        const Editor_Win *win = &ED.wins[i];
+        const Ws_Window *state = win->used && win->type == EWs_Player ? Win_State(win) : NULL;
+        if (state != NULL && !state->player.low_quality) total += (double)win->want_w * (double)win->want_h;
+    }
+    return total > EDITOR_HQ_BUDGET ? sqrt(EDITOR_HQ_BUDGET / total) : 1.0;
+}
+
+// The size a player decodes at, with the source's aspect ratio and never above the source.
+// LQ: at most 960x540 (640x360 with more than 4 players). HQ: the size the picture takes on
+// screen (zoom and crop included), within the per-player cap and the shared budget.
+static void FitPreviewSize(const Editor_Win *win, int source_w, int source_h, int *out_w, int *out_h)
+{
+    const Ws_Window *state = Win_State(win);
+    bool hq = state != NULL && !state->player.low_quality && win->want_w > 0 && win->want_h > 0;
     int max_w = PlayerCount() > 4 ? EDITOR_PREVIEW_MAX_W * 2 / 3 : EDITOR_PREVIEW_MAX_W;
     int max_h = PlayerCount() > 4 ? EDITOR_PREVIEW_MAX_H * 2 / 3 : EDITOR_PREVIEW_MAX_H;
+    if (hq) {
+        double scale = HqBudgetScale();
+        max_w = (int)FloatMin((float)(win->want_w * scale), EDITOR_HQ_MAX_W);
+        max_h = (int)FloatMin((float)(win->want_h * scale), EDITOR_HQ_MAX_H);
+        if (max_w < 64) max_w = 64;
+        if (max_h < 36) max_h = 36;
+    }
     if (source_w <= 0 || source_h <= 0) { source_w = 16; source_h = 9; }
     double ratio = (double)source_w / (double)source_h;
     int w = max_w, h = (int)(max_w / ratio);
@@ -824,8 +859,11 @@ static void PlayerWin_Apply(Editor_Win *win, int64_t seek_ms, bool play)
         return;
     }
     Player_Config config = { .fps = Ffmpeg_ParseRational(info.fps), .audio_output = true };
-    FitPreviewSize(info.width, info.height, &config.width, &config.height);
+    FitPreviewSize(win, info.width, info.height, &config.width, &config.height);
     if (config.fps <= 0 || config.fps > 60) config.fps = 30;
+    win->decode_w = config.width;
+    win->decode_h = config.height;
+    win->resize_since = 0;
     Player_SetSource(win->player, info.segments, info.count, config);
     PlayerWin_BuildLayers(win, p, config);
     win->image_w = info.width > 0 ? info.width : config.width;
@@ -1615,6 +1653,21 @@ static void UpdateWorkspace(void)
 }
 
 // Audible players share the output: 1/sqrt(n) headroom keeps the mix from clipping.
+// HQ follows the size on screen: once it has differed by EDITOR_HQ_CHANGE for EDITOR_HQ_WAIT
+// seconds (not while scrubbing), the player decodes again at the new size, where it was.
+static void PlayerWin_FollowSize(Editor_Win *win)
+{
+    const Ws_Window *state = Win_State(win);
+    if (state == NULL || !Player_HasSource(win->player) || win->decode_w <= 0) return;
+    int w = 0, h = 0;
+    FitPreviewSize(win, win->image_w, win->image_h, &w, &h);
+    bool differs = fabs((double)(w - win->decode_w)) > win->decode_w * EDITOR_HQ_CHANGE;
+    if (!differs || win->scrubbing) { win->resize_since = 0; return; }
+    if (win->resize_since == 0) { win->resize_since = GetTime(); return; }
+    if (GetTime() - win->resize_since < EDITOR_HQ_WAIT) return;
+    PlayerWin_Apply(win, Player_Position(win->player), Player_IsPlaying(win->player));
+}
+
 static void UpdatePlayers(void)
 {
     int audible = 0;
@@ -1631,6 +1684,7 @@ static void UpdatePlayers(void)
             bool playing = Player_IsPlaying(win->player);
             PlayerWin_Apply(win, Player_Position(win->player), playing);
         }
+        PlayerWin_FollowSize(win);
         Player_SetMixGain(win->player, gain);
         if (Player_Update(win->player)) UploadFrame(win);
         PlayerWin_SyncLayers(win);
@@ -3004,6 +3058,13 @@ static void PlayerWin_Screen(Editor_Win *win, Ws_Player *p, Rectangle screen)
     if (win->crop_mode) view.crop_enabled = false;     // Show the whole picture while cropping
     float image_w = (float)(win->image_w > 0 ? win->image_w : 16);
     float image_h = (float)(win->image_h > 0 ? win->image_h : 9);
+    // HQ: one decoded pixel per screen pixel (render pixels, for HiDPI) for the visible part.
+    View_Rect image_src, image_dst;
+    if (View_Compute(&view, ToView(screen), image_w, image_h, image_w, image_h, &image_src, &image_dst) && image_src.width > 0 && image_src.height > 0) {
+        float dpi = GetScreenWidth() > 0 ? (float)GetRenderWidth() / (float)GetScreenWidth() : 1.0f;
+        win->want_w = (int)(image_w * image_dst.width / image_src.width * dpi);
+        win->want_h = (int)(image_h * image_dst.height / image_src.height * dpi);
+    }
     Timeline *layered = win->layer_count > 0 ? LayeredTimeline(p) : NULL;
     if (layered != NULL && layered->track_count == win->layer_count) {
         // Bottom track first; each track draws only where it has a clip with a picture.
@@ -3147,6 +3208,92 @@ static void PlayerWin_SetVolume(Editor_Win *win, Ws_Player *p, float delta)
     MarkWorkspaceDirty();
 }
 
+// The player whose tabs run now: GUI_TabView calls the contents without arguments.
+static Editor_Win *PLAYER_TAB_WIN = NULL;
+
+// Play tab: sound, speed, the view, and how the picture is decoded and drawn.
+static void PlayerTab_Play(void)
+{
+    Rectangle area = TabArea();
+    Editor_Win *win = PLAYER_TAB_WIN;
+    Ws_Window *state = Win_State(win);
+    if (state == NULL) return;
+    Ws_Player *p = &state->player;
+    float row = area.height / 2;
+    Rectangle row1 = TakeTop(&area, row);
+    Rectangle row2 = area;
+
+    GUI_GridReset(row1);
+    GUI_GridForXY(row1.width / 6.0f, row1.height, 0);
+    if (RowButton("Vol -", PLAYER_THEME)) PlayerWin_SetVolume(win, p, -0.1f);
+    if (RowButton("Vol +", PLAYER_THEME)) PlayerWin_SetVolume(win, p, +0.1f);
+    if (RowButton(p->muted ? "Unmute" : "Mute", p->muted ? EGUI_ThemeColor_Red : PLAYER_THEME)) {
+        p->muted = !p->muted;
+        Player_SetMuted(win->player, p->muted);
+        MarkWorkspaceDirty();
+    }
+    if (RowButton("Slower", PLAYER_THEME)) PlayerWin_SetSpeed(win, p, 0.5);
+    if (RowButton("Faster", PLAYER_THEME)) PlayerWin_SetSpeed(win, p, 2.0);
+    if (RowButton("Copy info", PLAYER_THEME)) PlayerWin_CopyFrameInfo(win);
+
+    GUI_GridReset(row2);
+    GUI_GridForXY(row2.width / 6.0f, row2.height, 0);
+    if (RowButton(TextFormat("Fit: %s", View_FitName(p->view.fit)), PLAYER_THEME)) {
+        p->view.fit = (EView_Fit)((p->view.fit + 1) % 3);
+        MarkWorkspaceDirty();
+    }
+    if (RowButton(win->crop_mode ? "Cancel crop" : p->view.crop_enabled ? "Uncrop" : "Crop", win->crop_mode ? EGUI_ThemeColor_Red : PLAYER_THEME)) {
+        if (win->crop_mode)               win->crop_mode = false;
+        else if (p->view.crop_enabled)  { p->view.crop_enabled = false; MarkWorkspaceDirty(); }
+        else                            { win->crop_mode = true; SetStatus(false, "%s: drag a rectangle on the picture to crop the view", win->id); }
+    }
+    if (RowButton("Reset view", PLAYER_THEME)) { View_Reset(&p->view); p->view.fit = EView_Fit_Contain; MarkWorkspaceDirty(); }
+    if (RowButton("Show comp", PLAYER_THEME)) {
+        Timeline *timeline = CurrentTimeline();
+        if (timeline != NULL) PlayerWin_SetSource(win, ESource_Timeline, timeline->id, 0);
+    }
+    // HQ decodes at the size on screen, LQ at most at 960x540; both only change the preview.
+    if (RowButton(p->low_quality ? "LQ" : "HQ", p->low_quality ? PLAYER_THEME : EGUI_ThemeColor_Green)) {
+        p->low_quality = !p->low_quality;
+        PlayerWin_Apply(win, Player_Position(win->player), Player_IsPlaying(win->player));
+        MarkWorkspaceDirty();
+    }
+    if (RowButton(p->fsr ? "FSR On" : "FSR Off", p->fsr ? EGUI_ThemeColor_Green : PLAYER_THEME)) {
+        p->fsr = !p->fsr;
+        MarkWorkspaceDirty();
+    }
+}
+
+// Block tab: A and B (with one-frame nudges), A/B repeat, and saving A..B as a new block.
+static void PlayerTab_Block(void)
+{
+    Rectangle area = TabArea();
+    Editor_Win *win = PLAYER_TAB_WIN;
+    Ws_Window *state = Win_State(win);
+    if (state == NULL) return;
+    Ws_Player *p = &state->player;
+    float row = area.height / 2;
+    Rectangle line = TakeTop(&area, row);
+
+    // A and B share the row; with A/B repeat or a block, A--/A++ and B--/B++ beside them.
+    bool nudge  = PlayerWin_CanNudge(p);
+    float half  = line.width / 2;
+    float small = nudge ? FloatMin(half / 4, 60 * Scale()) : 0;
+    Rectangle a_side = TakeLeft(&line, half);
+    if (AtButton(TakeLeft(&a_side, a_side.width - 2 * small), "A", PLAYER_THEME)) PlayerWin_Mark(win, true);
+    if (nudge) NudgeButtons(win, &a_side, small, true);
+    if (AtButton(TakeLeft(&line, line.width - 2 * small), "B", PLAYER_THEME)) PlayerWin_Mark(win, false);
+    if (nudge) NudgeButtons(win, &line, small, false);
+
+    float cell = area.width / 4;
+    if (AtButton(TakeLeft(&area, cell), "Repeat", p->repeat ? EGUI_ThemeColor_Green : PLAYER_THEME)) PlayerWin_ToggleRepeat(win);
+    if (AtButton(TakeLeft(&area, cell), "Clear", PLAYER_THEME)) PlayerWin_ClearMarks(win);
+    if (AtButton(area, "Save A..B as new block", EGUI_ThemeColor_Red)) {
+        SetActivePlayer(win->id);
+        ED.action = EAction_AddBlock;
+    }
+}
+
 static void DrawPlayerWindow(Editor_Win *win, GUI_Window *window)
 {
     Ws_Window *state = Win_State(win);
@@ -3195,63 +3342,36 @@ static void DrawPlayerWindow(Editor_Win *win, GUI_Window *window)
         return;
     }
 
-    Rectangle row2  = TakeBottom(&area, row);
-    Rectangle row1  = TakeBottom(&area, row);
+    // Edit: picture, scrub, then the Play and Block tabs with the transport beside them.
+    float strip_h   = GUI_TabStripHeight(EDITOR_FONT);
+    float border    = GUI_GetFontSetup(EDITOR_FONT)->border * Scale();
+    Rectangle tabs  = TakeBottom(&area, strip_h + 2 * row + 2 * border);
     Rectangle scrub = TakeBottom(&area, 14 * Scale());
     Rectangle info  = TakeTop(&area, row * 0.75f);
     PlayerWin_Info(win, p, info);
     PlayerWin_Screen(win, p, Inset(area, 2));
     PlayerWin_Scrub(win, p, Inset(scrub, 1));
 
-    // Ten equal buttons; with A/B repeat or a block, four small A--/A++/B--/B++ beside A and B.
-    bool nudge   = PlayerWin_CanNudge(p);
-    float small  = nudge ? 46 * Scale() : 0;
-    float cell   = (row1.width - 4 * small) / 10.4f;       // New block gets the 1.4 left over
-    Rectangle line = row1;
-    if (AtButton(TakeLeft(&line, cell), "|<", PLAYER_THEME)) Player_Seek(win->player, p->a_ms >= 0 && p->repeat ? p->a_ms : 0);
-    if (AtButton(TakeLeft(&line, cell), "<", PLAYER_THEME))  Player_StepFrame(win->player, -1);
-    if (AtButton(TakeLeft(&line, cell), Player_IsPlaying(win->player) ? "Pause" : "Play", EGUI_ThemeColor_Green)) Player_Toggle(win->player);
-    if (AtButton(TakeLeft(&line, cell), ">", PLAYER_THEME))  Player_StepFrame(win->player, +1);
-    if (AtButton(TakeLeft(&line, cell), ">|", PLAYER_THEME)) Player_Seek(win->player, Player_Duration(win->player));
-    if (AtButton(TakeLeft(&line, cell), "A", PLAYER_THEME))  PlayerWin_Mark(win, true);
-    if (nudge) NudgeButtons(win, &line, small, true);
-    if (AtButton(TakeLeft(&line, cell), "B", PLAYER_THEME))  PlayerWin_Mark(win, false);
-    if (nudge) NudgeButtons(win, &line, small, false);
-    if (AtButton(TakeLeft(&line, cell), "Repeat", p->repeat ? EGUI_ThemeColor_Green : PLAYER_THEME)) PlayerWin_ToggleRepeat(win);
-    if (AtButton(TakeLeft(&line, cell), "Clear", PLAYER_THEME)) PlayerWin_ClearMarks(win);
-    if (AtButton(line, "New block", EGUI_ThemeColor_Red)) {
-        SetActivePlayer(win->id);
-        ED.action = EAction_AddBlock;
-    }
-
+    static const GUI_Tab tab_list[] = { { "Play", NULL, PlayerTab_Play }, { "Block", NULL, PlayerTab_Block } };
+    if (win->tabs.tabs == NULL) win->tabs = (GUI_Tabs){ &win->tab, 2, tab_list, 0, 0 };
+    PLAYER_TAB_WIN = win;
     BeginScissorModeRect(window->workspace);
-    GUI_GridReset(row2);
-    GUI_GridForXY(row2.width / 10.0f, row2.height, 0);
-    if (RowButton("Vol -", PLAYER_THEME)) PlayerWin_SetVolume(win, p, -0.1f);
-    if (RowButton("Vol +", PLAYER_THEME)) PlayerWin_SetVolume(win, p, +0.1f);
-    if (RowButton(p->muted ? "Unmute" : "Mute", p->muted ? EGUI_ThemeColor_Red : PLAYER_THEME)) {
-        p->muted = !p->muted;
-        Player_SetMuted(win->player, p->muted);
-        MarkWorkspaceDirty();
-    }
-    if (RowButton("Slower", PLAYER_THEME)) PlayerWin_SetSpeed(win, p, 0.5);
-    if (RowButton("Faster", PLAYER_THEME)) PlayerWin_SetSpeed(win, p, 2.0);
-    if (RowButton("Copy info", PLAYER_THEME)) PlayerWin_CopyFrameInfo(win);
-    if (RowButton(TextFormat("Fit: %s", View_FitName(p->view.fit)), PLAYER_THEME)) {
-        p->view.fit = (EView_Fit)((p->view.fit + 1) % 3);
-        MarkWorkspaceDirty();
-    }
-    if (RowButton(win->crop_mode ? "Cancel crop" : p->view.crop_enabled ? "Uncrop" : "Crop", win->crop_mode ? EGUI_ThemeColor_Red : PLAYER_THEME)) {
-        if (win->crop_mode)               win->crop_mode = false;
-        else if (p->view.crop_enabled)  { p->view.crop_enabled = false; MarkWorkspaceDirty(); }
-        else                            { win->crop_mode = true; SetStatus(false, "%s: drag a rectangle on the picture to crop the view", win->id); }
-    }
-    if (RowButton("Reset view", PLAYER_THEME)) { View_Reset(&p->view); p->view.fit = EView_Fit_Contain; MarkWorkspaceDirty(); }
-    if (RowButton("Show comp", PLAYER_THEME)) {
-        Timeline *timeline = CurrentTimeline();
-        if (timeline != NULL) PlayerWin_SetSource(win, ESource_Timeline, timeline->id, 0);
-    }
+    GUI_TabView(GUI_MakeBoxEx(tabs, (GUI_Opt){ .colors = PLAYER_THEME, .font = EDITOR_FONT }), &win->tabs);
+    PLAYER_TAB_WIN = NULL;
+
+    // Transport on the strip, right of the tabs: always at hand while marking A and B.
+    BeginScissorModeRect(window->workspace);
+    Rectangle transport = { tabs.x, tabs.y, tabs.width, strip_h - border };
+    TakeLeft(&transport, 2 * 90 * Scale());
+    float cell = FloatMin(transport.width / 5.0f, 110 * Scale());
+    transport = TakeRight(&transport, cell * 5);
+    if (AtButton(TakeLeft(&transport, cell), "|<", PLAYER_THEME)) Player_Seek(win->player, p->a_ms >= 0 && p->repeat ? p->a_ms : 0);
+    if (AtButton(TakeLeft(&transport, cell), "<", PLAYER_THEME))  Player_StepFrame(win->player, -1);
+    if (AtButton(TakeLeft(&transport, cell), Player_IsPlaying(win->player) ? "Pause" : "Play", EGUI_ThemeColor_Green)) Player_Toggle(win->player);
+    if (AtButton(TakeLeft(&transport, cell), ">", PLAYER_THEME))  Player_StepFrame(win->player, +1);
+    if (AtButton(TakeLeft(&transport, cell), ">|", PLAYER_THEME)) Player_Seek(win->player, Player_Duration(win->player));
 }
+
 // < PLAYER WINDOW
 
 // > INSPECTOR PANEL

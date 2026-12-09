@@ -153,6 +153,8 @@ static bool LoadPlayer(const Ini *ini, Ws_Window *window, Project_Issues *issues
     player->repeat      = ParseBool(Ini_Get(ini, "repeat", "enabled"), true);
     player->a_ms        = GetInt64Or(ini, "repeat", "a_ms", -1);
     player->b_ms        = GetInt64Or(ini, "repeat", "b_ms", -1);
+    player->low_quality = strcmp(Ini_GetOr(ini, "video", "quality", "hq"), "lq") == 0;
+    player->fsr         = ParseBool(Ini_Get(ini, "video", "fsr"), false);
     if (player->speed < 0.25 || player->speed > 4)   player->speed = 1.0;
     if (player->volume < 0 || player->volume > 2)    player->volume = 1.0f;
     if (player->position_ms < 0) player->position_ms = 0;
@@ -363,6 +365,8 @@ static void SavePlayer(Ini *ini, const Ws_Window *window)
     SetBool(ini, "repeat", "enabled", player->repeat);
     Ini_SetInt64(ini, "repeat", "a_ms", player->a_ms);
     Ini_SetInt64(ini, "repeat", "b_ms", player->b_ms);
+    Ini_Set(ini, "video", "quality", player->low_quality ? "lq" : "hq");
+    SetBool(ini, "video", "fsr", player->fsr);
     Ini_Set(ini, "viewport", "fit", View_FitName(player->view.fit));
     SetFloat(ini, "viewport", "zoom", player->view.zoom);
     SetFloat(ini, "viewport", "pan_x", player->view.pan_x);
