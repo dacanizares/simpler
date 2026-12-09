@@ -33,6 +33,7 @@
 #define EDITOR_TRIM_HANDLE      6.0f
 #define EDITOR_MIN_BLOCK_MS     40
 #define EDITOR_FONT             EGUI_Font_ShareTech     // Smooth TTF atlas shipped with Broky
+#define PLAYER_THEME            EGUI_ThemeColor_Abstractica  // Broky's dark theme: players are dark
 #define EDITOR_MAX_PLAYERS      10                      // Broky has 16 windows; 4 are panels
 #define WINDOW_MENU_PRESETS     8                       // Presets listed in the Window menu
 #define MEDIA_MENU_ITEMS        20                      // Media listed in the 1 Media menu
@@ -418,6 +419,11 @@ static float RowHeight(void)
 static GUI_ThemeColors Colors(void)
 {
     return GUI_GetThemeColors(EGUI_ThemeColor_Gray);
+}
+
+static GUI_ThemeColors PlayerColors(void)
+{
+    return GUI_GetThemeColors(PLAYER_THEME);
 }
 
 static void Label(const char *text, Vector2 position, Color tint, float size)
@@ -1065,7 +1071,7 @@ static Editor_Win *OpenEditorWin(const char *id)
     Util_CopyString(win->id, sizeof(win->id), id);
     if (win->type == EWs_Player) win->player = Player_Create();
     UpdateTitle(win);
-    GUI_OpenWindow(win->win_id, win->title, EGUI_ThemeColor_Gray, NULL, false, DrawWindowContents);
+    GUI_OpenWindow(win->win_id, win->title, win->type == EWs_Player ? PLAYER_THEME : EGUI_ThemeColor_Gray, NULL, false, DrawWindowContents);
     ApplyWindowShape(win);
     if (win->type == EWs_Player) {
         const Ws_Player *p = &state->player;
@@ -2922,7 +2928,7 @@ static bool TitleButton(GUI_Window *window, int index_from_right, const char *te
 
 static void PlayerWin_Scrub(Editor_Win *win, Ws_Player *p, Rectangle bar)
 {
-    GUI_ThemeColors colors = Colors();
+    GUI_ThemeColors colors = PlayerColors();
     DrawRectangleRec(bar, colors.bg_color_3);
     int64_t duration = Player_Duration(win->player);
     if (duration <= 0) return;
@@ -3057,7 +3063,7 @@ static void PlayerWin_Screen(Editor_Win *win, Ws_Player *p, Rectangle screen)
 
 static void PlayerWin_Info(Editor_Win *win, Ws_Player *p, Rectangle info)
 {
-    GUI_ThemeColors colors = Colors();
+    GUI_ThemeColors colors = PlayerColors();
     int64_t position = Player_Position(win->player);
     char now[32], total[32], a[32] = "-", b[32] = "-";
     FormatShort(now, sizeof(now), position);
@@ -3145,8 +3151,8 @@ static void DrawPlayerWindow(Editor_Win *win, GUI_Window *window)
         PlayerWin_Screen(win, p, area);
         if (GUI_Button(GUI_MakeBoxColor(play, EGUI_ThemeColor_Green), Player_IsPlaying(win->player) ? "Pause" : "Play", NULL)) Player_Toggle(win->player);
         // Making blocks is step 2 of the workflow, so A, B and New block stay visible here too.
-        if (GUI_Button(GUI_MakeBoxColor(mark_a, EGUI_ThemeColor_Gray), "A", NULL)) PlayerWin_Mark(win, true);
-        if (GUI_Button(GUI_MakeBoxColor(mark_b, EGUI_ThemeColor_Gray), "B", NULL)) PlayerWin_Mark(win, false);
+        if (GUI_Button(GUI_MakeBoxColor(mark_a, PLAYER_THEME), "A", NULL)) PlayerWin_Mark(win, true);
+        if (GUI_Button(GUI_MakeBoxColor(mark_b, PLAYER_THEME), "B", NULL)) PlayerWin_Mark(win, false);
         if (nudge) {
             NudgeButtons(win, &nudge_a, 46 * Scale(), true);
             NudgeButtons(win, &nudge_b, 46 * Scale(), false);
@@ -3157,7 +3163,7 @@ static void DrawPlayerWindow(Editor_Win *win, GUI_Window *window)
         }
         BeginScissorModeRect(window->workspace);
         PlayerWin_Scrub(win, p, Inset(bar, 3));
-        Label(now, (Vector2){ clock.x + 4, clock.y }, Colors().tx_color_0, 0.7f);
+        Label(now, (Vector2){ clock.x + 4, clock.y }, PlayerColors().tx_color_0, 0.7f);
         return;
     }
 
@@ -3174,17 +3180,17 @@ static void DrawPlayerWindow(Editor_Win *win, GUI_Window *window)
     float small  = nudge ? 46 * Scale() : 0;
     float cell   = (row1.width - 4 * small) / 10.4f;       // New block gets the 1.4 left over
     Rectangle line = row1;
-    if (AtButton(TakeLeft(&line, cell), "|<", EGUI_ThemeColor_Gray)) Player_Seek(win->player, p->a_ms >= 0 && p->repeat ? p->a_ms : 0);
-    if (AtButton(TakeLeft(&line, cell), "<", EGUI_ThemeColor_Gray))  Player_StepFrame(win->player, -1);
+    if (AtButton(TakeLeft(&line, cell), "|<", PLAYER_THEME)) Player_Seek(win->player, p->a_ms >= 0 && p->repeat ? p->a_ms : 0);
+    if (AtButton(TakeLeft(&line, cell), "<", PLAYER_THEME))  Player_StepFrame(win->player, -1);
     if (AtButton(TakeLeft(&line, cell), Player_IsPlaying(win->player) ? "Pause" : "Play", EGUI_ThemeColor_Green)) Player_Toggle(win->player);
-    if (AtButton(TakeLeft(&line, cell), ">", EGUI_ThemeColor_Gray))  Player_StepFrame(win->player, +1);
-    if (AtButton(TakeLeft(&line, cell), ">|", EGUI_ThemeColor_Gray)) Player_Seek(win->player, Player_Duration(win->player));
-    if (AtButton(TakeLeft(&line, cell), "A", EGUI_ThemeColor_Gray))  PlayerWin_Mark(win, true);
+    if (AtButton(TakeLeft(&line, cell), ">", PLAYER_THEME))  Player_StepFrame(win->player, +1);
+    if (AtButton(TakeLeft(&line, cell), ">|", PLAYER_THEME)) Player_Seek(win->player, Player_Duration(win->player));
+    if (AtButton(TakeLeft(&line, cell), "A", PLAYER_THEME))  PlayerWin_Mark(win, true);
     if (nudge) NudgeButtons(win, &line, small, true);
-    if (AtButton(TakeLeft(&line, cell), "B", EGUI_ThemeColor_Gray))  PlayerWin_Mark(win, false);
+    if (AtButton(TakeLeft(&line, cell), "B", PLAYER_THEME))  PlayerWin_Mark(win, false);
     if (nudge) NudgeButtons(win, &line, small, false);
-    if (AtButton(TakeLeft(&line, cell), "Repeat", p->repeat ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray)) PlayerWin_ToggleRepeat(win);
-    if (AtButton(TakeLeft(&line, cell), "Clear", EGUI_ThemeColor_Gray)) PlayerWin_ClearMarks(win);
+    if (AtButton(TakeLeft(&line, cell), "Repeat", p->repeat ? EGUI_ThemeColor_Green : PLAYER_THEME)) PlayerWin_ToggleRepeat(win);
+    if (AtButton(TakeLeft(&line, cell), "Clear", PLAYER_THEME)) PlayerWin_ClearMarks(win);
     if (AtButton(line, "New block", EGUI_ThemeColor_Red)) {
         SetActivePlayer(win->id);
         ED.action = EAction_AddBlock;
@@ -3193,27 +3199,27 @@ static void DrawPlayerWindow(Editor_Win *win, GUI_Window *window)
     BeginScissorModeRect(window->workspace);
     GUI_GridReset(row2);
     GUI_GridForXY(row2.width / 10.0f, row2.height, 0);
-    if (RowButton("Vol -", EGUI_ThemeColor_Gray)) PlayerWin_SetVolume(win, p, -0.1f);
-    if (RowButton("Vol +", EGUI_ThemeColor_Gray)) PlayerWin_SetVolume(win, p, +0.1f);
-    if (RowButton(p->muted ? "Unmute" : "Mute", p->muted ? EGUI_ThemeColor_Red : EGUI_ThemeColor_Gray)) {
+    if (RowButton("Vol -", PLAYER_THEME)) PlayerWin_SetVolume(win, p, -0.1f);
+    if (RowButton("Vol +", PLAYER_THEME)) PlayerWin_SetVolume(win, p, +0.1f);
+    if (RowButton(p->muted ? "Unmute" : "Mute", p->muted ? EGUI_ThemeColor_Red : PLAYER_THEME)) {
         p->muted = !p->muted;
         Player_SetMuted(win->player, p->muted);
         MarkWorkspaceDirty();
     }
-    if (RowButton("Slower", EGUI_ThemeColor_Gray)) PlayerWin_SetSpeed(win, p, 0.5);
-    if (RowButton("Faster", EGUI_ThemeColor_Gray)) PlayerWin_SetSpeed(win, p, 2.0);
-    if (RowButton("Copy info", EGUI_ThemeColor_Gray)) PlayerWin_CopyFrameInfo(win);
-    if (RowButton(TextFormat("Fit: %s", View_FitName(p->view.fit)), EGUI_ThemeColor_Gray)) {
+    if (RowButton("Slower", PLAYER_THEME)) PlayerWin_SetSpeed(win, p, 0.5);
+    if (RowButton("Faster", PLAYER_THEME)) PlayerWin_SetSpeed(win, p, 2.0);
+    if (RowButton("Copy info", PLAYER_THEME)) PlayerWin_CopyFrameInfo(win);
+    if (RowButton(TextFormat("Fit: %s", View_FitName(p->view.fit)), PLAYER_THEME)) {
         p->view.fit = (EView_Fit)((p->view.fit + 1) % 3);
         MarkWorkspaceDirty();
     }
-    if (RowButton(win->crop_mode ? "Cancel crop" : p->view.crop_enabled ? "Uncrop" : "Crop", win->crop_mode ? EGUI_ThemeColor_Red : EGUI_ThemeColor_Gray)) {
+    if (RowButton(win->crop_mode ? "Cancel crop" : p->view.crop_enabled ? "Uncrop" : "Crop", win->crop_mode ? EGUI_ThemeColor_Red : PLAYER_THEME)) {
         if (win->crop_mode)               win->crop_mode = false;
         else if (p->view.crop_enabled)  { p->view.crop_enabled = false; MarkWorkspaceDirty(); }
         else                            { win->crop_mode = true; SetStatus(false, "%s: drag a rectangle on the picture to crop the view", win->id); }
     }
-    if (RowButton("Reset view", EGUI_ThemeColor_Gray)) { View_Reset(&p->view); p->view.fit = EView_Fit_Contain; MarkWorkspaceDirty(); }
-    if (RowButton("Show comp", EGUI_ThemeColor_Gray)) {
+    if (RowButton("Reset view", PLAYER_THEME)) { View_Reset(&p->view); p->view.fit = EView_Fit_Contain; MarkWorkspaceDirty(); }
+    if (RowButton("Show comp", PLAYER_THEME)) {
         Timeline *timeline = CurrentTimeline();
         if (timeline != NULL) PlayerWin_SetSource(win, ESource_Timeline, timeline->id, 0);
     }
