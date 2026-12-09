@@ -121,10 +121,10 @@ next time ([docs/workspace.md](docs/workspace.md)).
   start muted and repeating (the whole source until A/B are marked). Every video and block has **Play Active** (load into the active player, title marked `*`, and play) and
   **Play New** (open a new player and play), in its list row and in the inspector. Clicking a row
   only selects it. Players
-  switch between **Compact** and **Edit** mode on their title bar; **Dup** copies one
+  switch between **Minimal** and **Advanced** controls on their title bar (or `Tab`); **Dup** copies one
   ([docs/player.md](docs/player.md)).
 - **New block**: in a player's **Block** tab mark **A** (`I`) and **B** (`O`), press **Save
-  block** (`B`); the tab is there in both Compact and Edit mode. The **Play** tab has Mute, Fit,
+  block** (`B`); the tab is there in both Minimal and Advanced mode. The **Play** tab has Mute, Fit,
   **HQ/LQ** and **FSR On/Off**. For a compositor player it makes one block per
   clip the range crosses; the source does not change.
 - **Fine-tune by one frame**: with repeat on, or when the player shows a block, small

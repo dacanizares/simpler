@@ -25,7 +25,7 @@ window change; the stacking order is saved as `[window] order`.
 Title-bar buttons:
 
 - **Max** fills the window's monitor area; again (or moving the window) restores it.
-- **Compact/Edit** and **Dup** on players.
+- **Minimal/Advanced** (`Tab`) and **Dup** on players.
 - `x` closes the window; its file is removed from the workspace.
 
 ## Saving

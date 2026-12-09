@@ -36,14 +36,15 @@ where it has a clip with a picture, as in the export.
 
 ## Modes
 
-The title-bar button switches between:
+The title-bar button (**Advanced** / **Minimal**) or `Tab` switches between (saved as
+`mode=compact|edit`):
 
 Both have the position bar and, under it, the transport beside two tabs, **Play** and
 **Block** (the tab shown is kept per player):
 
-- **Compact** (new players): one row per tab. Play: Mute, Fit, HQ/LQ, FSR On/Off; Block: A, B
+- **Minimal** (new players): one row per tab. Play: Mute, Fit, HQ/LQ, FSR On/Off; Block: A, B
   (with their nudges), Repeat, Clear, Save block. The time is on the tab strip.
-- **Edit**: adds the A/B line with the exact frame number, and two rows per tab (all of the
+- **Advanced**: adds the A/B line with the exact frame number, and two rows per tab (all of the
   tables below).
 
 | Transport (always shown) | |
@@ -75,7 +76,7 @@ Both have the position bar and, under it, the transport beside two tabs, **Play*
 
 A and B are times of the player's source: media time, time inside the block, or timeline time.
 Marking the same frame as A and B selects exactly that frame. **Save A..B as new block** (`B`;
-**Save block** in Compact) creates:
+**Save block** in Minimal) creates:
 
 - one block for a media or block source, a new range of the same media;
 - one block per timeline entry the range crosses for a timeline source, each a range of that
@@ -138,6 +139,7 @@ The viewport only changes what the player shows. Media, blocks and exports never
 | `R` | Repeat A..B |
 | `B` | Blocks from A..B |
 | `M` | Mute |
+| `Tab` | Minimal / Advanced controls |
 | `[` `]` | Half/double speed |
 | `0` | Reset view |
 | `Ctrl+C` | Copy frame info |

@@ -1097,6 +1097,18 @@ static void PlayerWin_SetRepeat(Editor_Win *win, bool on)
     if (state != NULL && state->player.repeat != on) PlayerWin_ToggleRepeat(win);
 }
 
+// Minimal (one row of controls) or Advanced (info line, two rows); the title-bar button and Tab.
+// Saved as `mode=compact|edit` in the workspace.
+static void PlayerWin_ToggleMode(Editor_Win *win)
+{
+    Ws_Window *state = Win_State(win);
+    if (state == NULL) return;
+    state->player.edit_mode = !state->player.edit_mode;
+    MarkWorkspaceDirty();
+    SetStatus(false, "%s: %s controls (Tab switches)", win->id, state->player.edit_mode ? "advanced" : "minimal");
+}
+
+// Forgets A and B; repeat, if on, covers the whole source again.
 static void PlayerWin_ClearMarks(Editor_Win *win)
 {
     Ws_Window *state = Win_State(win);
@@ -3349,7 +3361,7 @@ static bool FsrButton(Rectangle shape, Ws_Player *p)
 }
 
 // Play tab: sound, speed, the view, and how the picture is decoded and drawn.
-// Compact: one row with Mute, Fit, HQ/LQ and FSR.
+// Minimal: one row with Mute, Fit, HQ/LQ and FSR.
 static void PlayerTab_Play(void)
 {
     Rectangle area = TabArea();
@@ -3404,7 +3416,7 @@ static void PlayerTab_Play(void)
 }
 
 // Block tab: A and B (with one-frame nudges), A/B repeat, and saving A..B as a new block.
-// Edit: A and B on the first row, the rest on the second; Compact: all on one row.
+// Advanced: A and B on the first row, the rest on the second; Minimal: all on one row.
 static void PlayerTab_Block(void)
 {
     Rectangle area = TabArea();
@@ -3441,7 +3453,7 @@ static void DrawPlayerWindow(Editor_Win *win, GUI_Window *window)
     Rectangle area = window->workspace;
 
     // Title bar: mode, duplicate.
-    if (TitleButton(window, 0, p->edit_mode ? "Compact" : "Edit", false)) { p->edit_mode = !p->edit_mode; MarkWorkspaceDirty(); }
+    if (TitleButton(window, 0, p->edit_mode ? "Minimal" : "Advanced", false)) PlayerWin_ToggleMode(win);
     if (TitleButton(window, 1, "Dup", false)) {
         ED.action = EAction_DuplicatePlayer;
         Util_CopyString(ED.action_arg, sizeof(ED.action_arg), win->id);
@@ -3449,7 +3461,7 @@ static void DrawPlayerWindow(Editor_Win *win, GUI_Window *window)
     BeginScissorModeRect(area);
 
     // Picture, scrub (Edit: an info line on top), then the Play and Block tabs with the
-    // transport beside them: two rows of controls in Edit, one in Compact.
+    // transport beside them: two rows of controls in Advanced, one in Minimal.
     float row       = RowHeight();
     float strip_h   = GUI_TabStripHeight(EDITOR_FONT);
     float border    = GUI_GetFontSetup(EDITOR_FONT)->border * Scale();
@@ -3471,7 +3483,7 @@ static void DrawPlayerWindow(Editor_Win *win, GUI_Window *window)
     Rectangle transport = { tabs.x, tabs.y, tabs.width, strip_h - border };
     TakeLeft(&transport, 2 * 90 * Scale());
     if (!p->edit_mode) {
-        // Compact has no info line: the time goes on the strip.
+        // Minimal has no info line: the time goes on the strip.
         char now[32];
         FormatShort(now, sizeof(now), Player_Position(win->player));
         Rectangle clock = TakeLeft(&transport, LabelWidth(now, 0.7f) + 12);
@@ -4697,7 +4709,7 @@ static void DrawWindowProperties(Rectangle area, Editor_Win *win)
     Ws_Player *p = &state->player;
     TakeTop(&area, 4);
     InspectorLine(&area, "Source", p->source_type == ESource_None ? "empty" : TextFormat("%s %s", SourceLabel(p->source_type), p->source), colors.tx_color_0);
-    GUI_Check(GUI_MakeBox(InspectorField(&area, "Mode")), &p->edit_mode, "Edit", "Compact");
+    GUI_Check(GUI_MakeBox(InspectorField(&area, "Mode")), &p->edit_mode, "Advanced", "Minimal");
     GUI_Float(GUI_MakeBox(InspectorField(&area, "Volume (0..2)")), &p->volume, 0, 2);
     float speed = (float)p->speed;
     GUI_Float(GUI_MakeBox(InspectorField(&area, "Speed")), &speed, (float)PLAYER_MIN_SPEED, (float)PLAYER_MAX_SPEED);
@@ -4907,6 +4919,7 @@ static void HandleShortcuts(void)
     if (win != NULL && state != NULL) {
         Player *player = win->player;
         if (IsKeyPressed(KEY_SPACE)) Player_Toggle(player);
+        if (IsKeyPressed(KEY_TAB))   PlayerWin_ToggleMode(win);
         // Left/right: one second (Shift: ten). Up: next frame, down: previous frame.
         int64_t jump_ms = shift ? 10000 : 1000;
         if (IsKeyPressed(KEY_RIGHT) || IsKeyPressedRepeat(KEY_RIGHT)) Player_Seek(player, Player_Position(player) + jump_ms);
