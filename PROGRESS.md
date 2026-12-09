@@ -169,6 +169,8 @@ I/O = A/B, R repeat, M mute, [ ] speed, Ctrl+C copy frame info, 0 reset view, Ct
 - [x] Players: HQ (decode at the size on screen, shared pixel budget) / LQ (960x540), Lanczos,
       FSR 1 (EASU + RCAS shaders) On/Off, saved as `[video] quality` and `fsr`; edit mode has
       the transport beside Play and Block tabs.
+- [x] Compact players have the Play and Block tabs too (one row each: Mute, Fit, HQ/LQ, FSR;
+      A, B, nudges, Repeat, Clear, Save block), with the time on the tab strip.
 
 ## Possible follow-ups
 

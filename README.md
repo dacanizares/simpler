@@ -123,8 +123,9 @@ next time ([docs/workspace.md](docs/workspace.md)).
   only selects it. Players
   switch between **Compact** and **Edit** mode on their title bar; **Dup** copies one
   ([docs/player.md](docs/player.md)).
-- **New block**: in a player mark **A** (`I`) and **B** (`O`), press **New block** (`B`); the
-  buttons are there in both Compact and Edit mode. For a compositor player it makes one block per
+- **New block**: in a player's **Block** tab mark **A** (`I`) and **B** (`O`), press **Save
+  block** (`B`); the tab is there in both Compact and Edit mode. The **Play** tab has Mute, Fit,
+  **HQ/LQ** and **FSR On/Off**. For a compositor player it makes one block per
   clip the range crosses; the source does not change.
 - **Fine-tune by one frame**: with repeat on, or when the player shows a block, small
   **A--** **A++** **B--** **B++** buttons appear next to A and B. With repeat they move the marks;

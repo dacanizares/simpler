@@ -3315,7 +3315,41 @@ static void PlayerWin_SetVolume(Editor_Win *win, Ws_Player *p, float delta)
 // The player whose tabs run now: GUI_TabView calls the contents without arguments.
 static Editor_Win *PLAYER_TAB_WIN = NULL;
 
+static void PlayerWin_ToggleMute(Editor_Win *win, Ws_Player *p)
+{
+    p->muted = !p->muted;
+    Player_SetMuted(win->player, p->muted);
+    MarkWorkspaceDirty();
+}
+
+// HQ decodes at the size on screen, LQ at most at 960x540; both only change the preview.
+static void PlayerWin_ToggleQuality(Editor_Win *win, Ws_Player *p)
+{
+    p->low_quality = !p->low_quality;
+    PlayerWin_Apply(win, Player_Position(win->player), Player_IsPlaying(win->player));
+    MarkWorkspaceDirty();
+    SetStatus(false, "%s: %s", win->id, p->low_quality ? "LQ (decodes at most at 960x540)" : "HQ (decodes at the size on screen)");
+}
+
+static void PlayerWin_ToggleFsr(Editor_Win *win, Ws_Player *p)
+{
+    p->fsr = !p->fsr;
+    MarkWorkspaceDirty();
+    SetStatus(false, "%s: FSR %s%s", win->id, p->fsr ? "on" : "off", p->fsr && !FSR.ready ? " (the shaders did not compile: no effect)" : "");
+}
+
+static bool QualityButton(Rectangle shape, Ws_Player *p)
+{
+    return AtButton(shape, p->low_quality ? "LQ" : "HQ", p->low_quality ? PLAYER_THEME : EGUI_ThemeColor_Green);
+}
+
+static bool FsrButton(Rectangle shape, Ws_Player *p)
+{
+    return AtButton(shape, p->fsr ? "FSR On" : "FSR Off", p->fsr ? EGUI_ThemeColor_Green : PLAYER_THEME);
+}
+
 // Play tab: sound, speed, the view, and how the picture is decoded and drawn.
+// Compact: one row with Mute, Fit, HQ/LQ and FSR.
 static void PlayerTab_Play(void)
 {
     Rectangle area = TabArea();
@@ -3323,6 +3357,19 @@ static void PlayerTab_Play(void)
     Ws_Window *state = Win_State(win);
     if (state == NULL) return;
     Ws_Player *p = &state->player;
+
+    if (!p->edit_mode) {
+        float cell = area.width / 4;
+        if (AtButton(TakeLeft(&area, cell), p->muted ? "Unmute" : "Mute", p->muted ? EGUI_ThemeColor_Red : PLAYER_THEME)) PlayerWin_ToggleMute(win, p);
+        if (AtButton(TakeLeft(&area, cell), TextFormat("Fit: %s", View_FitName(p->view.fit)), PLAYER_THEME)) {
+            p->view.fit = (EView_Fit)((p->view.fit + 1) % 3);
+            MarkWorkspaceDirty();
+        }
+        if (QualityButton(TakeLeft(&area, cell), p)) PlayerWin_ToggleQuality(win, p);
+        if (FsrButton(area, p)) PlayerWin_ToggleFsr(win, p);
+        return;
+    }
+
     float row = area.height / 2;
     Rectangle row1 = TakeTop(&area, row);
     Rectangle row2 = area;
@@ -3331,11 +3378,7 @@ static void PlayerTab_Play(void)
     GUI_GridForXY(row1.width / 6.0f, row1.height, 0);
     if (RowButton("Vol -", PLAYER_THEME)) PlayerWin_SetVolume(win, p, -0.1f);
     if (RowButton("Vol +", PLAYER_THEME)) PlayerWin_SetVolume(win, p, +0.1f);
-    if (RowButton(p->muted ? "Unmute" : "Mute", p->muted ? EGUI_ThemeColor_Red : PLAYER_THEME)) {
-        p->muted = !p->muted;
-        Player_SetMuted(win->player, p->muted);
-        MarkWorkspaceDirty();
-    }
+    if (RowButton(p->muted ? "Unmute" : "Mute", p->muted ? EGUI_ThemeColor_Red : PLAYER_THEME)) PlayerWin_ToggleMute(win, p);
     if (RowButton("Slower", PLAYER_THEME)) PlayerWin_SetSpeed(win, p, 0.5);
     if (RowButton("Faster", PLAYER_THEME)) PlayerWin_SetSpeed(win, p, 2.0);
     if (RowButton("Copy info", PLAYER_THEME)) PlayerWin_CopyFrameInfo(win);
@@ -3356,19 +3399,12 @@ static void PlayerTab_Play(void)
         Timeline *timeline = CurrentTimeline();
         if (timeline != NULL) PlayerWin_SetSource(win, ESource_Timeline, timeline->id, 0);
     }
-    // HQ decodes at the size on screen, LQ at most at 960x540; both only change the preview.
-    if (RowButton(p->low_quality ? "LQ" : "HQ", p->low_quality ? PLAYER_THEME : EGUI_ThemeColor_Green)) {
-        p->low_quality = !p->low_quality;
-        PlayerWin_Apply(win, Player_Position(win->player), Player_IsPlaying(win->player));
-        MarkWorkspaceDirty();
-    }
-    if (RowButton(p->fsr ? "FSR On" : "FSR Off", p->fsr ? EGUI_ThemeColor_Green : PLAYER_THEME)) {
-        p->fsr = !p->fsr;
-        MarkWorkspaceDirty();
-    }
+    if (QualityButton(GUI_GridNextX(), p)) PlayerWin_ToggleQuality(win, p);
+    if (FsrButton(GUI_GridNextX(), p)) PlayerWin_ToggleFsr(win, p);
 }
 
 // Block tab: A and B (with one-frame nudges), A/B repeat, and saving A..B as a new block.
+// Edit: A and B on the first row, the rest on the second; Compact: all on one row.
 static void PlayerTab_Block(void)
 {
     Rectangle area = TabArea();
@@ -3376,10 +3412,9 @@ static void PlayerTab_Block(void)
     Ws_Window *state = Win_State(win);
     if (state == NULL) return;
     Ws_Player *p = &state->player;
-    float row = area.height / 2;
-    Rectangle line = TakeTop(&area, row);
+    Rectangle line = p->edit_mode ? TakeTop(&area, area.height / 2) : TakeLeft(&area, area.width / 2);
 
-    // A and B share the row; with A/B repeat or a block, A--/A++ and B--/B++ beside them.
+    // A and B share the line; with A/B repeat or a block, A--/A++ and B--/B++ beside them.
     bool nudge  = PlayerWin_CanNudge(p);
     float half  = line.width / 2;
     float small = nudge ? FloatMin(half / 4, 60 * Scale()) : 0;
@@ -3389,10 +3424,10 @@ static void PlayerTab_Block(void)
     if (AtButton(TakeLeft(&line, line.width - 2 * small), "B", PLAYER_THEME)) PlayerWin_Mark(win, false);
     if (nudge) NudgeButtons(win, &line, small, false);
 
-    float cell = area.width / 4;
+    float cell = area.width / (p->edit_mode ? 4 : 3.5f);
     if (AtButton(TakeLeft(&area, cell), "Repeat", p->repeat ? EGUI_ThemeColor_Green : PLAYER_THEME)) PlayerWin_ToggleRepeat(win);
     if (AtButton(TakeLeft(&area, cell), "Clear", PLAYER_THEME)) PlayerWin_ClearMarks(win);
-    if (AtButton(area, "Save A..B as new block", EGUI_ThemeColor_Red)) {
+    if (AtButton(area, p->edit_mode ? "Save A..B as new block" : "Save block", EGUI_ThemeColor_Red)) {
         SetActivePlayer(win->id);
         ED.action = EAction_AddBlock;
     }
@@ -3413,47 +3448,15 @@ static void DrawPlayerWindow(Editor_Win *win, GUI_Window *window)
     }
     BeginScissorModeRect(area);
 
-    float row = RowHeight();
-    if (!p->edit_mode) {
-        // Compact: picture, then one row with play, scrub and time.
-        Rectangle bar = TakeBottom(&area, row * 0.9f);
-        Rectangle play = TakeLeft(&bar, 110 * Scale());
-        bool nudge = PlayerWin_CanNudge(p);
-        Rectangle make = TakeRight(&bar, 150 * Scale());
-        Rectangle nudge_b = nudge ? TakeRight(&bar, 92 * Scale()) : (Rectangle){ 0 };
-        Rectangle mark_b = TakeRight(&bar, 44 * Scale());
-        Rectangle nudge_a = nudge ? TakeRight(&bar, 92 * Scale()) : (Rectangle){ 0 };
-        Rectangle mark_a = TakeRight(&bar, 44 * Scale());
-        char now[32];
-        FormatShort(now, sizeof(now), Player_Position(win->player));
-        Rectangle clock = TakeRight(&bar, LabelWidth(now, 0.7f) + 12);
-        PlayerWin_Screen(win, p, area);
-        if (GUI_Button(GUI_MakeBoxColor(play, EGUI_ThemeColor_Green), Player_IsPlaying(win->player) ? "Pause" : "Play", NULL)) Player_Toggle(win->player);
-        // Making blocks is step 2 of the workflow, so A, B and New block stay visible here too.
-        if (GUI_Button(GUI_MakeBoxColor(mark_a, PLAYER_THEME), "A", NULL)) PlayerWin_Mark(win, true);
-        if (GUI_Button(GUI_MakeBoxColor(mark_b, PLAYER_THEME), "B", NULL)) PlayerWin_Mark(win, false);
-        if (nudge) {
-            NudgeButtons(win, &nudge_a, 46 * Scale(), true);
-            NudgeButtons(win, &nudge_b, 46 * Scale(), false);
-        }
-        if (GUI_Button(GUI_MakeBoxColor(make, EGUI_ThemeColor_Red), "New block", NULL)) {
-            SetActivePlayer(win->id);
-            ED.action = EAction_AddBlock;
-        }
-        BeginScissorModeRect(window->workspace);
-        PlayerWin_Scrub(win, p, Inset(bar, 3));
-        Label(now, (Vector2){ clock.x + 4, clock.y }, PlayerColors().tx_color_0, 0.7f);
-        return;
-    }
-
-    // Edit: picture, scrub, then the Play and Block tabs with the transport beside them.
+    // Picture, scrub (Edit: an info line on top), then the Play and Block tabs with the
+    // transport beside them: two rows of controls in Edit, one in Compact.
+    float row       = RowHeight();
     float strip_h   = GUI_TabStripHeight(EDITOR_FONT);
     float border    = GUI_GetFontSetup(EDITOR_FONT)->border * Scale();
-    Rectangle tabs  = TakeBottom(&area, strip_h + 2 * row + 2 * border);
+    Rectangle tabs  = TakeBottom(&area, strip_h + (p->edit_mode ? 2 : 1) * row + 2 * border);
     Rectangle scrub = TakeBottom(&area, 14 * Scale());
-    Rectangle info  = TakeTop(&area, row * 0.75f);
-    PlayerWin_Info(win, p, info);
-    PlayerWin_Screen(win, p, Inset(area, 2));
+    if (p->edit_mode) PlayerWin_Info(win, p, TakeTop(&area, row * 0.75f));
+    PlayerWin_Screen(win, p, p->edit_mode ? Inset(area, 2) : area);
     PlayerWin_Scrub(win, p, Inset(scrub, 1));
 
     static const GUI_Tab tab_list[] = { { "Play", NULL, PlayerTab_Play }, { "Block", NULL, PlayerTab_Block } };
@@ -3467,6 +3470,13 @@ static void DrawPlayerWindow(Editor_Win *win, GUI_Window *window)
     BeginScissorModeRect(window->workspace);
     Rectangle transport = { tabs.x, tabs.y, tabs.width, strip_h - border };
     TakeLeft(&transport, 2 * 90 * Scale());
+    if (!p->edit_mode) {
+        // Compact has no info line: the time goes on the strip.
+        char now[32];
+        FormatShort(now, sizeof(now), Player_Position(win->player));
+        Rectangle clock = TakeLeft(&transport, LabelWidth(now, 0.7f) + 12);
+        Label(now, (Vector2){ clock.x + 6, clock.y + 2 * Scale() }, PlayerColors().tx_color_0, 0.7f);
+    }
     float cell = FloatMin(transport.width / 5.0f, 110 * Scale());
     transport = TakeRight(&transport, cell * 5);
     if (AtButton(TakeLeft(&transport, cell), "|<", PLAYER_THEME)) Player_Seek(win->player, p->a_ms >= 0 && p->repeat ? p->a_ms : 0);
