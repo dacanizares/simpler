@@ -108,6 +108,7 @@ def write_session(path, tracks):
     s.end("project")
     db.execute("INSERT INTO project(id, dict, doc) VALUES (1, ?, ?)", (bytes(s.dict), bytes(s.doc)))
     db.commit()
+    db.execute("PRAGMA journal_mode=WAL")      # As Audacity saves them
     db.close()
 # < SESSION WRITER
 
@@ -172,6 +173,7 @@ def main():
     session = os.path.join(folder, "session.aup3")
     write_session(session, [music, voice_track, bell_track])
     before = open(session, "rb").read()
+    files_before = sorted(os.listdir(folder))
 
     result = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "tools", "import_aup3.py"), session, project,
                              "--timeline", "session", "--video", video], capture_output=True, text=True)
@@ -180,6 +182,7 @@ def main():
         print(result.stdout)
         return
     check(open(session, "rb").read() == before, "the .aup3 is only read")
+    check(sorted(os.listdir(folder)) == files_before, "nothing is written beside the session (no -wal/-shm) %s" % sorted(os.listdir(folder)))
     timeline = open(os.path.join(project, "timelines", "session.ini"), encoding="utf-8").read()
 
     def clip_lines(track):

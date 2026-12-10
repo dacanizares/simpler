@@ -33,6 +33,7 @@ import sqlite3
 import struct
 import subprocess
 import sys
+import urllib.parse
 
 # > SESSION
 # Audacity's binary XML (ProjectSerializer): one opcode byte, then its fields, little endian.
@@ -675,7 +676,9 @@ def main():
         if shutil.which(tool) is None:
             sys.exit("%s is required" % tool)
 
-    db = sqlite3.connect("file:%s?mode=ro" % session_path, uri=True)
+    # immutable=1: SQLite writes nothing beside the session (mode=ro alone still creates the
+    # -wal/-shm files of a WAL database, which Audacity sessions are).
+    db = sqlite3.connect("file:%s?mode=ro&immutable=1" % urllib.parse.quote(session_path), uri=True)
     if db.execute("SELECT count(*) FROM autosave").fetchone()[0] > 0:
         print("warning: the session has unsaved (autosave) changes; importing the last saved state")
     project_rate, tracks, other_tracks = read_session(db)
