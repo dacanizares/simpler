@@ -113,6 +113,12 @@ def write_session(path, tracks):
 # < SESSION WRITER
 
 
+def block_in(project, block_id):
+    text = open(os.path.join(project, "blocks", block_id + ".ini"), encoding="utf-8").read()
+    values = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+    return values["media"], int(values["start_ms"]), int(values["end_ms"])
+
+
 def tone(seconds, frequency, seed):
     """A sound that never repeats exactly (two detuned partials and a slow tremolo), 16-bit exact."""
     out = array.array("f")
@@ -228,6 +234,23 @@ def main():
     out = os.path.join(work, "audacity import.wav")
     export = subprocess.run([video, "-C", project, "export", "session", out], capture_output=True, text=True)
     check(export.returncode == 0, "imported session exports to WAV")
+    # A project that already holds a copy of a file (under another ID) reuses it with --copy.
+    second = os.path.join(work, "audacity project copy")
+    shutil.rmtree(second, ignore_errors=True)
+    subprocess.run([video, "project", "create", second], capture_output=True, check=True)
+    subprocess.run([video, "-C", second, "import", os.path.join(folder, "music.wav"), "--id", "bed", "--copy"], capture_output=True, check=True)
+    copied = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "tools", "import_aup3.py"), session, second,
+                             "--timeline", "session", "--copy", "--video", video], capture_output=True, text=True)
+    check(copied.returncode == 0, "import with --copy (exit %d) %s" % (copied.returncode, copied.stderr.strip()[-300:]))
+    if copied.returncode == 0:
+        media_files = sorted(f for f in os.listdir(os.path.join(second, "media")) if not f.endswith(".ini"))
+        check(media_files == ["bell.wav", "music.wav"], "--copy copies each file once into media/ [%s]" % media_files)
+        timeline2 = open(os.path.join(second, "timelines", "session.ini"), encoding="utf-8").read()
+        music_block = timeline2.split("[track.music]", 1)[1].split("\n[", 1)[0].split("0001=", 1)[1].split("@")[0]
+        check(block_in(second, music_block)[0] == "bed", "the copy already in the project is reused (media 'bed')")
+        bell_ini = open(os.path.join(second, "media", "bell.ini"), encoding="utf-8").read()
+        check("file=bell.wav" in bell_ini, "copied media point inside the project")
+
     again = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "tools", "import_aup3.py"), session, project,
                             "--timeline", "session", "--video", video], capture_output=True, text=True)
     check(again.returncode != 0 and "already exists" in again.stderr, "importing over an existing timeline is refused")

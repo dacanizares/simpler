@@ -25,6 +25,7 @@ Usage: import_aup3.py SESSION.aup3 PROJECT_DIR [--timeline ID] [--search DIR]...
 
 import argparse
 import array
+import filecmp
 import math
 import os
 import re
@@ -700,20 +701,50 @@ def main():
             created_project[0] = True
 
     imported_dir = os.path.join(project, "imported", make_id(stem))
-    known_media = set()
     media_dir = os.path.join(project, "media")
 
-    def ensure_media(media_id, path):
-        if media_id in known_media or os.path.exists(os.path.join(media_dir, media_id + ".ini")):
-            known_media.add(media_id)
-            return
-        # Extracted FLACs are already inside the project: only the session's files are copied.
-        inside = os.path.abspath(path).startswith(os.path.abspath(project) + os.sep)
-        if args.copy and not inside:
-            writer.run("import", path, "--id", media_id, "--copy")
-        else:
-            writer.run("import", path, "--id", media_id)
-        known_media.add(media_id)
+    def existing_media(path):
+        """ID of a media of the project that is this file, or a file with the same bytes (an
+        earlier copy): it is reused instead of importing (or copying) the sound again."""
+        size = os.path.getsize(path)
+        for name in sorted(os.listdir(media_dir)) if os.path.isdir(media_dir) else []:
+            if not name.endswith(".ini"):
+                continue
+            values = {}
+            with open(os.path.join(media_dir, name), encoding="utf-8") as ini:
+                for line in ini:
+                    if "=" in line and line.strip().split("=", 1)[0] in ("id", "file"):
+                        key, value = line.strip().split("=", 1)
+                        values.setdefault(key, value)
+            if "file" not in values or "id" not in values:
+                continue
+            other = values["file"] if os.path.isabs(values["file"]) else os.path.join(media_dir, values["file"])
+            if not os.path.exists(other):
+                continue
+            if os.path.samefile(other, path) or (os.path.getsize(other) == size and filecmp.cmp(other, path, shallow=False)):
+                return values["id"]
+        return None
+
+    def ensure_media(source):
+        """Imports a source once (or reuses the project's media of that file) and returns its ID."""
+        if source.get("resolved"):
+            return source["media_id"]
+        found = None if args.dry_run else existing_media(source["path"])
+        if found is None:
+            base, media_id, n = source["media_id"], source["media_id"], 2
+            while os.path.exists(os.path.join(media_dir, media_id + ".ini")):     # The ID is taken by another file
+                media_id = "%s_%d" % (base, n)
+                n += 1
+            # Extracted FLACs are already inside the project: only the session's files are copied.
+            inside = os.path.abspath(source["path"]).startswith(os.path.abspath(project) + os.sep)
+            if args.copy and not inside:
+                writer.run("import", source["path"], "--id", media_id, "--copy")
+            else:
+                writer.run("import", source["path"], "--id", media_id)
+            found = media_id
+        source["media_id"] = found
+        source["resolved"] = True
+        return found
 
     print("%s: %d tracks, project rate %d Hz" % (os.path.basename(session_path), len(tracks), project_rate))
     used_ids = set()
@@ -809,7 +840,7 @@ def main():
     writer.run("timeline", "create", timeline, "--name", stem)
     for track, track_id, items in plan:
         for item in items:
-            ensure_media(item["source"]["media_id"], item["source"]["path"])
+            ensure_media(item["source"])
             # Decoders differ by a millisecond on a file's length: blocks end inside the media.
             duration = media_duration(project, item["source"]["media_id"])
             if duration and item["src_end_ms"] > duration:
