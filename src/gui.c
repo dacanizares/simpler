@@ -5696,19 +5696,18 @@ static void WorkspaceTab_General(void)
     Rectangle area = TabArea();
     GUI_ThemeColors colors = Colors();
     float row = RowHeight();
-    Label(TextFormat("%s: %d window(s), %d player(s)", ED.ws.name, ED.ws.window_count, PlayerCount()), (Vector2){ area.x + 4, area.y }, colors.tx_color_0, TEXT_NORMAL);
-    TakeTop(&area, row * 0.8f);
-    Label(TextFormat("Mix headroom %.2f  |  saved in %s", ED.mix_gain, "workspace/"), (Vector2){ area.x + 4, area.y }, colors.tx_color_1, TEXT_SMALL);
-    TakeTop(&area, row * 0.8f);
+    GUI_GridReset(area);
+    Rectangle line = GridRow(row * 0.8f);
+    Label(TextFormat("%s: %d window(s), %d player(s)", ED.ws.name, ED.ws.window_count, PlayerCount()), (Vector2){ line.x + 4, line.y }, colors.tx_color_0, TEXT_NORMAL);
+    line = GridRow(row * 0.8f);
+    Label(TextFormat("Mix headroom %.2f  |  saved in %s", ED.mix_gain, "workspace/"), (Vector2){ line.x + 4, line.y }, colors.tx_color_1, TEXT_SMALL);
 
-    Rectangle buttons = TakeTop(&area, row);
-    GUI_GridReset(buttons);
-    GUI_GridForXY(buttons.width / 4.0f, buttons.height, 0);
+    GridCols(4, row);
     if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "New player", NULL))   ED.action = EAction_NewPlayer;
     if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Save preset", NULL))  ED.action = EAction_SavePreset;
     if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Save as...", NULL))   ED.action = EAction_SavePresetAs;
     if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Reload", NULL))       ED.action = EAction_ReloadWorkspace;
-    Rectangle options = TakeTop(&area, row);
+    Rectangle options = GridRow(row);
     const char *restore = ED.ws.restore_playback ? "Resume playing players on open: ON" : "Resume playing players on open: OFF";
     if (GUI_Button(GUI_MakeBoxColor(options, ED.ws.restore_playback ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray), restore, NULL)) {
         ED.ws.restore_playback = !ED.ws.restore_playback;
@@ -5717,7 +5716,7 @@ static void WorkspaceTab_General(void)
     BeginScissorModeRect(area);
 
     // A/B loops kept in memory: Auto, Off or a fixed limit for all players.
-    Rectangle cache_line = TakeTop(&area, row);
+    Rectangle cache_line = GridRow(row);
     size_t limit = Player_CacheLimit(), used = Player_CacheUsed();
     const char *setting = ED.ws.loop_cache_gb == WS_LOOP_CACHE_AUTO ? TextFormat("Auto (%s)", GigabytesText(limit)) :
                           ED.ws.loop_cache_gb == 0 ? "Off" : TextFormat("%d GB", ED.ws.loop_cache_gb);
@@ -5727,7 +5726,7 @@ static void WorkspaceTab_General(void)
                    TextFormat("A/B loop cache: %s, in use %s", setting, used_text), NULL)) CycleLoopCache();
     BeginScissorModeRect(area);
 
-    Rectangle desktop = TakeTop(&area, row);
+    Rectangle desktop = GridRow(row);
     if (GUI_Button(GUI_MakeBoxColor(desktop, ED.ws.desktop_mode ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray),
                    ED.ws.desktop_mode ? "Desktop mode: ON (all enabled monitors)" : "Desktop mode: OFF (normal window)", NULL)) ED.action = EAction_ToggleDesktop;
     BeginScissorModeRect(area);
@@ -5738,17 +5737,16 @@ static void WorkspaceTab_Monitors(void)
     Rectangle area = TabArea();
     GUI_ThemeColors colors = Colors();
     float row = RowHeight();
-    for (int i = 0; i < ED.ws.monitor_count && area.height >= row * 2; i++) {
+    GUI_GridReset(area);
+    for (int i = 0; i < ED.ws.monitor_count && GridUsed() + row * 1.75f <= area.height; i++) {
         Layout_Monitor *monitor = &ED.ws.monitors[i];
         const Layout *layout = Workspace_FindLayout(&ED.ws, monitor->layout);
         bool main = strcmp(monitor->id, ED.monitor_id) == 0;
+        Rectangle title = GridRow(row * 0.75f);
         Label(TextFormat("%s  %s  %.0fx%.0f%s%s", monitor->id, monitor->name, monitor->desktop.width, monitor->desktop.height,
                          monitor->connected ? "" : "  (not connected)", main ? "  (control bar)" : ""),
-              (Vector2){ area.x + 4, area.y }, monitor->connected ? colors.tx_color_0 : colors.tx_color_1, TEXT_SMALL);
-        TakeTop(&area, row * 0.75f);
-        Rectangle line = TakeTop(&area, row);
-        GUI_GridReset(line);
-        GUI_GridForXY(line.width / 3.0f, line.height, 0);
+              (Vector2){ title.x + 4, title.y }, monitor->connected ? colors.tx_color_0 : colors.tx_color_1, TEXT_SMALL);
+        GridCols(3, row);
         if (GUI_Button(GUI_MakeBoxColor(GUI_GridNextX(), monitor->enabled ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray), monitor->enabled ? "Used" : "Not used", NULL)) {
             ED.action = EAction_ToggleMonitor;
             Util_CopyString(ED.action_arg, sizeof(ED.action_arg), monitor->id);
@@ -5770,18 +5768,19 @@ static void WorkspaceTab_Presets(void)
     Rectangle area = TabArea();
     GUI_ThemeColors colors = Colors();
     float row = RowHeight();
+    GUI_GridReset(area);
+    Rectangle line = GridRow(row * 0.8f);
     Label(ED.ws.preset[0] ? TextFormat("Current: %s (Save preset overwrites it)", ED.ws.preset) : "None current: Save preset asks for a name",
-          (Vector2){ area.x + 4, area.y }, colors.tx_color_1, TEXT_NORMAL);
-    TakeTop(&area, row * 0.8f);
+          (Vector2){ line.x + 4, line.y }, colors.tx_color_1, TEXT_NORMAL);
     char **names = NULL;
     int count = Workspace_ListPresets(&ED.project, &names);
-    // One row per preset: Load (wide), Rename, Delete. Delete asks for a second click.
-    for (int i = 0; i < count && area.height >= row; i++) {
-        Rectangle item = TakeTop(&area, row);
-        float small = FloatMin(item.width * 0.22f, 130 * Scale());
-        Rectangle load   = { item.x, item.y, item.width - 2 * small, item.height };
-        Rectangle rename = { load.x + load.width, item.y, small, item.height };
-        Rectangle remove = { rename.x + small, item.y, small, item.height };
+    // One row per preset: Load (five of nine cells), Rename, Delete (two each). Delete asks for a
+    // second click.
+    for (int i = 0; i < count && GridUsed() + row <= area.height; i++) {
+        GridCols(9, row);
+        Rectangle load   = GUI_GridNextXn(5);
+        Rectangle rename = GUI_GridNextXn(2);
+        Rectangle remove = GUI_GridNextXn(2);
         bool confirming = strcmp(ED.confirm_preset, names[i]) == 0;
         bool current = strcmp(names[i], ED.ws.preset) == 0;
         if (GUI_Button(GUI_MakeBoxColor(load, current ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray), TextFormat("Load: %s", names[i]), NULL)) {
@@ -5806,7 +5805,10 @@ static void WorkspaceTab_Presets(void)
         BeginScissorModeRect(area);
     }
     Util_FreeList(names, count);
-    if (count == 0) Label("none yet: Save preset keeps a snapshot", (Vector2){ area.x + 4, area.y }, colors.tx_color_1, TEXT_SMALL);
+    if (count == 0) {
+        line = GridRow(row * 0.8f);
+        Label("none yet: Save preset keeps a snapshot", (Vector2){ line.x + 4, line.y }, colors.tx_color_1, TEXT_SMALL);
+    }
 }
 
 static void DrawWorkspacePanel(Rectangle area)
@@ -6316,9 +6318,17 @@ static void CheckMoves(bool always_show)
     ED.moves_open = ED.moves_open || show;
 }
 
-static bool DialogButton(Rectangle *row, float width, const char *text, EGUI_ThemeColor color)
+// A dialog's buttons sit at the right of a row of `columns` cells: DialogButtons skips the cells
+// before the `count` buttons, then each DialogButton takes the next cell.
+static void DialogButtons(int columns, int count, float height)
 {
-    return GUI_Button(GUI_MakeBoxColor(Inset(TakeRight(row, width), 1), color), text, NULL);
+    GridCols(columns, height);
+    GridNextCells(columns - count);
+}
+
+static bool DialogButton(const char *text, EGUI_ThemeColor color)
+{
+    return GUI_Button(GUI_MakeBoxColor(Inset(GUI_GridNextX(), 1), color), text, NULL);
 }
 
 static void DrawMovesDialog(void)
@@ -6338,21 +6348,31 @@ static void DrawMovesDialog(void)
 
     const Moves *moves = &ED.moves;
     int missing_media = MissingMediaCount();
-    Label("Library moves (moves.ini)", (Vector2){ area.x, area.y - 4 * Scale() }, colors.tx_color_0, TEXT_NORMAL);
-    TakeTop(&area, row);
+    GUI_GridReset(area);
+    Rectangle line = GridRow(row);
+    Label("Library moves (moves.ini)", (Vector2){ line.x, line.y - 4 * Scale() }, colors.tx_color_0, TEXT_NORMAL);
+    line = GridRow(row * 0.8f);
     Label(TextFormat("%d move(s) in the log; this computer is at move.%d. Moved now: %d. Conflicts: %d, missing: %d, failed: %d. Media without their file: %d.",
                      moves->count, moves->applied, moves->moved_now, moves->conflicts, moves->missing, moves->failed, missing_media),
-          (Vector2){ area.x, area.y - 4 * Scale() }, colors.tx_color_1, TEXT_NORMAL);
-    TakeTop(&area, row * 0.8f);
+          (Vector2){ line.x, line.y - 4 * Scale() }, colors.tx_color_1, TEXT_NORMAL);
+    line = GridRow(row * 0.9f);
     Label("Files are only renamed, never copied, overwritten or deleted. Fix a problem in the file manager, then Retry; or Mark done.",
-          (Vector2){ area.x, area.y - 4 * Scale() }, colors.tx_color_1, TEXT_NORMAL);
-    TakeTop(&area, row * 0.9f);
+          (Vector2){ line.x, line.y - 4 * Scale() }, colors.tx_color_1, TEXT_NORMAL);
+    area = GridRest(4 * Scale() + row);
+    GridRow(4 * Scale());
 
-    // Bottom buttons
-    Rectangle bottom = TakeBottom(&area, row);
-    TakeBottom(&area, 4 * Scale());
-    if (DialogButton(&bottom, 160 * Scale(), "Close", EGUI_ThemeColor_Red) || IsKeyPressed(KEY_ESCAPE)) { ED.moves_open = false; return; }
-    if (DialogButton(&bottom, 200 * Scale(), "Open report", EGUI_ThemeColor_Gray)) {
+    // Bottom buttons, right to left: Close, Open report, Find missing files, Retry.
+    DialogButtons(8, 4, row);
+    bool retry = DialogButton("Retry", EGUI_ThemeColor_Green);
+    if (missing_media > 0 && DialogButton("Find missing files", EGUI_ThemeColor_Gray)) {
+        int still = 0;
+        int found = Media_FindMissing(&ED.project, &still);
+        AfterEdit();
+        SetStatus(still > 0, "Find missing: %d relinked, %d still missing", found, still);
+        Moves_WriteReport(&ED.project, moves, NULL, 0);
+    }
+    if (missing_media == 0) GUI_GridNextX();
+    if (DialogButton("Open report", EGUI_ThemeColor_Gray)) {
         char report[PATH_LEN];
         Moves_WriteReport(&ED.project, moves, report, sizeof(report));
         const char *argv[] = { "xdg-open", report, NULL };
@@ -6361,54 +6381,52 @@ static void DrawMovesDialog(void)
             for (int i = 0; i < 8; i++) if (FILE_MANAGERS[i] == 0) { FILE_MANAGERS[i] = process.pid; break; }
         }
     }
-    if (missing_media > 0 && DialogButton(&bottom, 220 * Scale(), "Find missing files", EGUI_ThemeColor_Gray)) {
-        int still = 0;
-        int found = Media_FindMissing(&ED.project, &still);
-        AfterEdit();
-        SetStatus(still > 0, "Find missing: %d relinked, %d still missing", found, still);
-        Moves_WriteReport(&ED.project, moves, NULL, 0);
-    }
-    if (DialogButton(&bottom, 160 * Scale(), "Retry", EGUI_ThemeColor_Green)) { ED.moves_open = false; CheckMoves(true); return; }
+    if (DialogButton("Close", EGUI_ThemeColor_Red) || IsKeyPressed(KEY_ESCAPE)) { ED.moves_open = false; return; }
+    if (retry) { ED.moves_open = false; CheckMoves(true); return; }
 
-    // One block per entry that needs the user, then the media without their file.
+    // One block per entry that needs the user (its text, then Open old / Open new / Mark done in
+    // the last three of eight cells), then the media without their file; scrolled on their grid.
     BeginScissorModeRect(area);
-    float y = area.y - ED.moves_scroll;
     int action_mark = 0;
     const Move_Entry *open_a = NULL, *open_b = NULL;
+    GUI_DrawState saved = ListBegin(area, ED.moves_scroll, row * 2.2f);
     for (int i = 0; i < moves->count; i++) {
         const Move_Entry *entry = &moves->entries[i];
         if (entry->state == EMove_Done || entry->state == EMove_Pending) continue;
-        Rectangle line = { area.x, y, area.width, row };
-        bool visible = y >= area.y - 1 && y + row * 2.2f <= area.y + area.height + 1;
-        if (!visible) { y += row * 2.2f; continue; }      // Only whole rows take clicks
+        Rectangle item = GridRow(row * 2.2f);
+        bool visible = item.y >= area.y - 1 && item.y + item.height <= area.y + area.height + 1;
+        if (!visible) continue;      // Only whole rows take clicks
         Color tint = entry->state == EMove_Conflict ? GOLD : (Color){ 255, 120, 110, 255 };
-        Rectangle buttons = line;
-        if (DialogButton(&buttons, 160 * Scale(), "Mark done", EGUI_ThemeColor_Gray)) action_mark = entry->number;
-        if (DialogButton(&buttons, 160 * Scale(), "Open new", EGUI_ThemeColor_Gray)) open_b = entry;
-        if (DialogButton(&buttons, 160 * Scale(), "Open old", EGUI_ThemeColor_Gray)) open_a = entry;
-        BeginScissorModeRect((Rectangle){ line.x, area.y, buttons.width - line.x + area.x - 6, area.height });
-        Label(TextFormat("%s move.%d  %s: %s", Moves_StateName(entry->state), entry->number, entry->media_id, entry->detail), (Vector2){ line.x + 4, line.y - 4 * Scale() }, tint, TEXT_NORMAL);
-        Label(TextFormat("old: %s", entry->from), (Vector2){ line.x + 24, line.y + row * 0.75f - 4 * Scale() }, colors.tx_color_1, TEXT_SMALL);
-        Label(TextFormat("new: %s", entry->to), (Vector2){ line.x + 24, line.y + row * 1.4f - 4 * Scale() }, colors.tx_color_1, TEXT_SMALL);
+        GUI_DrawState in_list = GridBegin(item);
+            GridCols(8, row);
+            Rectangle text = GUI_GridNextXn(5);
+            if (DialogButton("Open old", EGUI_ThemeColor_Gray)) open_a = entry;
+            if (DialogButton("Open new", EGUI_ThemeColor_Gray)) open_b = entry;
+            if (DialogButton("Mark done", EGUI_ThemeColor_Gray)) action_mark = entry->number;
+        GridEnd(in_list);
+        BeginScissorModeRect(GetCollisionRec(area, (Rectangle){ text.x, area.y, text.width - 6, area.height }));
+        Label(TextFormat("%s move.%d  %s: %s", Moves_StateName(entry->state), entry->number, entry->media_id, entry->detail), (Vector2){ item.x + 4, item.y - 4 * Scale() }, tint, TEXT_NORMAL);
+        Label(TextFormat("old: %s", entry->from), (Vector2){ item.x + 24, item.y + row * 0.75f - 4 * Scale() }, colors.tx_color_1, TEXT_SMALL);
+        Label(TextFormat("new: %s", entry->to), (Vector2){ item.x + 24, item.y + row * 1.4f - 4 * Scale() }, colors.tx_color_1, TEXT_SMALL);
         BeginScissorModeRect(area);
-        y += row * 2.2f;
     }
     if (missing_media > 0) {
-        Label(TextFormat("Media without their file (%d), also in cache/moves-report.txt:", missing_media), (Vector2){ area.x + 4, y - 4 * Scale() }, colors.tx_color_0, TEXT_NORMAL);
-        y += row * 0.8f;
+        Rectangle title = GridRow(row * 0.8f);
+        Label(TextFormat("Media without their file (%d), also in cache/moves-report.txt:", missing_media), (Vector2){ title.x + 4, title.y - 4 * Scale() }, colors.tx_color_0, TEXT_NORMAL);
         for (int i = 0; i < ED.project.media_count; i++) {
             const Media *media = &ED.project.media[i];
             if (!media->missing) continue;
-            Label(TextFormat("%s  %s", media->id, media->path), (Vector2){ area.x + 24, y - 4 * Scale() }, colors.tx_color_1, TEXT_SMALL);
-            y += row * 0.65f;
+            Rectangle item = GridRow(row * 0.65f);
+            Label(TextFormat("%s  %s", media->id, media->path), (Vector2){ item.x + 24, item.y - 4 * Scale() }, colors.tx_color_1, TEXT_SMALL);
         }
     }
     if (moves->conflicts + moves->missing + moves->failed == 0 && missing_media == 0) {
-        Label("Nothing to do: every move of the log is done on this computer.", (Vector2){ area.x + 4, y - 4 * Scale() }, colors.tx_color_0, TEXT_NORMAL);
-        y += row;
+        Rectangle note = GridRow(row);
+        Label("Nothing to do: every move of the log is done on this computer.", (Vector2){ note.x + 4, note.y - 4 * Scale() }, colors.tx_color_0, TEXT_NORMAL);
     }
+    float content = GridUsed();
+    GridEnd(saved);
     EndScissorMode();
-    float content = y + ED.moves_scroll - area.y;
     if (CheckCollisionPointRec(GetMousePosition(), area)) ED.moves_scroll -= GetMouseWheelMove() * row * 2;
     ED.moves_scroll = ClampFloat(ED.moves_scroll, 0, FloatMax(0, content - area.height));
 
@@ -6453,22 +6471,25 @@ static void DrawQuitDialog(void)
     DrawRectangleRec(box, colors.bg_color_1);
     DrawRectangleLinesEx(box, 2, colors.bg_color_0);
     Rectangle area = Inset(box, 8 * Scale());
-    Label("Close the editor?", (Vector2){ area.x, area.y - 4 * Scale() }, colors.tx_color_0, TEXT_NORMAL);
-    TakeTop(&area, row);
+    GUI_GridReset(area);
+    Rectangle line = GridRow(row);
+    Label("Close the editor?", (Vector2){ line.x, line.y - 4 * Scale() }, colors.tx_color_0, TEXT_NORMAL);
     bool changed = ED.has_project && Project_Signature(&ED.project) != ED.open_signature;
     if (changed) {
-        Label("The project changed in this session. Every change is already saved on disk.", (Vector2){ area.x, area.y - 4 * Scale() }, colors.tx_color_1, TEXT_NORMAL);
-        TakeTop(&area, row * 0.8f);
+        line = GridRow(row * 0.8f);
+        Label("The project changed in this session. Every change is already saved on disk.", (Vector2){ line.x, line.y - 4 * Scale() }, colors.tx_color_1, TEXT_NORMAL);
     }
+    line = GridRest(row);
     if (ED.exporting || AUP3.running) {
         Label(ED.exporting ? "An export is running: it will be cancelled (its output is not kept)." : "An Audacity import is running: it will be stopped (part of it may already be in the project).",
-              (Vector2){ area.x, area.y - 4 * Scale() }, (Color){ 255, 170, 120, 255 }, TEXT_NORMAL);
+              (Vector2){ line.x, line.y - 4 * Scale() }, (Color){ 255, 170, 120, 255 }, TEXT_NORMAL);
     }
-    Rectangle bottom = TakeBottom(&area, row);
-    ED.quit_close_rect  = Inset((Rectangle){ bottom.x + bottom.width - 200 * Scale(), bottom.y, 200 * Scale(), bottom.height }, 1);
+    // Keep editing, then Close: the last two of four cells.
+    DialogButtons(4, 2, row);
+    bool keep  = DialogButton("Keep editing", EGUI_ThemeColor_Green) || IsKeyPressed(KEY_ESCAPE);
+    ED.quit_close_rect  = Inset(GUI_GridAt(0, 0), 1);
     ED.quit_close_hover = GUI_CheckCollisionCursorControl(ED.quit_close_rect, NULL);
-    bool close = DialogButton(&bottom, 200 * Scale(), "Close", EGUI_ThemeColor_Red) || IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER);
-    bool keep  = DialogButton(&bottom, 220 * Scale(), "Keep editing", EGUI_ThemeColor_Green) || IsKeyPressed(KEY_ESCAPE);
+    bool close = DialogButton("Close", EGUI_ThemeColor_Red) || IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER);
     if (close)     ED.quit = true;
     else if (keep) ED.quit_confirm = false;
 }
@@ -6487,9 +6508,10 @@ static void DrawPrompt(void)
     DrawRectangleRec(box, colors.bg_color_1);
     DrawRectangleLinesEx(box, 2, colors.bg_color_0);
     Rectangle area = Inset(box, 8 * Scale());
-    Label(ED.prompt_title, (Vector2){ area.x, area.y - 4 * Scale() }, colors.tx_color_0, TEXT_NORMAL);
-    TakeTop(&area, RowHeight() * 0.9f);
-    Rectangle input = TakeTop(&area, RowHeight());
+    GUI_GridReset(area);
+    Rectangle title = GridRow(RowHeight() * 0.9f);
+    Label(ED.prompt_title, (Vector2){ title.x, title.y - 4 * Scale() }, colors.tx_color_0, TEXT_NORMAL);
+    Rectangle input = GridRow(RowHeight());
     GUI_Input(GUI_MakeBox(input), ED.prompt_text, ED.prompt_text, sizeof(ED.prompt_text), EGUI_Input_Text);
     bool secret = ED.prompt == EPrompt_Passkey || ED.prompt == EPrompt_PasskeyOld || ED.prompt == EPrompt_PasskeyNew;
     if (secret) {
@@ -6500,12 +6522,11 @@ static void DrawPrompt(void)
         masked[length] = '\0';
         GUI_DrawInput(GUI_MakeBox(input), masked, length, EGUI_ControlStatus_Focused, ((int)(GetTime() * 2.0)) % 2 == 0);
     }
-    TakeTop(&area, 4);
-    Rectangle buttons = TakeTop(&area, RowHeight());
-    Rectangle cancel  = TakeRight(&buttons, 180 * Scale());
-    Rectangle ok      = TakeRight(&buttons, 180 * Scale());
-    bool submit = GUI_Button(GUI_MakeBoxColor(ok, EGUI_ThemeColor_Green), "OK", NULL) || IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER);
-    bool close  = GUI_Button(GUI_MakeBoxColor(cancel, EGUI_ThemeColor_Red), "Cancel", NULL) || IsKeyPressed(KEY_ESCAPE);
+    GridRow(4);
+    // OK, then Cancel: the last two of six cells.
+    DialogButtons(6, 2, RowHeight());
+    bool submit = DialogButton("OK", EGUI_ThemeColor_Green) || IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER);
+    bool close  = DialogButton("Cancel", EGUI_ThemeColor_Red) || IsKeyPressed(KEY_ESCAPE);
     // Keep the input focused so typing always goes to the dialog.
     if (GUI_CTX.temp->control_focus_ptr == NULL) GUI_CTX.temp->control_focus_ptr = ED.prompt_text;
     if (submit)      SubmitPrompt();
