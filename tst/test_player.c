@@ -45,6 +45,23 @@ static bool WaitFrame(Player *player, int64_t *time_ms)
 }
 
 // 'r', 'b' or '?' from the centre pixel.
+// A forward step takes the next decoded frame. Right after a seek the decoder may still be
+// starting (slow under load): Player_StepFrame waits only briefly and Player_Update takes the
+// step when the frame arrives, as the GUI does every frame. Returns the frame time shown then.
+static int64_t StepForward(Player *player)
+{
+    int64_t before = -1, now = -1;
+    Player_Frame(player, NULL, NULL, &before);
+    Player_StepFrame(player, +1);
+    for (int i = 0; i < 500; i++) {         // Up to 5 s
+        Player_Frame(player, NULL, NULL, &now);
+        if (now != before) break;
+        Player_Update(player);
+        Util_SleepMs(10);
+    }
+    return now;
+}
+
 static char FrameColor(Player *player)
 {
     int width = 0, height = 0;
@@ -133,6 +150,27 @@ static PullStats PullAudio(Player *player, double ms, int64_t loop_a, int64_t lo
     return stats;
 }
 
+// Loudest sample heard while an audio-only player goes from `from_ms` to `to_ms` of its source.
+// Driven by the player's position (its audio clock), never by wall time, so a slow decoder start
+// under load only makes it wait longer. Returns -1 if the position never got there (5 s).
+static double PeakBetween(Player *player, int64_t from_ms, int64_t to_ms)
+{
+    short buffer[512 * 2];
+    double peak = 0;
+    Player_Seek(player, from_ms);
+    Player_Play(player);
+    for (int i = 0; i < 500; i++) {
+        Util_SleepMs(10);
+        Player_MixAudio(player, buffer, 512);
+        Player_Update(player);
+        int64_t position = Player_Position(player);
+        if (position >= to_ms) return peak;
+        if (position < from_ms) continue;
+        for (int k = 0; k < 512 * 2; k++) if (abs(buffer[k]) > peak) peak = abs(buffer[k]);
+    }
+    return -1;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 4) {
@@ -158,21 +196,23 @@ int main(int argc, char **argv)
     CHECK(WaitFrame(player, &time_ms) && time_ms == 1200, "seek 1200 -> frame at 1200 ms (got %lld)", (long long)time_ms);
     CHECK(FrameColor(player) == 'b', "frame at 1200 ms is blue (second segment)");
 
-    Player_StepFrame(player, +1);
-    Player_Frame(player, NULL, NULL, &time_ms);
+    time_ms = StepForward(player);
     CHECK(time_ms == 1240, "step forward -> 1240 ms (got %lld)", (long long)time_ms);
     Player_StepFrame(player, -1);
     CHECK(WaitFrame(player, &time_ms) && time_ms == 1200, "step back -> 1200 ms (got %lld)", (long long)time_ms);
     // A seek to the shown frame (as changing the A/B loop does), then a step: the next frame.
     Player_Seek(player, 1200);
-    Player_StepFrame(player, +1);
-    Player_Frame(player, NULL, NULL, &time_ms);
+    time_ms = StepForward(player);
     CHECK(time_ms == 1240, "step right after a seek -> 1240 ms (got %lld)", (long long)time_ms);
     // Back then forward at once: the forward step waits for the seek's frames and returns to 1240.
     Player_StepFrame(player, -1);
     Player_StepFrame(player, +1);
-    for (int i = 0; i < 100; i++) { Player_Update(player); Util_SleepMs(10); }
-    Player_Frame(player, NULL, NULL, &time_ms);
+    for (int i = 0; i < 500; i++) {         // Up to 5 s, until the step is taken
+        Player_Update(player);
+        Player_Frame(player, NULL, NULL, &time_ms);
+        if (time_ms == 1240) break;
+        Util_SleepMs(10);
+    }
     CHECK(time_ms == 1240, "step back then forward at once -> 1240 ms (got %lld)", (long long)time_ms);
 
     Player_Seek(player, 2100);
@@ -267,8 +307,8 @@ int main(int argc, char **argv)
     Player_Seek(one, 0);
     CHECK(Player_SetLoop(one, 0, 1000, true), "repeat [0, 1000) at 2x");
     Player_Play(one);
-    PullStats fast = PullAudio(one, 1500, 0, 1000, 40, 2.0);
-    CHECK(fast.wraps >= 2 && fast.clock_mismatches == 0, "2x speed: 1 s range loops every 0.5 s in sync (%d wraps, %d mismatches)", fast.wraps, fast.clock_mismatches);
+    PullStats fast = PullAudio(one, 3000, 0, 1000, 40, 2.0);       // Up to 6 passes; a slow start costs one or two
+    CHECK(fast.wraps >= 3 && fast.wraps <= 6 && fast.clock_mismatches == 0, "2x speed: 1 s range loops every 0.5 s in sync (%d wraps, %d mismatches)", fast.wraps, fast.clock_mismatches);
     CHECK(Player_Speed(two) == 1.0, "speed is per player");
 
     // > DUPLICATION
@@ -313,20 +353,14 @@ int main(int argc, char **argv)
     faded.gain       = 1.0f;
     Player *envelope = Player_Create();
     Player_SetSource(envelope, &faded, 1, manual);
-    Player_Seek(envelope, 0);
-    Player_Play(envelope);
-    PullStats early = PullAudio(envelope, 150, 0, 0, 40, 1);
-    Player_Seek(envelope, 1700);
-    Player_Play(envelope);
-    PullStats late = PullAudio(envelope, 150, 0, 0, 40, 1);
-    CHECK(late.peak > 1000 && early.peak < late.peak * 0.35, "fade in: quiet at the start (peak %.0f), loud near its end (peak %.0f)", early.peak, late.peak);
+    double early = PeakBetween(envelope, 0, 200);
+    double late  = PeakBetween(envelope, 1700, 1900);
+    CHECK(early >= 0 && late > 1000 && early < late * 0.35, "fade in: quiet at the start (peak %.0f), loud near its end (peak %.0f)", early, late);
     faded.fade_in_ms = 0;
     faded.gain       = 0.0f;
     Player_SetSource(envelope, &faded, 1, manual);
-    Player_Seek(envelope, 300);
-    Player_Play(envelope);
-    PullStats silent = PullAudio(envelope, 300, 0, 0, 40, 1);
-    CHECK(silent.peak < 50, "clip gain 0 is silent (peak %.0f)", silent.peak);
+    double silent = PeakBetween(envelope, 300, 700);
+    CHECK(silent >= 0 && silent < 50, "clip gain 0 is silent while it plays (peak %.0f)", silent);
     Player_Destroy(envelope);
 
     // > WAVEFORM PEAKS
