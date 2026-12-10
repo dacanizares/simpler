@@ -17,6 +17,7 @@
 #define TIMELINE_MAX_TRACKS     16
 
 #define TIMELINE_MAX_CLIP_GAIN  4.0f
+#define TIMELINE_MAX_VOLUME     2.0f    // Track volume: 0..2
 
 // A clip's sound envelope is data, never applied to the media: linear fades from silence over the
 // first `fade_in_ms` and to silence over the last `fade_out_ms`, times a constant `gain`.

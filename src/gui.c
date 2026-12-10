@@ -285,8 +285,8 @@ typedef struct {
     int64_t     clip_grab_ms;               // Where the clip was grabbed, from its start
     float       clip_fade_in_s;             // Inspector fields of the selected track clip
     float       clip_fade_out_s;
-    float       clip_gain;
-    float       track_volume_pct[TIMELINE_MAX_TRACKS];  // Inspector: typed volume of each track, in %
+    float       clip_gain_db;
+    float       track_volume_db[TIMELINE_MAX_TRACKS];   // Inspector: typed volume of each track, in dB
     int         track_volume_editing;       // Track index + 1 whose volume field has the focus (0: none)
     char        track_volume_timeline[ID_LEN];  // ... in this compositor
     Rectangle   panel_clip;                 // Workspace of the window being drawn: scrolled contents stay inside
@@ -3895,6 +3895,32 @@ static void DrawPlayerWindow(Editor_Win *win, GUI_Window *window)
 // < PLAYER WINDOW
 
 // > INSPECTOR PANEL
+// Volumes and gains are typed and shown in dB, as Audacity does; DB_SILENT and below is silence.
+#define DB_SILENT -60.0f
+
+static float ToDb(float gain)
+{
+    return gain > 0.001f ? 20.0f * log10f(gain) : DB_SILENT;
+}
+
+static float FromDb(float db)
+{
+    return db <= DB_SILENT ? 0.0f : powf(10.0f, db / 20.0f);
+}
+
+// `gain` `db` dB louder (or quieter), within 0..max; from silence a step up starts at DB_SILENT.
+static float StepDb(float gain, float db, float max)
+{
+    float result = FromDb(ToDb(gain) + db);
+    if (result > max) result = max;
+    return result;
+}
+
+static const char *VolumeDb(float gain)
+{
+    return gain > 0.001f ? TextFormat("%+.1f dB", (double)ToDb(gain)) : "-inf dB";
+}
+
 static void InspectorLine(Rectangle *area, const char *label, const char *value, Color tint)
 {
     GUI_ThemeColors colors = Colors();
@@ -4105,12 +4131,6 @@ static float DrawMediaInspector(Rectangle area)
     return area.y;
 }
 
-// Volume as an editor reads it next to the percentage.
-static const char *VolumeDb(float volume)
-{
-    return volume > 0 ? TextFormat("%+.1f dB", 20.0 * log10((double)volume)) : "-inf dB";
-}
-
 // A button as wide as its text, taken from the right of `row`; when not `shown`, only its room
 // (rows line up).
 static bool TrackButton(Rectangle *row, const char *text, EGUI_ThemeColor color, bool shown)
@@ -4119,15 +4139,28 @@ static bool TrackButton(Rectangle *row, const char *text, EGUI_ThemeColor color,
     return shown && AtButton(Inset(shape, 1), text, color);
 }
 
-// The typed volume of track `t` (in %), saved on Enter or when the field loses the focus.
+// Saves the volume of track `t`; the caller runs AfterEdit (or reports the error) when *ok.
+static bool SetTrackVolume(Timeline *timeline, int t, float volume, bool *ok)
+{
+    const Timeline_Track *track = &timeline->tracks[t];
+    char id[ID_LEN], name[NAME_LEN];
+    Util_CopyString(id, sizeof(id), track->id);
+    Util_CopyString(name, sizeof(name), track->name);
+    *ok = Timeline_SetTrack(&ED.project, timeline, id, name, volume, track->muted);
+    if (*ok) SetStatus(false, "Track '%s': volume %s (%.0f%%)", name, VolumeDb(volume), (double)volume * 100);
+    return true;
+}
+
+// The typed volume of track `t` (in dB), saved on Enter or when the field loses the focus.
 static bool TrackVolumeField(Rectangle shape, Timeline *timeline, int t, bool *ok)
 {
     const Timeline_Track *track = &timeline->tracks[t];
-    float *field = &ED.track_volume_pct[t];
+    float *field = &ED.track_volume_db[t];
     // Typed in another compositor (the inspector switched): dropped, never saved to this one.
     if (ED.track_volume_editing != 0 && strcmp(ED.track_volume_timeline, timeline->id) != 0) ED.track_volume_editing = 0;
-    if (ED.track_volume_editing != t + 1) *field = roundf(track->volume * 1000.0f) / 10.0f;
-    GUI_Float(GUI_MakeBox(shape), field, 0, 200);
+    float shown = roundf(ToDb(track->volume) * 10.0f) / 10.0f;
+    if (ED.track_volume_editing != t + 1) *field = shown;
+    GUI_Float(GUI_MakeBox(shape), field, DB_SILENT, ToDb(TIMELINE_MAX_VOLUME));
     bool focused = GUI_CTX.temp->control_focus_ptr == field;
     bool commit = false;
     if (focused) {
@@ -4142,33 +4175,35 @@ static bool TrackVolumeField(Rectangle shape, Timeline *timeline, int t, bool *o
     }
     if (!commit) return false;
     ED.track_volume_editing = 0;
-    float volume = *field / 100.0f;
-    if (fabsf(volume - track->volume) < 0.00005f) return false;
-    char id[ID_LEN], name[NAME_LEN];
-    Util_CopyString(id, sizeof(id), track->id);
-    Util_CopyString(name, sizeof(name), track->name);
-    *ok = Timeline_SetTrack(&ED.project, timeline, id, name, volume, track->muted);
-    if (*ok) SetStatus(false, "Track '%s': volume %.1f%% (%s)", name, (double)volume * 100, VolumeDb(volume));
-    return true;
+    if (fabsf(*field - shown) < 0.05f) return false;    // Unchanged as shown: the exact value stays
+    return SetTrackVolume(timeline, t, FloatMin(FromDb(*field), TIMELINE_MAX_VOLUME), ok);
 }
 
-// Tracks of the compositor in priority order (1 = top): name and volume in dB, the volume typed
-// in % (Enter or click elsewhere saves it), Mute, Up / Down change the priority, Place puts the
-// selected block on that track at the playhead, Del removes an empty track.
+// Tracks of the compositor in priority order (1 = top). Each one: its name and volume (dB and %)
+// on a line, then the volume typed in dB (Enter or a click elsewhere saves it), -1 / +1 dB, Mute,
+// Up / Down (priority), Place (the selected block at the playhead), Del (an empty track).
 static void DrawTrackList(Rectangle *area, Timeline *timeline)
 {
     GUI_ThemeColors colors = Colors();
     TakeTop(area, 6);
     Rectangle header = TakeTop(area, RowHeight());
     ClipPanel(header);
-    Label("TRACKS (1 = on top)   volume in %", (Vector2){ header.x + 4, header.y + 2 * Scale() }, colors.tx_color_1, 0.7f);
+    Label("TRACKS (1 = on top)   volume in dB", (Vector2){ header.x + 4, header.y + 2 * Scale() }, colors.tx_color_1, 0.7f);
     if (AtButton(TakeRight(&header, header.width * 0.25f), "+ Track", EGUI_ThemeColor_Green)) ED.action = EAction_AddTrack;
     int count = timeline->track_count;
     for (int t = 0; t < count; t++) {
         Timeline_Track track = timeline->tracks[t];
         bool main = strcmp(track.id, TIMELINE_MAIN_TRACK) == 0;
+        TakeTop(area, 4 * Scale());
+        Rectangle line = TakeTop(area, RowHeight() * 0.7f);
+        ClipPanel(line);
+        const char *volume = track.muted ? "muted" : TextFormat("%s  (%.0f%%)", VolumeDb(track.volume), (double)track.volume * 100);
+        const char *name = TextFormat("%d %s", t + 1, track.name);
+        float name_w = LabelWidth(name, 0.7f);
+        Label(name, (Vector2){ line.x + 4, line.y }, main ? SKYBLUE : track.muted ? GRAY : colors.tx_color_0, 0.7f);
+        Label(volume, (Vector2){ line.x + 4 + name_w + 12 * Scale(), line.y }, track.muted ? RED : colors.tx_color_1, 0.7f);
+
         Rectangle row = TakeTop(area, RowHeight());
-        // Buttons as wide as their text from the right, the volume field, the name in the rest.
         bool ok = true, changed = false;
         if (TrackButton(&row, "Del", EGUI_ThemeColor_Red, !main)) {
             ok = Timeline_RemoveTrack(&ED.project, timeline, track.id, false); changed = true;
@@ -4179,18 +4214,20 @@ static void DrawTrackList(Rectangle *area, Timeline *timeline)
         }
         if (TrackButton(&row, "Down", EGUI_ThemeColor_Gray, true) && t < timeline->track_count - 1) { ok = Timeline_MoveTrack(&ED.project, timeline, track.id, t + 1); changed = true; }
         if (TrackButton(&row, "Up", EGUI_ThemeColor_Gray, true) && t > 0) { ok = Timeline_MoveTrack(&ED.project, timeline, track.id, t - 1); changed = true; }
-        if (TrackButton(&row, "Mute", track.muted ? EGUI_ThemeColor_Red : EGUI_ThemeColor_Gray, true)) {
+        // Left side: the volume field, -1 / +1 dB, Mute.
+        Rectangle left = TakeLeft(&row, row.width);
+        Rectangle field = TakeLeft(&left, LabelWidth("-60.0", 1.0f) + 16 * Scale());
+        if (AtButton(Inset(TakeLeft(&left, LabelWidth("-1", 1.0f) + 16 * Scale()), 1), "-1", EGUI_ThemeColor_Gray)) changed = SetTrackVolume(timeline, t, StepDb(track.volume, -1, TIMELINE_MAX_VOLUME), &ok);
+        if (AtButton(Inset(TakeLeft(&left, LabelWidth("+1", 1.0f) + 16 * Scale()), 1), "+1", EGUI_ThemeColor_Gray)) changed = SetTrackVolume(timeline, t, StepDb(track.volume, +1, TIMELINE_MAX_VOLUME), &ok);
+        if (AtButton(Inset(TakeLeft(&left, LabelWidth("Mute", 1.0f) + 12 * Scale()), 1), "Mute", track.muted ? EGUI_ThemeColor_Red : EGUI_ThemeColor_Gray)) {
             ok = Timeline_SetTrack(&ED.project, timeline, track.id, track.name, track.volume, !track.muted); changed = true;
         }
-        if (!changed) changed = TrackVolumeField(Inset(TakeRight(&row, LabelWidth("200.0", 1.0f) + 14 * Scale()), 1), timeline, t, &ok);
-        ClipPanel(row);
-        Label(TextFormat("%d %s", t + 1, track.name), (Vector2){ row.x + 4, row.y }, main ? SKYBLUE : track.muted ? GRAY : colors.tx_color_0, 0.65f);
-        Label(track.muted ? "muted" : VolumeDb(track.volume), (Vector2){ row.x + 4, row.y + row.height * 0.48f }, track.muted ? RED : colors.tx_color_1, 0.55f);
+        if (!changed) changed = TrackVolumeField(Inset(field, 1), timeline, t, &ok);
         if (changed) {
             if (ok) AfterEdit(); else SetStatus(true, "%s", Error_Get());
             ED.track_volume_editing = 0;    // Tracks may have moved: fields reload from them
             // The track array changed: the rest is drawn next frame, its room kept (no scroll jump).
-            TakeTop(area, RowHeight() * (float)(count - t - 1));
+            TakeTop(area, (RowHeight() * 1.7f + 4 * Scale()) * (float)(count - t - 1));
             break;
         }
     }
@@ -4204,11 +4241,11 @@ static void DrawClipInspector(Rectangle *area, Timeline *timeline)
     Timeline_Clip *clip = SelectedTrackClip(timeline, &track);
     if (clip == NULL) return;
     void *focus = GUI_CTX.temp->control_focus_ptr;
-    bool editing = focus == &ED.clip_fade_in_s || focus == &ED.clip_fade_out_s || focus == &ED.clip_gain;
+    bool editing = focus == &ED.clip_fade_in_s || focus == &ED.clip_fade_out_s || focus == &ED.clip_gain_db;
     if (!editing) {
         ED.clip_fade_in_s  = (float)clip->fade_in_ms / 1000.0f;
         ED.clip_fade_out_s = (float)clip->fade_out_ms / 1000.0f;
-        ED.clip_gain       = clip->gain;
+        ED.clip_gain_db    = ToDb(clip->gain);
     }
     float length_s = (float)(Timeline_ClipEnd(&ED.project, clip) - clip->start_ms) / 1000.0f;
     InspectorLine(area, "Clip", TextFormat("%d on %s", ED.clip_index + 1, timeline->tracks[track].name), GOLD);
@@ -4216,13 +4253,13 @@ static void DrawClipInspector(Rectangle *area, Timeline *timeline)
     InspectorLine(area, "Starts", TextFormat("%.3f s  (%.3f s long)", (double)clip->start_ms / 1000.0, (double)length_s), colors.tx_color_0);
     GUI_Float(GUI_MakeBox(InspectorField(area, "Fade in (s)")), &ED.clip_fade_in_s, 0, length_s);
     GUI_Float(GUI_MakeBox(InspectorField(area, "Fade out (s)")), &ED.clip_fade_out_s, 0, length_s);
-    GUI_Float(GUI_MakeBox(InspectorField(area, "Gain (0..4)")), &ED.clip_gain, 0, TIMELINE_MAX_CLIP_GAIN);
+    GUI_Float(GUI_MakeBox(InspectorField(area, "Gain (dB)")), &ED.clip_gain_db, DB_SILENT, ToDb(TIMELINE_MAX_CLIP_GAIN));
     Rectangle row = TakeTop(area, RowHeight());
     float cell = row.width / 4.0f;
     bool apply = AtButton(Inset(TakeLeft(&row, cell), 1), "Apply", EGUI_ThemeColor_Green);
-    float gain = ED.clip_gain;
-    if (AtButton(Inset(TakeLeft(&row, cell), 1), "-1 dB", EGUI_ThemeColor_Gray)) { gain = ClampFloat(gain * 0.891251f, 0, TIMELINE_MAX_CLIP_GAIN); apply = true; }
-    if (AtButton(Inset(TakeLeft(&row, cell), 1), "+1 dB", EGUI_ThemeColor_Gray)) { gain = ClampFloat(gain * 1.122018f, 0, TIMELINE_MAX_CLIP_GAIN); apply = true; }
+    float gain = FloatMin(FromDb(ED.clip_gain_db), TIMELINE_MAX_CLIP_GAIN);
+    if (AtButton(Inset(TakeLeft(&row, cell), 1), "-1 dB", EGUI_ThemeColor_Gray)) { gain = StepDb(gain, -1, TIMELINE_MAX_CLIP_GAIN); apply = true; }
+    if (AtButton(Inset(TakeLeft(&row, cell), 1), "+1 dB", EGUI_ThemeColor_Gray)) { gain = StepDb(gain, +1, TIMELINE_MAX_CLIP_GAIN); apply = true; }
     if (AtButton(Inset(row, 1), "No fades", EGUI_ThemeColor_Gray)) { ED.clip_fade_in_s = ED.clip_fade_out_s = 0; apply = true; }
     if (apply) {
         char track_id[ID_LEN];
@@ -4231,8 +4268,8 @@ static void DrawClipInspector(Rectangle *area, Timeline *timeline)
         int64_t fade_in = llroundf(ED.clip_fade_in_s * 1000.0f), fade_out = llroundf(ED.clip_fade_out_s * 1000.0f);
         if (Timeline_SetClipEnvelope(&ED.project, timeline, track_id, ED.clip_index, fade_in, fade_out, gain)) {
             AfterEdit();
-            SetStatus(false, "Clip: fade in %.2f s, fade out %.2f s, gain %.2f (%+.1f dB)", (double)fade_in / 1000.0, (double)fade_out / 1000.0,
-                      (double)gain, gain > 0 ? 20.0 * log10((double)gain) : -INFINITY);
+            SetStatus(false, "Clip: fade in %.2f s, fade out %.2f s, gain %s (x%.3f)", (double)fade_in / 1000.0, (double)fade_out / 1000.0,
+                      VolumeDb(gain), (double)gain);
         } else {
             SetStatus(true, "%s", Error_Get());
         }
@@ -5016,7 +5053,7 @@ static void DrawTrackLanes(Rectangle lanes, Timeline *timeline, int main_track)
                 DrawRectangleRec(shape, base);
                 BeginScissorModeRect(RectIntersection(shape, lanes));
                 if (block != NULL) DrawClipSound(shape, lane, lanes, &view, media, selected);
-                const char *gain = view.gain != 1.0f ? TextFormat("  x%.2f", (double)view.gain) : "";
+                const char *gain = view.gain != 1.0f ? TextFormat("  %s", VolumeDb(view.gain)) : "";
                 Label(TextFormat("%s%s%s", clip->block, media != NULL && !media->has_video ? "  (audio)" : "", gain), (Vector2){ shape.x + 3, shape.y }, WHITE, 0.65f);
                 EndScissorMode();
                 BeginScissorModeRect((Rectangle){ lanes.x, lanes.y, lanes.width, lanes.height });

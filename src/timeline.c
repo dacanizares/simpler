@@ -146,7 +146,7 @@ static bool LoadTracks(const Ini *ini, const char *ini_path, Timeline *timeline)
         Util_CopyString(track->name, sizeof(track->name), Ini_GetOr(ini, section, "name", strcmp(track->id, TIMELINE_MAIN_TRACK) == 0 ? "Main" : track->id));
         const char *volume = Ini_Get(ini, section, "volume");
         if (volume != NULL) track->volume = (float)atof(volume);
-        if (track->volume < 0 || track->volume > 2) track->volume = 1.0f;
+        if (track->volume < 0 || track->volume > TIMELINE_MAX_VOLUME) track->volume = 1.0f;
         const char *muted = Ini_Get(ini, section, "muted");
         track->muted = muted != NULL && (strcmp(muted, "true") == 0 || strcmp(muted, "1") == 0);
         for (int i = 0; i < ini->count; i++) {
@@ -698,7 +698,7 @@ bool Timeline_SetTrack(Project *project, Timeline *timeline, const char *track_i
 {
     Timeline_Track *track = TrackOrError(timeline, track_id);
     if (track == NULL) return false;
-    if (volume < 0 || volume > 2) { Error_Set("track volume must be 0..2"); return false; }
+    if (volume < 0 || volume > TIMELINE_MAX_VOLUME) { Error_Set("track volume must be 0..2"); return false; }
     if (name != NULL && name[0] != '\0') Util_CopyString(track->name, sizeof(track->name), name);
     track->volume = volume;
     track->muted  = muted;
