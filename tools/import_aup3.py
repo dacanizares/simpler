@@ -16,8 +16,11 @@ fades are written into those samples. This importer turns the session back into 
 The .aup3 and the audio files are only read. The project is written with the `video` CLI, so
 every change goes through the same engine and checks as the editor. Python standard library only.
 
-Usage: import_aup3.py SESSION.aup3 PROJECT_DIR [--timeline ID] [--search DIR]... [--video PATH]
-                      [--dry-run]
+By default the audio files are referenced where they are; with --copy they are copied into the
+project's media/ folder first (the session's files are still only read).
+
+Usage: import_aup3.py SESSION.aup3 PROJECT_DIR [--timeline ID] [--search DIR]... [--copy]
+                      [--video PATH] [--dry-run]
 """
 
 import argparse
@@ -656,6 +659,7 @@ def main():
     parser.add_argument("--timeline", help="timeline ID (default: the session's file name)")
     parser.add_argument("--search", action="append", default=[], help="folder with the original audio files (default: the session's folder)")
     parser.add_argument("--video", help="path of the video CLI (default: ../bin/video beside this script, then PATH)")
+    parser.add_argument("--copy", action="store_true", help="copy the audio files into the project's media/ folder (default: reference them in place)")
     parser.add_argument("--dry-run", action="store_true", help="analyse and print the commands without writing anything")
     args = parser.parse_args()
 
@@ -700,7 +704,12 @@ def main():
         if media_id in known_media or os.path.exists(os.path.join(media_dir, media_id + ".ini")):
             known_media.add(media_id)
             return
-        writer.run("import", path, "--id", media_id)
+        # Extracted FLACs are already inside the project: only the session's files are copied.
+        inside = os.path.abspath(path).startswith(os.path.abspath(project) + os.sep)
+        if args.copy and not inside:
+            writer.run("import", path, "--id", media_id, "--copy")
+        else:
+            writer.run("import", path, "--id", media_id)
         known_media.add(media_id)
 
     print("%s: %d tracks, project rate %d Hz" % (os.path.basename(session_path), len(tracks), project_rate))

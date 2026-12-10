@@ -304,6 +304,7 @@ bool Workspace_Load(Workspace *ws, const char *dir, const char *layouts_dir)
     else if (Util_ParseInt(loop_cache, &loop_cache_gb) && loop_cache_gb > 0) ws->loop_cache_gb = loop_cache_gb;
     else                                                                    ws->loop_cache_gb = WS_LOOP_CACHE_AUTO;
     ws->minimal              = ParseBool(Ini_Get(&ini, "workspace", "minimal"), false);
+    ws->import_copy          = ParseBool(Ini_Get(&ini, "workspace", "import_copy"), false);
     ws->normal_window.x      = GetFloatOr(&ini, "workspace", "normal_x", 0);
     ws->normal_window.y      = GetFloatOr(&ini, "workspace", "normal_y", 0);
     ws->normal_window.width  = GetFloatOr(&ini, "workspace", "normal_width", 0);
@@ -471,6 +472,7 @@ bool Workspace_Save(const Workspace *ws, const char *dir)
     else                                         snprintf(loop_cache, sizeof(loop_cache), "%d", ws->loop_cache_gb);
     Ini_Set(&ini, "workspace", "loop_cache", loop_cache);
     SetBool(&ini, "workspace", "minimal", ws->minimal);
+    SetBool(&ini, "workspace", "import_copy", ws->import_copy);
     SetFloat(&ini, "workspace", "normal_x", ws->normal_window.x);
     SetFloat(&ini, "workspace", "normal_y", ws->normal_window.y);
     SetFloat(&ini, "workspace", "normal_width", ws->normal_window.width);

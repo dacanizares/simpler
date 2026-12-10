@@ -60,12 +60,13 @@ test-gui: bin/video
 	@test -d "tst/work/my video's [project]" || { echo "run 'make test' first"; exit 1; }
 	rm -rf "tst/work/my video's [project]/workspace"
 	VIDEO_PASSKEY=123 VIDEO_GUI_AUTOTEST=$(abspath tst/work/gui.png) ./bin/video gui "tst/work/my video's [project]" > tst/work/gui.log
-	@cat tst/work/gui.log; ! grep -q "^FAIL" tst/work/gui.log && test "$$(grep -c '^ok   gui' tst/work/gui.log)" -eq 5
+	@cat tst/work/gui.log; ! grep -q "^FAIL" tst/work/gui.log && test "$$(grep -c '^ok   gui' tst/work/gui.log)" -eq 7
 	@test -s tst/work/gui.png && echo "ok   gui screenshot: tst/work/gui.png"
 	@grep -q "^source_type=timeline$$" "tst/work/my video's [project]/workspace/windows/player001.ini" && echo "ok   gui default player shows the timeline"
 	@grep -q "^enabled=true$$" "tst/work/my video's [project]/workspace/windows/player002.ini" && echo "ok   gui second player saved with A/B repeat"
 	@grep -q "^player=player001$$" "tst/work/my video's [project]/workspace/windows/timeline001.ini" && echo "ok   gui timeline window linked to its player"
 	@grep -q "^slot=top_left$$" "tst/work/my video's [project]/workspace/windows/player002.ini" && echo "ok   gui front player docked into the first slot"
+	@grep -q "^import_copy=true$$" "tst/work/my video's [project]/workspace/active.ini" && echo "ok   gui Copy into project saved in the workspace"
 
 # Final acceptance scenario: two GUI sessions plus an export (needs a display; after make test).
 test-acceptance: bin/video

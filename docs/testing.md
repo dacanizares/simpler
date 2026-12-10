@@ -74,7 +74,10 @@ session: the default windows are created, the timeline plays, a second player op
 selected block, A/B is marked with repeat, and the main monitor gets the `grid_2x2` layout with
 the windows docked. It saves a screenshot (`tst/work/gui.png`) and checks the workspace files:
 the default player shows the timeline, the second player has its A/B repeat, the timeline window
-is linked to its player, and the front player is docked in the first slot.
+is linked to its player, and the front player is docked in the first slot. Then, with **Copy
+into project** on, it imports a WAV and the Audacity session written by `make test`, and checks
+that both are copied into `media/`, that the session became the current compositor and that the
+toggle is saved in the workspace.
 
 `make test` fails if any check fails; output lists every check as `ok` or `FAIL`.
 

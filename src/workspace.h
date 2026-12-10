@@ -79,6 +79,7 @@ typedef struct {
     bool            restore_playback;   // Resume players that were playing when saved
     int             loop_cache_gb;      // Loop cache limit for all players: WS_LOOP_CACHE_AUTO, 0 = off, or GB
     bool            minimal;            // Minimal audio player instead of the editor windows
+    bool            import_copy;        // Imports from the editor copy files into the project's media/
     View_Rect       normal_window;      // Desktop geometry of the normal window (0 size: default)
     char            preset[ID_LEN];     // Preset last loaded or saved ("" = none): Save overwrites it
 

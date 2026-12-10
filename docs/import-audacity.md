@@ -4,13 +4,20 @@
 that references the original audio files, instead of Audacity's copies of every sound.
 
 ```sh
-python3 tools/import_aup3.py SESSION.aup3 PROJECT_DIR [--timeline ID] [--search DIR]... [--dry-run]
+python3 tools/import_aup3.py SESSION.aup3 PROJECT_DIR [--timeline ID] [--search DIR]... [--copy] [--dry-run]
 ```
+
+From the editor: **Import media** with a `.aup3` path, or drop the `.aup3` on the window. It runs
+in the background (the status bar says when it is done) and opens the new compositor; the
+**Copy into project** toggle of the Media panel decides `--copy`.
 
 - `PROJECT_DIR` is created when it is not a project yet. The timeline is named after the session
   (`--timeline` to choose); importing over an existing timeline is refused.
 - `--search DIR` (repeatable): where the original audio files are (default: the session's folder,
   recursively).
+- `--copy` copies the session's audio files into the project's `media/` folder (an independent
+  project); without it they are referenced where they are. FLACs extracted from the session are
+  always written inside the project (`imported/<session>/`).
 - `--dry-run` analyses the session and prints the commands without writing anything.
 - Needs `python3` (standard library only) and `ffmpeg`. The project is written with the `video`
   CLI (`bin/video` beside the script, or `--video PATH`), so every step goes through the engine's

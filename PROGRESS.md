@@ -210,6 +210,9 @@ sessions (`.aup3`, float32 copies of every edit: 540 MB for a 12 min session) as
       extracted to FLAC. Sesion3-Remake.aup3: 540.7 MB -> 18 MB, export matches Audacity's
       within 1 dB in 1454/1460 half-seconds (the rest: a curved fade made linear).
 - [x] Mono sources play at full level on both sides (was -3 dB: ffmpeg's upmix), export + player.
+- [x] Copy into project: `import_aup3.py --copy`; Media panel toggle (`[workspace] import_copy`)
+      for Import media, dropped files and `.aup3` imports (run in the background from the GUI,
+      then the new compositor opens). `make test-gui` checks both imports copy into media/.
 - [ ] Optional: still images as clips, `.osp` importer.
 
 ## Possible follow-ups

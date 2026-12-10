@@ -44,6 +44,7 @@ height=1440
 | `restore_playback` | false | Players that were playing start again on open |
 | `loop_cache` | auto | Memory for A/B loops of all players together: `auto` (a quarter of the RAM, at most a third of what is available), `off`, or a number of GB ([player.md](player.md#performance)) |
 | `minimal` | false | Open the minimal audio player (albums and a music player) instead of the editor windows |
+| `import_copy` | false | **Copy into project** toggle: files imported from the editor (Import media, dropped files, Audacity sessions) are copied into `media/` instead of referenced in place |
 | `normal_x/y/width/height` | none | Editor window geometry in normal mode (desktop pixels) |
 | `preset` | empty | Current preset: the last one loaded or saved; **Save preset** overwrites it |
 

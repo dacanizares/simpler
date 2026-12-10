@@ -161,8 +161,11 @@ next time ([docs/workspace.md](docs/workspace.md)).
   selected track clip at the playhead (the fades go to the outer parts), **Dup. clip** repeats it
   right after itself. Clicking a track clip opens its fields in the compositor inspector: fade in,
   fade out, gain (`-1 dB` / `+1 dB`, **No fades**). An export to `.mp3 .m4a .opus .ogg .flac .wav`
-  writes only the sound. Audacity sessions: `python3 tools/import_aup3.py SESSION.aup3 PROJECT`
-  ([docs/import-audacity.md](docs/import-audacity.md)).
+  writes only the sound. Audacity sessions: Import media with the `.aup3` (or drop it on the window), or
+  `python3 tools/import_aup3.py SESSION.aup3 PROJECT [--copy]` ([docs/import-audacity.md](docs/import-audacity.md)).
+- **Copy into project** (toggle under the Media buttons, saved in the workspace): ON copies
+  imported files (Import media, dropped files, Audacity sessions) into the project's `media/`;
+  OFF references them where they are.
 - **Export**: Export > Export (`Ctrl+E`); progress and Cancel are in the status bar.
 - **Zoom**: `Ctrl`+wheel or `+`/`-`; wheel scrolls; **Fit** shows the whole compositor. Zoom and
   scroll are saved.

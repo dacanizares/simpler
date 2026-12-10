@@ -2452,17 +2452,100 @@ static void ActionDuplicateBlock(void)
     SetStatus(false, "Duplicated block as '%s'", id);
 }
 
+// > AUDACITY IMPORT
+// An .aup3 dropped or typed in Import media runs tools/import_aup3.py (beside bin/) in the
+// background; it writes the project through this same program's CLI, and the editor picks the
+// changes up when it is done.
+static struct {
+    bool            running;
+    pthread_t       thread;
+    char            session[PATH_LEN];
+    char            project[PATH_LEN];      // Copied at the start: the thread never reads ED
+    bool            copy;
+    char            timeline[ID_LEN];
+    char            log_path[PATH_LEN];
+    volatile bool   finished;
+    volatile int    status;
+} AUP3;
+
+static void *Aup3ThreadMain(void *data)
+{
+    (void)data;
+    char exe[PATH_LEN] = "", bin_dir[PATH_LEN], script[PATH_LEN + 32];
+    ssize_t length = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (length > 0) exe[length] = '\0';
+    Util_DirName(bin_dir, sizeof(bin_dir), exe);
+    snprintf(script, sizeof(script), "%s/../tools/import_aup3.py", bin_dir);
+    int status = 127;
+    if (length > 0 && Util_FileExists(script)) {
+        const char *argv[] = { "python3", "-I", script, AUP3.session, AUP3.project, "--timeline", AUP3.timeline,
+                               "--video", exe, AUP3.copy ? "--copy" : NULL, NULL };
+        Ffmpeg_Process process;
+        if (Ffmpeg_Spawn(&process, argv, false, AUP3.log_path)) status = Ffmpeg_Wait(&process);
+    }
+    AUP3.status   = status;
+    AUP3.finished = true;
+    return NULL;
+}
+
+static void StartAudacityImport(const char *path)
+{
+    if (AUP3.running) { SetStatus(true, "An Audacity import is already running"); return; }
+    if (!Util_AbsolutePath(AUP3.session, sizeof(AUP3.session), path)) { SetStatus(true, "Import: %s", Error_Get()); return; }
+    // Timeline id from the session's name, made valid and new (name, name_2, ...).
+    char stem[ID_LEN];
+    Util_StemName(stem, sizeof(stem), AUP3.session);
+    for (char *c = stem; *c; c++) {
+        bool ok = (*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || *c == '_' || *c == '-' || *c == '.';
+        if (!ok) *c = '_';
+    }
+    if (!Util_IsValidId(stem)) Util_CopyString(stem, sizeof(stem), "session");
+    Util_CopyString(AUP3.timeline, sizeof(AUP3.timeline), stem);
+    for (int n = 2; Timeline_Find(&ED.project, AUP3.timeline) != NULL; n++) snprintf(AUP3.timeline, sizeof(AUP3.timeline), "%.50s_%d", stem, n);
+    char cache[PATH_LEN];
+    Project_Path(&ED.project, "cache", cache, sizeof(cache));
+    Util_MakeDirs(cache);
+    Project_Path(&ED.project, "cache/import-aup3.log", AUP3.log_path, sizeof(AUP3.log_path));
+    Util_CopyString(AUP3.project, sizeof(AUP3.project), ED.project.root);
+    AUP3.copy     = ED.ws.import_copy;
+    AUP3.finished = false;
+    AUP3.running  = pthread_create(&AUP3.thread, NULL, Aup3ThreadMain, NULL) == 0;
+    if (AUP3.running) SetStatus(false, "Importing Audacity session %s (%s) ... this can take a minute or two",
+                                Util_BaseName(AUP3.session), ED.ws.import_copy ? "copying its audio files into media/" : "referencing its audio files in place");
+    else SetStatus(true, "Could not start the Audacity import");
+}
+
+static void PollAudacityImport(void)
+{
+    if (!AUP3.running || !AUP3.finished) return;
+    pthread_join(AUP3.thread, NULL);
+    AUP3.running = false;
+    AfterEdit();
+    if (AUP3.status == 0 && Timeline_Find(&ED.project, AUP3.timeline) != NULL) {
+        Util_CopyString(ED.action_arg, sizeof(ED.action_arg), AUP3.timeline);
+        ED.action = EAction_SwitchTimeline;
+        SetStatus(false, "Imported %s as compositor '%s' (report: imported/.../import-report.txt)", Util_BaseName(AUP3.session), AUP3.timeline);
+    } else if (AUP3.status == 127) {
+        SetStatus(true, "Audacity import needs python3 and tools/import_aup3.py beside the program (see %s)", AUP3.log_path);
+    } else {
+        SetStatus(true, "Audacity import failed (see %s)", AUP3.log_path);
+    }
+}
+// < AUDACITY IMPORT
+
 static void ImportPath(const char *path)
 {
+    size_t length = strlen(path);
+    if (length > 5 && strcasecmp(path + length - 5, ".aup3") == 0) { StartAudacityImport(path); return; }
     Media *media = NULL;
-    if (!Media_Import(&ED.project, path, NULL, false, &media)) { SetStatus(true, "Import: %s", Error_Get()); return; }
+    if (!Media_Import(&ED.project, path, NULL, ED.ws.import_copy, &media)) { SetStatus(true, "Import: %s", Error_Get()); return; }
     char id[ID_LEN];
     Util_CopyString(id, sizeof(id), media->id);
     AfterEdit();
     Util_CopyString(ED.selected_media, sizeof(ED.selected_media), id);
     ED.inspector = EInspector_Media;
     LoadIntoActivePlayer(ESource_Media, id);
-    SetStatus(false, "Imported '%s'", id);
+    SetStatus(false, ED.ws.import_copy ? "Imported '%s' (copied into media/)" : "Imported '%s' (referenced in place)", id);
 }
 
 static void StartExport(const char *output)
@@ -2573,7 +2656,10 @@ static void RunAction(EAction action, Rectangle timeline_area)
     case EAction_AppendBlock:       ActionAppendBlock(); break;
     case EAction_DeleteBlock:       ActionDeleteBlock(); break;
     case EAction_DuplicateBlock:    ActionDuplicateBlock(); break;
-    case EAction_Import:            OpenPrompt(EPrompt_Import, "Import media file (path, or drop files on the window):", ""); break;
+    case EAction_Import:
+        OpenPrompt(EPrompt_Import, ED.ws.import_copy ? "Import media file or Audacity .aup3 (COPIED into media/; or drop files on the window):"
+                                                     : "Import media file or Audacity .aup3 (referenced in place; or drop files on the window):", "");
+        break;
     case EAction_Relink: {
         Media *media = SelectedMedia();
         if (media == NULL) { SetStatus(true, "Select a media first"); break; }
@@ -3176,6 +3262,11 @@ static void DrawMediaList(Rectangle area)
     Rectangle full    = area;
     TakeTop(&area, RowHeight() * 0.8f);
     Rectangle buttons = TakeTop(&area, RowHeight());
+    // Imports from the editor (Import media, dropped files, Audacity sessions) copy or reference.
+    bool copy = ED.ws.import_copy;
+    GUI_Check(GUI_MakeBox(Inset(TakeTop(&area, RowHeight()), 1)), &ED.ws.import_copy,
+              "Copy into project: ON (files go to media/)", "Copy into project: OFF (referenced in place)");
+    if (copy != ED.ws.import_copy) MarkWorkspaceDirty();
     if (ED.project.album_count > 0) DrawAlbumFilter(TakeTop(&area, RowHeight()));
     Album *album = ED.library_album[0] ? Album_Find(&ED.project, ED.library_album) : NULL;
     int shown = album != NULL ? album->item_count : ED.project.media_count;
@@ -6189,6 +6280,7 @@ int Editor_Run(const char *project_dir)
     // VIDEO_GUI_SHOT=shot.png (developer aid): select the first clip of a layered track, take a
     // screenshot of the window after a few seconds (waveforms are built meanwhile), quit.
     const char *shot_path = getenv("VIDEO_GUI_SHOT");
+    int import_phase = 0, import_frame = 0;     // Autotest: imports with Copy into project
 
     while (!ED.quit && !WindowShouldClose()) {
         frame_number++;
@@ -6297,12 +6389,49 @@ int Editor_Run(const char *project_dir)
                 printf("%s gui Play New opens a player and plays\n", new_ok ? "ok  " : "FAIL");
                 printf("%s gui Play Active plays in the active player\n", active_ok ? "ok  " : "FAIL");
                 fflush(stdout);
+                import_phase = 1;
+            }
+            // Copy into project ON: a dropped sound file and an Audacity session (from make test)
+            // are copied into media/; the session becomes a compositor of its own.
+            char work[PATH_LEN], sound[PATH_LEN + 64], session[PATH_LEN + 64];
+            Util_DirName(work, sizeof(work), autotest);
+            snprintf(sound, sizeof(sound), "%s/audacity session/bell.wav", work);
+            snprintf(session, sizeof(session), "%s/audacity session/session.aup3", work);
+            if (import_phase == 1) {
+                ED.ws.import_copy = true;
+                MarkWorkspaceDirty();
+                ImportPath(sound);
+                Media *media = Media_Find(&ED.project, ED.selected_media);
+                char expected[PATH_LEN];
+                Project_Path(&ED.project, "media/bell.wav", expected, sizeof(expected));
+                bool copied = media != NULL && strcmp(media->path, expected) == 0 && Util_FileExists(expected) && Util_FileExists(sound);
+                printf("%s gui Copy into project copies an imported file into media/ (%s)\n", copied ? "ok  " : "FAIL", media != NULL ? media->path : ED.status);
+                fflush(stdout);
+                ImportPath(session);
+                import_phase = AUP3.running ? 2 : 3;
+                import_frame = frame_number;
+            }
+            if (import_phase == 3) import_phase = 4;      // One frame for the deferred compositor switch
+            if (import_phase == 2 && !AUP3.running) import_phase = 3;
+            if (import_phase == 2 && frame_number - import_frame > 60 * 120) {
+                printf("FAIL gui Audacity import did not finish in two minutes\n");
+                ED.quit = true;
+            }
+            if (import_phase == 4) {
+                Media *music = Media_Find(&ED.project, "music");
+                char expected[PATH_LEN];
+                Project_Path(&ED.project, "media/music.wav", expected, sizeof(expected));
+                bool ok = Timeline_Find(&ED.project, "session") != NULL && strcmp(ED.timeline_id, "session") == 0 &&
+                          music != NULL && strcmp(music->path, expected) == 0 && Util_FileExists(expected);
+                printf("%s gui an Audacity session imports as a compositor, its files copied (%s)\n", ok ? "ok  " : "FAIL", ED.status);
+                fflush(stdout);
                 ED.quit = true;
             }
         }
         HandleDroppedFiles();
         CheckExternalChanges();
         PollExport();
+        PollAudacityImport();
         UpdatePlayers();
         if (ED.has_project) Music_Update();
         Editor_Win *timeline_player = TimelineWindowPlayer(false);
