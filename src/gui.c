@@ -605,21 +605,6 @@ static float LabelWidth(const char *text, float size)
     return GUI_MeasureText(text, EDITOR_FONT, Scale() * size).x;
 }
 
-static Rectangle TakeTop(Rectangle *area, float height)
-{
-    Rectangle top = { area->x, area->y, area->width, height };
-    area->y      += height;
-    area->height -= height;
-    return top;
-}
-
-static Rectangle TakeBottom(Rectangle *area, float height)
-{
-    Rectangle bottom = { area->x, area->y + area->height - height, area->width, height };
-    area->height    -= height;
-    return bottom;
-}
-
 static int64_t Int64Max(int64_t a, int64_t b)
 {
     return a > b ? a : b;
@@ -628,21 +613,6 @@ static int64_t Int64Max(int64_t a, int64_t b)
 static int64_t Int64Clamp(int64_t value, int64_t low, int64_t high)
 {
     return value < low ? low : value > high ? high : value;
-}
-
-static Rectangle TakeLeft(Rectangle *area, float width)
-{
-    Rectangle left = { area->x, area->y, width, area->height };
-    area->x       += width;
-    area->width   -= width;
-    return left;
-}
-
-static Rectangle TakeRight(Rectangle *area, float width)
-{
-    Rectangle right = { area->x + area->width - width, area->y, width, area->height };
-    area->width    -= width;
-    return right;
 }
 
 static Rectangle Inset(Rectangle shape, float amount)
@@ -4493,33 +4463,43 @@ static const char *ZoomText(void)
     return TextFormat("1 px = %.1f s", ms_per_px / 1000.0);
 }
 
-// A toolbar button as wide as its text, taken from the left of `row`.
-static bool ToolButton(Rectangle *row, const char *text, EGUI_ThemeColor color)
+// The toolbar is a row of fine cells (TOOL_CELL px): a button takes the cells its text needs, as
+// Broky's controls draw it (scale 1).
+#define TOOL_CELL 20.0f
+
+static int ToolCells(const char *text)
 {
-    Rectangle shape = TakeLeft(row, LabelWidth(text, TEXT_NORMAL) + 24 * Scale());
-    return GUI_Button(GUI_MakeBoxColor(shape, color), text, NULL);
+    return (int)ceilf((GUI_MeasureText(text, EDITOR_FONT, Scale()).x + 24 * Scale()) / (TOOL_CELL * Scale()));
+}
+
+static bool ToolButton(const char *text, EGUI_ThemeColor color)
+{
+    return GUI_Button(GUI_MakeBoxColor(GridNextCells(ToolCells(text)), color), text, NULL);
 }
 
 static void DrawToolbar(Rectangle bar)
 {
     GUI_ThemeColors colors = Colors();
     DrawRectangleRec(bar, colors.bg_color_2);
-    Rectangle row = bar;
+    GUI_DrawState saved = GridBegin(bar);
+    GUI_GridForXY(TOOL_CELL * Scale(), bar.height, 0);
     // Clip tools only: blocks are made in a player (step 2), not here. Keys in the labels.
-    if (ToolButton(&row, "Split clip (X)", EGUI_ThemeColor_Gray))       ED.action = EAction_Split;
-    if (ToolButton(&row, "Remove clip (Del)", EGUI_ThemeColor_Gray))    ED.action = EAction_RemoveEntry;
-    if (ToolButton(&row, "Dup. clip (Ctrl+J)", EGUI_ThemeColor_Gray))   ED.action = EAction_DuplicateEntry;
-    if (ToolButton(&row, "Zoom -", EGUI_ThemeColor_Gray))               ED.action = EAction_ZoomOut;
-    if (ToolButton(&row, "Zoom +", EGUI_ThemeColor_Gray))               ED.action = EAction_ZoomIn;
-    if (ToolButton(&row, "Fit (F)", EGUI_ThemeColor_Gray))              ED.action = EAction_ZoomFit;
-    if (ToolButton(&row, "+ Track", EGUI_ThemeColor_Gray))              ED.action = EAction_AddTrack;
-    row.x += 8 * Scale();
-    if (ToolButton(&row, ED.ws.snap ? "Snap: on (N)" : "Snap: off (N)", ED.ws.snap ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray)) ED.action = EAction_ToggleSnap;
-    if (ToolButton(&row, TextFormat("Grid: %s (G)", Ws_GridName(ED.ws.grid)), ED.ws.grid != EWs_Grid_Off ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray)) ED.action = EAction_CycleGrid;
-    if (ToolButton(&row, ED.ws.ruler_frames ? "Ruler: frames (T)" : "Ruler: time (T)", EGUI_ThemeColor_Gray)) ED.action = EAction_ToggleRuler;
+    if (ToolButton("Split clip (X)", EGUI_ThemeColor_Gray))       ED.action = EAction_Split;
+    if (ToolButton("Remove clip (Del)", EGUI_ThemeColor_Gray))    ED.action = EAction_RemoveEntry;
+    if (ToolButton("Dup. clip (Ctrl+J)", EGUI_ThemeColor_Gray))   ED.action = EAction_DuplicateEntry;
+    if (ToolButton("Zoom -", EGUI_ThemeColor_Gray))               ED.action = EAction_ZoomOut;
+    if (ToolButton("Zoom +", EGUI_ThemeColor_Gray))               ED.action = EAction_ZoomIn;
+    if (ToolButton("Fit (F)", EGUI_ThemeColor_Gray))              ED.action = EAction_ZoomFit;
+    if (ToolButton("+ Track", EGUI_ThemeColor_Gray))              ED.action = EAction_AddTrack;
+    GUI_GridNextX();      // A gap before the view settings
+    if (ToolButton(ED.ws.snap ? "Snap: on (N)" : "Snap: off (N)", ED.ws.snap ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray)) ED.action = EAction_ToggleSnap;
+    if (ToolButton(TextFormat("Grid: %s (G)", Ws_GridName(ED.ws.grid)), ED.ws.grid != EWs_Grid_Off ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray)) ED.action = EAction_CycleGrid;
+    if (ToolButton(ED.ws.ruler_frames ? "Ruler: frames (T)" : "Ruler: time (T)", EGUI_ThemeColor_Gray)) ED.action = EAction_ToggleRuler;
     const char *zoom = ZoomText();
-    Label(zoom, (Vector2){ row.x + 10 * Scale(), bar.y + 2 }, colors.tx_color_1, TEXT_NORMAL);
-    float used_end = row.x + LabelWidth(zoom, TEXT_NORMAL) + 20 * Scale();
+    Rectangle rest = GUI_GridAt(0, 0);
+    GridEnd(saved);
+    Label(zoom, (Vector2){ rest.x + 10 * Scale(), bar.y + 2 }, colors.tx_color_1, TEXT_NORMAL);
+    float used_end = rest.x + LabelWidth(zoom, TEXT_NORMAL) + 20 * Scale();
     Timeline *timeline = CurrentTimeline();
     if (timeline != NULL) {
         const char *text = TextFormat("Compositor: %s  \"%s\"", timeline->id, timeline->name);
@@ -5251,8 +5231,10 @@ static void DrawTimeline(Rectangle area)
     ED.drag_label[0]   = '\0';
     ED.drag_refused    = false;
 
-    Rectangle ruler = TakeTop(&area, 26 * Scale());
-    Rectangle scrollbar = TakeBottom(&area, 10 * Scale());
+    GUI_GridReset(area);
+    Rectangle ruler = GridRow(26 * Scale());
+    area = GridRest(10 * Scale());
+    Rectangle scrollbar = GridRow(10 * Scale());
     Rectangle track = Inset(area, 4);
     // Layered timelines: one lane per track in priority order (top covers the others). The main
     // sequence keeps the editing below in its own lane; DrawTrackLanes handles the other tracks.
@@ -5904,22 +5886,26 @@ static void DrawMusicAlbums(Rectangle area)
 {
     GUI_ThemeColors colors = Colors();
     float row = RowHeight();
-    Label("ALBUMS", (Vector2){ area.x + 6, area.y + 2 }, colors.tx_color_0, TEXT_NORMAL);
-    TakeTop(&area, row);
-    Rectangle add = TakeBottom(&area, row);
-    Rectangle button = TakeRight(&add, 150 * Scale());
-    GUI_Input(GUI_MakeBox(Inset(add, 1)), ED.field_album, ED.field_album, sizeof(ED.field_album) - 1, EGUI_Input_Text);
+    GUI_GridReset(area);
+    Rectangle title = GridRow(row);
+    Label("ALBUMS", (Vector2){ title.x + 6, title.y + 2 }, colors.tx_color_0, TEXT_NORMAL);
+    area = GridRest(row);
+    // A new album: the name in two of three cells, the button in the last.
+    GridCols(3, row);
+    GUI_Input(GUI_MakeBox(Inset(GUI_GridNextXn(2), 1)), ED.field_album, ED.field_album, sizeof(ED.field_album) - 1, EGUI_Input_Text);
     bool enter = IsKeyPressed(KEY_ENTER) && GUI_CTX.temp->control_focus_ptr == ED.field_album;
-    if (AtButton(Inset(button, 1), "New album", EGUI_ThemeColor_Abstractica) || enter) ED.action = EAction_CreateAlbum;
+    if (AtButton(Inset(GUI_GridNextX(), 1), "New album", EGUI_ThemeColor_Abstractica) || enter) ED.action = EAction_CreateAlbum;
 
+    // "All audio", then each album: its name in five of seven cells, Up, Down.
     BeginScissorModeRect(area);
-    Rectangle all = TakeTop(&area, row);
-    if (AtButton(Inset(all, 1), "All audio", ED.music_album[0] ? EGUI_ThemeColor_Gray : EGUI_ThemeColor_Green)) { ED.music_album[0] = '\0'; ED.music_scroll = 0; }
-    for (int i = 0; i < ED.project.album_count && area.height >= row; i++) {
+    GUI_GridReset(area);
+    if (AtButton(Inset(GridRow(row), 1), "All audio", ED.music_album[0] ? EGUI_ThemeColor_Gray : EGUI_ThemeColor_Green)) { ED.music_album[0] = '\0'; ED.music_scroll = 0; }
+    for (int i = 0; i < ED.project.album_count && GridUsed() + row <= area.height; i++) {
         Album *album = &ED.project.albums[i];
-        Rectangle line = TakeTop(&area, row);
-        float small = FloatMin(line.width * 0.15f, 70 * Scale());
-        Rectangle down = TakeRight(&line, small), up = TakeRight(&line, small);
+        GridCols(7, row);
+        Rectangle line = GUI_GridNextXn(5);
+        Rectangle up   = GUI_GridNextX();
+        Rectangle down = GUI_GridNextX();
         bool current = strcmp(ED.music_album, album->id) == 0;
         if (AtButton(Inset(line, 1), TextFormat("%s  (%d)", album->name, album->item_count), current ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray)) {
             Util_CopyString(ED.music_album, sizeof(ED.music_album), album->id);
@@ -5943,14 +5929,17 @@ static void DrawMusicList(Rectangle area)
     Album *album = ED.music_album[0] ? Album_Find(&ED.project, ED.music_album) : NULL;
     Album *target = ED.music_target[0] ? Album_Find(&ED.project, ED.music_target) : NULL;
     int count = Music_Count();
+    GUI_GridReset(area);
+    Rectangle title = GridRow(row);
     Label(album != NULL ? TextFormat("%s - %d item(s); Up/Down reorder, Out takes one out", album->name, count)
                         : TextFormat("All audio - %d file(s)%s", count, target != NULL ? TextFormat("; + adds to '%s'", target->name) : ""),
-          (Vector2){ area.x + 6, area.y + 2 }, colors.tx_color_0, TEXT_NORMAL);
-    TakeTop(&area, row);
+          (Vector2){ title.x + 6, title.y + 2 }, colors.tx_color_0, TEXT_NORMAL);
+    area = GridRest(0);
     ListScroll(area, &ED.music_scroll, row * (float)count);
     BeginScissorModeRect(area);
+    GUI_DrawState saved = ListBegin(area, ED.music_scroll, row);
     for (int i = 0; i < count; i++) {
-        Rectangle line = { area.x, area.y + row * (float)i - ED.music_scroll, area.width, row };
+        Rectangle line = GUI_GridNextY();
         if (line.y + line.height < area.y || line.y > area.y + area.height) continue;
         const char *id = Music_Item(i);
         const char *block_id = id != NULL ? Album_ItemBlock(id) : NULL;
@@ -5959,19 +5948,24 @@ static void DrawMusicList(Rectangle area)
         char duration[32];
         FormatShort(duration, sizeof(duration), block != NULL ? Block_Duration(block) : media != NULL ? media->duration_ms : 0);
         bool playing = strcmp(ED.music_media, id != NULL ? id : "") == 0 && ED.music_index == i;
-        float small = FloatMin(line.width * 0.1f, 70 * Scale());
         char item[ALBUM_ITEM_LEN];
         Util_CopyString(item, sizeof(item), id != NULL ? id : "");
         bool changed = false, ok = true;
+        // In an album: the item in seven of ten cells, then Up, Down, Out; with a target album:
+        // the item in six of seven, then "+ album".
+        GUI_DrawState in_list = GridBegin(line);
         if (album != NULL) {
-            Rectangle out = TakeRight(&line, small), down = TakeRight(&line, small), up = TakeRight(&line, small);
-            if (AtButton(Inset(up, 1), "Up", EGUI_ThemeColor_Gray) && i > 0)            { ok = Album_MoveItem(&ED.project, album->id, i, i - 1); changed = true; }
-            if (AtButton(Inset(down, 1), "Down", EGUI_ThemeColor_Gray) && i < count - 1) { ok = Album_MoveItem(&ED.project, album->id, i, i + 1); changed = true; }
-            if (AtButton(Inset(out, 1), "Out", EGUI_ThemeColor_Red))                     { ok = Album_RemoveItem(&ED.project, album->id, i); changed = true; }
+            GridCols(10, line.height);
+            line = GUI_GridNextXn(7);
+            if (AtButton(Inset(GUI_GridNextX(), 1), "Up", EGUI_ThemeColor_Gray) && i > 0)            { ok = Album_MoveItem(&ED.project, album->id, i, i - 1); changed = true; }
+            if (AtButton(Inset(GUI_GridNextX(), 1), "Down", EGUI_ThemeColor_Gray) && i < count - 1) { ok = Album_MoveItem(&ED.project, album->id, i, i + 1); changed = true; }
+            if (AtButton(Inset(GUI_GridNextX(), 1), "Out", EGUI_ThemeColor_Red))                     { ok = Album_RemoveItem(&ED.project, album->id, i); changed = true; }
         } else if (target != NULL) {
-            Rectangle plus = TakeRight(&line, small * 1.5f);
-            if (AtButton(Inset(plus, 1), "+ album", EGUI_ThemeColor_Abstractica)) { ok = Album_Add(&ED.project, target->id, item); changed = true; }
+            GridCols(7, line.height);
+            line = GUI_GridNextXn(6);
+            if (AtButton(Inset(GUI_GridNextX(), 1), "+ album", EGUI_ThemeColor_Abstractica)) { ok = Album_Add(&ED.project, target->id, item); changed = true; }
         }
+        GridEnd(in_list);
         const char *text = TextFormat("%d  %s  %s%s", i + 1, block != NULL ? TextFormat("%s (block of %s)", block->name, block->media_id) : item, duration,
                                       media == NULL ? "  (unknown)" : media->missing ? "  (missing)" : "");
         if (AtButton(Inset(line, 1), text, playing ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray)) Music_Play(i);
@@ -5983,6 +5977,7 @@ static void DrawMusicList(Rectangle area)
             break;
         }
     }
+    GridEnd(saved);
     EndScissorMode();
 }
 
@@ -5990,17 +5985,22 @@ static void DrawMusicTransport(Rectangle bar)
 {
     GUI_ThemeColors colors = Colors();
     DrawRectangleRec(bar, colors.bg_color_2);
-    Rectangle buttons = TakeLeft(&bar, FloatMin(bar.width * 0.55f, 640 * Scale()));
-    float cell = buttons.width / 7.0f;
+    // Seven buttons in cells of at most about 91 px (at least 13 cells: a bit over half the bar),
+    // then the time and the seek bar in the cells left.
+    int columns = (int)FloatMax(13, ceilf(bar.width / (91 * Scale())));
     bool has = ED.music != NULL && Player_HasSource(ED.music);
     if (ED.music == NULL && ED.music_volume <= 0) ED.music_volume = 1.0f;     // First use
-    if (AtButton(Inset(TakeLeft(&buttons, cell), 1), "|<", EGUI_ThemeColor_Gray)) Music_Step(-1);
-    if (AtButton(Inset(TakeLeft(&buttons, cell), 1), has && Player_IsPlaying(ED.music) ? "Pause" : "Play", EGUI_ThemeColor_Green)) Music_Toggle();
-    if (AtButton(Inset(TakeLeft(&buttons, cell), 1), ">|", EGUI_ThemeColor_Gray)) Music_Step(+1);
-    if (AtButton(Inset(TakeLeft(&buttons, cell), 1), ED.music_repeat ? "Repeat" : "Once", ED.music_repeat ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray)) ED.music_repeat = !ED.music_repeat;
-    if (AtButton(Inset(TakeLeft(&buttons, cell), 1), "Vol -", EGUI_ThemeColor_Gray)) ED.music_volume = ClampFloat(ED.music_volume - 0.1f, 0, 2);
-    if (AtButton(Inset(TakeLeft(&buttons, cell), 1), "Vol +", EGUI_ThemeColor_Gray)) ED.music_volume = ClampFloat(ED.music_volume + 0.1f, 0, 2);
-    if (AtButton(Inset(buttons, 1), "Editor", EGUI_ThemeColor_Abstractica)) ED.action = EAction_ToggleMinimal;
+    GUI_DrawState saved = GridBegin(bar);
+    GridCols(columns, bar.height);
+    if (AtButton(Inset(GUI_GridNextX(), 1), "|<", EGUI_ThemeColor_Gray)) Music_Step(-1);
+    if (AtButton(Inset(GUI_GridNextX(), 1), has && Player_IsPlaying(ED.music) ? "Pause" : "Play", EGUI_ThemeColor_Green)) Music_Toggle();
+    if (AtButton(Inset(GUI_GridNextX(), 1), ">|", EGUI_ThemeColor_Gray)) Music_Step(+1);
+    if (AtButton(Inset(GUI_GridNextX(), 1), ED.music_repeat ? "Repeat" : "Once", ED.music_repeat ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray)) ED.music_repeat = !ED.music_repeat;
+    if (AtButton(Inset(GUI_GridNextX(), 1), "Vol -", EGUI_ThemeColor_Gray)) ED.music_volume = ClampFloat(ED.music_volume - 0.1f, 0, 2);
+    if (AtButton(Inset(GUI_GridNextX(), 1), "Vol +", EGUI_ThemeColor_Gray)) ED.music_volume = ClampFloat(ED.music_volume + 0.1f, 0, 2);
+    if (AtButton(Inset(GUI_GridNextX(), 1), "Editor", EGUI_ThemeColor_Abstractica)) ED.action = EAction_ToggleMinimal;
+    bar = GUI_GridNextXn(columns - 7);
+    GridEnd(saved);
     if (ED.music != NULL) Player_SetVolume(ED.music, ED.music_volume);
 
     // Seek bar and times.
@@ -6023,10 +6023,14 @@ static void DrawMinimalPlayer(Rectangle area)
 {
     GUI_ThemeColors colors = Colors();
     DrawRectangleRec(area, colors.bg_color_3);
-    Rectangle transport = TakeBottom(&area, RowHeight() * 2.2f);
-    Rectangle albums = TakeLeft(&area, FloatMax(area.width * 0.3f, FloatMin(area.width, 260 * Scale())));
+    // Albums in three of ten cells, the list in the other seven, the transport below.
+    GUI_GridReset(area);
+    GridCols(10, area.height - RowHeight() * 2.2f);
+    Rectangle albums    = GUI_GridNextXn(3);
+    Rectangle list      = GUI_GridNextXn(7);
+    Rectangle transport = GridRow(RowHeight() * 2.2f);
     DrawMusicAlbums(Inset(albums, 4));
-    DrawMusicList(Inset(area, 4));
+    DrawMusicList(Inset(list, 4));
     DrawMusicTransport(transport);
 }
 // < MINIMAL AUDIO PLAYER
@@ -6179,7 +6183,9 @@ static void DrawWindowContents(GUI_Window *window)
         case EWs_Library:   DrawLibrary(area); break;
         case EWs_Inspector: content_height = DrawInspector(area, window); break;
         case EWs_Timeline: {
-            Rectangle toolbar = TakeTop(&area, RowHeight());
+            GUI_GridReset(area);
+            Rectangle toolbar = GridRow(RowHeight());
+            area = GridRest(0);
             DrawToolbar(toolbar);
             BeginScissorModeRect(window->workspace);
             DrawTimeline(area);
@@ -7495,8 +7501,10 @@ int Editor_Run(const char *project_dir)
         if (ED.has_ws && ED.ws.desktop_mode && main_monitor >= 0 && Layout_RegionUsable(&ED.ws.monitors[main_monitor])) {
             screen = FromView(ED.ws.monitors[main_monitor].canvas);
         }
-        Rectangle menu   = TakeTop(&screen, row);
-        Rectangle status = TakeBottom(&screen, row * 0.9f);
+        GUI_GridReset(screen);
+        Rectangle menu   = GridRow(row);
+        screen           = GridRest(row * 0.9f);
+        Rectangle status = GridRow(row * 0.9f);
         ED.region = screen;
         uint64_t geometry = HashBytes(14695981039346656037ULL, &screen, sizeof(screen));
         for (int i = 0; ED.has_ws && i < ED.ws.monitor_count; i++) {

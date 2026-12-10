@@ -255,8 +255,14 @@ sessions (`.aup3`, float32 copies of every edit: 540 MB for a 12 min session) as
       read on these screens. `Label` / `LabelWidth` take one of two sizes, `TEXT_NORMAL` (0.8)
       or `TEXT_SMALL` (0.65), instead of 9 (Broky's controls draw at 1.0); only the
       audio-only banner of a player sizes itself to the window.
+- [x] Broky's grid instead of the hand-made Take* layout (135 uses, gone with the helpers):
+      `// > LAYOUT` helpers (GridRow, GridCols, GridRest, GridBegin/GridEnd, ListBegin,
+      GridNextCells); unequal parts are whole cells (labels 1 of 3, a preset's Load 5 of 9...),
+      lists scroll on their own grid, dialogs only place their box by hand. Text-sized buttons
+      (toolbar) take fine cells of 20 px; the track rows are 8 equal cells. Toolbar buttons no
+      longer cut their text (they were measured at the label size, drawn at 1.0).
 - [ ] Next (not started): theme colours instead of raylib colours (GOLD, SKYBLUE, RED... about
-      90 uses), and Broky's grid instead of the hand-made Take*/Inset layout (about 135 uses).
+      90 uses).
 - [x] Window z-order through Broky's lifecycle API (`GUI_SetWindowZ`, `GUI_RestoreWindow`,
       `GUI_CountWindows`, `GUI_GetWindowZ`), not by editing `z_index` (loading a workspace still
       writes the whole saved order at once).
