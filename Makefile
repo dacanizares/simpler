@@ -24,7 +24,7 @@ RAYLIB_LIBS   = $(shell pkg-config --libs raylib) -Wl,-rpath,$(shell pkg-config 
 endif
 LIBS = $(RAYLIB_LIBS) -lX11 -lXinerama -lm -lpthread -ldl
 
-ENGINE  = util ini media moves tag block timeline album project ffmpeg source frames peaks viewport layout workspace cli
+ENGINE  = util ini media moves tag block timeline snap album project ffmpeg source frames peaks viewport layout workspace cli
 APP     = player x11win gui main
 ENGINE_OBJ = $(ENGINE:%=bin/obj/%.o)
 APP_OBJ    = $(APP:%=bin/obj/%.o)
@@ -60,7 +60,7 @@ test-gui: bin/video
 	@test -d "tst/work/my video's [project]" || { echo "run 'make test' first"; exit 1; }
 	rm -rf "tst/work/my video's [project]/workspace"
 	VIDEO_PASSKEY=123 VIDEO_GUI_AUTOTEST=$(abspath tst/work/gui.png) ./bin/video gui "tst/work/my video's [project]" > tst/work/gui.log
-	@cat tst/work/gui.log; ! grep -q "^FAIL" tst/work/gui.log && test "$$(grep -c '^ok   gui' tst/work/gui.log)" -eq 7
+	@cat tst/work/gui.log; ! grep -q "^FAIL" tst/work/gui.log && test "$$(grep -c '^ok   gui' tst/work/gui.log)" -eq 14
 	@test -s tst/work/gui.png && echo "ok   gui screenshot: tst/work/gui.png"
 	@grep -q "^source_type=timeline$$" "tst/work/my video's [project]/workspace/windows/player001.ini" && echo "ok   gui default player shows the timeline"
 	@grep -q "^enabled=true$$" "tst/work/my video's [project]/workspace/windows/player002.ini" && echo "ok   gui second player saved with A/B repeat"

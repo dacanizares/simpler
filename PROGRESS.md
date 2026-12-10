@@ -217,9 +217,14 @@ sessions (`.aup3`, float32 copies of every edit: 540 MB for a 12 min session) as
 
 ## Pending tasks for the next agent
 
-- [ ] Compositor editing UX: zoom, snap on/off, playhead that never jumps on clip clicks, target
-      position in ms and frames while dragging, alignment guides across tracks, Esc to cancel,
-      nudges. Full spec and checklist: [docs/task-compositor-ux.md](docs/task-compositor-ux.md).
+- [x] Compositor editing UX ([docs/task-compositor-ux.md](docs/task-compositor-ux.md), done):
+      the playhead moves only from the ruler (taller, highlighted) and explicit commands; snap
+      (`N`, Alt/Shift = none) to clip edges of all tracks, playhead, A/B, grid (`G`) and frames;
+      cyan alignment guides; position label in `mm:ss.mmm f N` with length and delta; ghosts
+      (red with the reason when refused, nothing saved on release); `Esc` cancels; WASD/Q/E/K/X/
+      Alt+[ ]/F/Z keys; zoom down to 10 px/ms with the level in the toolbar; ruler in frames
+      (`T`). Engine: `snap.c`, `Timeline_ClipFitsAt`, `Timeline_MoveClipToTrack`. Settings in
+      `[workspace] snap grid ruler`.
 
 ## Possible follow-ups
 

@@ -77,7 +77,12 @@ the default player shows the timeline, the second player has its A/B repeat, the
 is linked to its player, and the front player is docked in the first slot. Then, with **Copy
 into project** on, it imports a WAV and the Audacity session written by `make test`, and checks
 that both are copied into `media/`, that the session became the current compositor and that the
-toggle is saved in the workspace.
+toggle is saved in the workspace. On that compositor it checks the editing UX through the same
+functions the mouse and keys use: selecting a clip leaves the playhead, `Esc` puts a dragged
+playhead back, a move without snap is exact and a snapped move lands on another clip's edge
+(with its guide), `A`/`Ctrl+D` move a clip by a frame / a ms (an overlap is refused), `W`/`S`
+change its track, `E`/`Q` jump to clip edges. Snap targets and frame arithmetic are unit tested
+in `tst/test_engine.c` (`TestSnap`).
 
 `make test` fails if any check fails; output lists every check as `ok` or `FAIL`.
 
@@ -104,5 +109,8 @@ The report is `tst/work/acceptance.txt`. With one monitor, step 2–3 fails (it 
 `VIDEO_GUI_SHOT=shot.png bin/video gui PROJECT` (developer aid) selects the first clip of a layered
 track, saves a screenshot of the window after about five seconds (waveforms are built
 meanwhile) and quits. It reads the framebuffer, so it works with the screen locked. Set
-`XDG_CONFIG_HOME` to a scratch folder so the last opened project is not replaced.
+`XDG_CONFIG_HOME` to a scratch folder so the last opened project is not replaced, and
+`VIDEO_PASSKEY` (the project's passkey) so no prompt waits for it. With
+`VIDEO_GUI_SHOT_DRAG=TRACK,INDEX,TO_TRACK,MS` that clip is shot mid-drag, held by its start at
+time MS over lane TO_TRACK (ghost, guides and the position label), e.g. `bell,1,voice,7003`.
 

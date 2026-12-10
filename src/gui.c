@@ -25,6 +25,7 @@
 #include "gui.h"
 #include "player.h"
 #include "project.h"
+#include "snap.h"
 #include "source.h"
 #include "workspace.h"
 #include "x11win.h"
@@ -41,6 +42,10 @@
 #define EDITOR_DRAG_THRESHOLD   6.0f
 #define EDITOR_TRIM_HANDLE      6.0f
 #define EDITOR_MIN_BLOCK_MS     40
+#define EDITOR_SNAP_PX          8.0f                    // Snap distance on screen (scaled)
+#define EDITOR_FRAME_SNAP_PX    8.0f                    // Frame lines are snap targets from this many px per frame
+#define EDITOR_MIN_PX_PER_MS    0.00002f                // Zoom limits: 1 px = 50 s ...
+#define EDITOR_MAX_PX_PER_MS    10.0f                   // ... 10 px per ms (333 px per frame at 30 fps)
 #define EDITOR_FONT             EGUI_Font_ShareTech     // Smooth TTF atlas shipped with Broky
 #define PLAYER_THEME            EGUI_ThemeColor_Abstractica  // Broky's dark theme: players are dark
 #define EDITOR_MAX_PLAYERS      PLAYER_MAX_AUDIO        // One audio slot each (Broky allows 256 windows)
@@ -124,6 +129,10 @@ typedef enum {
     EAction_ZoomIn,
     EAction_ZoomOut,
     EAction_ZoomFit,
+    EAction_ZoomClip,           // The selected clip fills the compositor
+    EAction_ToggleSnap,
+    EAction_CycleGrid,
+    EAction_ToggleRuler,        // Ruler in time or frames
     EAction_AddTrack,
     EAction_PlaceOnTrack,       // action_arg: track id; the selected block goes there at the playhead
     EAction_NewPlayer,
@@ -249,12 +258,22 @@ typedef struct {
     // Timeline view
     Rectangle   timeline_area;
     float       saved_px_per_ms;        // Timeline view as last marked for saving
-    float       saved_scroll_ms;
+    double      saved_scroll_ms;
     double      last_scrub_seek;
     int64_t     playhead_ms;
     float       px_per_ms;
-    float       scroll_ms;
+    double      scroll_ms;              // Double: hours of timeline stay exact to the pixel at frame zoom
     bool        fit_pending;
+    Rectangle   lanes_area;             // Lanes of a layered compositor (last frame)
+    int64_t     mark_a;                 // Compositor A/B marks (-1 = none), for snapping
+    int64_t     mark_b;
+
+    // Snapping and guides (rebuilt every frame: O(clips))
+    Snap_Targets snap;
+    int64_t     guide_ms;               // Dragged edge aligned with a target this frame (-1 = none)
+    int64_t     hover_edge_ms;          // Clip edge under the mouse (-1 = none): faint guides
+    char        drag_label[320];        // Position label next to the cursor while dragging
+    bool        drag_refused;           // The drag would be refused there: label and ghost in red
 
     // Mouse drags
     EDrag       drag;
@@ -268,6 +287,8 @@ typedef struct {
     float       clip_fade_out_s;
     float       clip_gain;
     int64_t     drag_delta_ms;
+    bool        drag_moved;                 // Past EDITOR_DRAG_THRESHOLD: a press that shakes is no edit
+    int64_t     drag_origin_ms;             // Playhead drag: where it was (Esc puts it back)
 
     // Inspector fields
     EInspector  inspector;
@@ -2520,6 +2541,8 @@ static void PollAudacityImport(void)
     if (!AUP3.running || !AUP3.finished) return;
     pthread_join(AUP3.thread, NULL);
     AUP3.running = false;
+    // The importer wrote the files: read them all (a reload during the import saw only a part).
+    if (!Project_Reload(&ED.project)) SetStatus(true, "Reload failed: %s", Error_Get());
     AfterEdit();
     if (AUP3.status == 0 && Timeline_Find(&ED.project, AUP3.timeline) != NULL) {
         Util_CopyString(ED.action_arg, sizeof(ED.action_arg), AUP3.timeline);
@@ -2598,10 +2621,13 @@ static void ValidateProject(void)
     Project_FreeIssues(&issues);
 }
 
+static float TimeToX(Rectangle area, int64_t ms);
+static void ZoomToClip(void);
+
 static void ZoomAround(float factor, float anchor_x, Rectangle area)
 {
-    float anchor_ms = ED.scroll_ms + (anchor_x - area.x) / ED.px_per_ms;
-    ED.px_per_ms    = ClampFloat(ED.px_per_ms * factor, 0.00002f, 10.0f);
+    double anchor_ms = ED.scroll_ms + (anchor_x - area.x) / ED.px_per_ms;
+    ED.px_per_ms    = ClampFloat(ED.px_per_ms * factor, EDITOR_MIN_PX_PER_MS, EDITOR_MAX_PX_PER_MS);
     ED.scroll_ms    = anchor_ms - (anchor_x - area.x) / ED.px_per_ms;
     if (ED.scroll_ms < 0) ED.scroll_ms = 0;
 }
@@ -2746,9 +2772,31 @@ static void RunAction(EAction action, Rectangle timeline_area)
         }
         break;
     case EAction_CancelExport:      if (ED.exporting) ED.export_job.cancel = true; break;
-    case EAction_ZoomIn:            ZoomAround(1.5f, timeline_area.x + timeline_area.width / 2, timeline_area); break;
-    case EAction_ZoomOut:           ZoomAround(1.0f / 1.5f, timeline_area.x + timeline_area.width / 2, timeline_area); break;
+    case EAction_ZoomIn:
+    case EAction_ZoomOut: {
+        // Around the playhead when it is in view, else around the centre.
+        float anchor = TimeToX(timeline_area, ED.playhead_ms);
+        if (anchor < timeline_area.x || anchor > timeline_area.x + timeline_area.width) anchor = timeline_area.x + timeline_area.width / 2;
+        ZoomAround(action == EAction_ZoomIn ? 1.5f : 1.0f / 1.5f, anchor, timeline_area);
+        break;
+    }
     case EAction_ZoomFit:           ED.fit_pending = true; break;
+    case EAction_ZoomClip:          ZoomToClip(); break;
+    case EAction_ToggleSnap:
+        ED.ws.snap = !ED.ws.snap;
+        MarkWorkspaceDirty();
+        SetStatus(false, ED.ws.snap ? "Snap on: edges, playhead, A/B and the grid attract (hold Alt to drag freely)" : "Snap off: positions are exact to the mouse");
+        break;
+    case EAction_CycleGrid:
+        ED.ws.grid = (EWs_Grid)((ED.ws.grid + 1) % EWs_Grid_Count);
+        MarkWorkspaceDirty();
+        SetStatus(false, "Grid: %s", Ws_GridName(ED.ws.grid));
+        break;
+    case EAction_ToggleRuler:
+        ED.ws.ruler_frames = !ED.ws.ruler_frames;
+        MarkWorkspaceDirty();
+        SetStatus(false, ED.ws.ruler_frames ? "Ruler in frames of the export fps (positions round to whole frames)" : "Ruler in time");
+        break;
     case EAction_NewPlayer: {
         Editor_Win *win = AddWindow(EWs_Player, NewPlayerRect());
         if (win == NULL) break;
@@ -4201,25 +4249,48 @@ static void DrawInspector(Rectangle area)
 // < INSPECTOR PANEL
 
 // > TOOLBAR
+// Zoom level as an editor reads it: pixels per frame when frames can be aimed at, else ms per pixel.
+static const char *ZoomText(void)
+{
+    double px_per_frame = Snap_FrameMs(CurrentTimeline()) * ED.px_per_ms;
+    double ms_per_px = 1.0 / ED.px_per_ms;
+    if (px_per_frame >= 2.0) return TextFormat("%.0f px/frame", px_per_frame);
+    if (ms_per_px < 1000.0)  return TextFormat("1 px = %.0f ms", ms_per_px);
+    return TextFormat("1 px = %.1f s", ms_per_px / 1000.0);
+}
+
+// A toolbar button as wide as its text, taken from the left of `row`.
+static bool ToolButton(Rectangle *row, const char *text, EGUI_ThemeColor color)
+{
+    Rectangle shape = TakeLeft(row, LabelWidth(text, 1.0f) + 24 * Scale());
+    return GUI_Button(GUI_MakeBoxColor(shape, color), text, NULL);
+}
+
 static void DrawToolbar(Rectangle bar)
 {
     GUI_ThemeColors colors = Colors();
     DrawRectangleRec(bar, colors.bg_color_2);
-    GUI_GridReset(bar);
-    GUI_GridForXY(170 * Scale(), bar.height, 0);
-    // Clip tools only: blocks are made in a player (step 2), not here.
-    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Split clip", NULL))  ED.action = EAction_Split;
-    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Remove clip", NULL)) ED.action = EAction_RemoveEntry;
-    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Dup. clip", NULL))   ED.action = EAction_DuplicateEntry;
-    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Zoom -", NULL))    ED.action = EAction_ZoomOut;
-    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Zoom +", NULL))    ED.action = EAction_ZoomIn;
-    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Fit", NULL))       ED.action = EAction_ZoomFit;
-    if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "+ Track", NULL))   ED.action = EAction_AddTrack;
+    Rectangle row = bar;
+    // Clip tools only: blocks are made in a player (step 2), not here. Keys in the labels.
+    if (ToolButton(&row, "Split clip (X)", EGUI_ThemeColor_Gray))       ED.action = EAction_Split;
+    if (ToolButton(&row, "Remove clip (Del)", EGUI_ThemeColor_Gray))    ED.action = EAction_RemoveEntry;
+    if (ToolButton(&row, "Dup. clip (Ctrl+J)", EGUI_ThemeColor_Gray))   ED.action = EAction_DuplicateEntry;
+    if (ToolButton(&row, "Zoom -", EGUI_ThemeColor_Gray))               ED.action = EAction_ZoomOut;
+    if (ToolButton(&row, "Zoom +", EGUI_ThemeColor_Gray))               ED.action = EAction_ZoomIn;
+    if (ToolButton(&row, "Fit (F)", EGUI_ThemeColor_Gray))              ED.action = EAction_ZoomFit;
+    if (ToolButton(&row, "+ Track", EGUI_ThemeColor_Gray))              ED.action = EAction_AddTrack;
+    row.x += 8 * Scale();
+    if (ToolButton(&row, ED.ws.snap ? "Snap: on (N)" : "Snap: off (N)", ED.ws.snap ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray)) ED.action = EAction_ToggleSnap;
+    if (ToolButton(&row, TextFormat("Grid: %s (G)", Ws_GridName(ED.ws.grid)), ED.ws.grid != EWs_Grid_Off ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray)) ED.action = EAction_CycleGrid;
+    if (ToolButton(&row, ED.ws.ruler_frames ? "Ruler: frames (T)" : "Ruler: time (T)", EGUI_ThemeColor_Gray)) ED.action = EAction_ToggleRuler;
+    const char *zoom = ZoomText();
+    Label(zoom, (Vector2){ row.x + 10 * Scale(), bar.y + 2 }, colors.tx_color_1, 0.8f);
+    float used_end = row.x + LabelWidth(zoom, 0.8f) + 20 * Scale();
     Timeline *timeline = CurrentTimeline();
     if (timeline != NULL) {
         const char *text = TextFormat("Compositor: %s  \"%s\"", timeline->id, timeline->name);
-        float buttons_end = bar.x + 7 * 170 * Scale();
-        if (bar.x + bar.width - LabelWidth(text, 0.8f) - 12 > buttons_end) Label(text, (Vector2){ bar.x + bar.width - LabelWidth(text, 0.8f) - 12, bar.y + 2 }, SKYBLUE, 0.8f);
+        float x = bar.x + bar.width - LabelWidth(text, 0.8f) - 12;
+        if (x > used_end) Label(text, (Vector2){ x, bar.y + 2 }, SKYBLUE, 0.8f);
     }
 }
 // < TOOLBAR
@@ -4227,13 +4298,41 @@ static void DrawToolbar(Rectangle bar)
 // > TIMELINE PANEL
 static float TimeToX(Rectangle area, int64_t ms)
 {
-    return area.x + ((float)ms - ED.scroll_ms) * ED.px_per_ms;
+    return (float)((double)area.x + ((double)ms - ED.scroll_ms) * ED.px_per_ms);
+}
+
+// Timeline time under `x` in whole ms; negative left of the start (XToTime clamps it).
+static int64_t XToTimeRaw(Rectangle area, float x)
+{
+    return (int64_t)llround(ED.scroll_ms + (double)(x - area.x) / ED.px_per_ms);
 }
 
 static int64_t XToTime(Rectangle area, float x)
 {
-    float ms = ED.scroll_ms + (x - area.x) / ED.px_per_ms;
-    return ms < 0 ? 0 : (int64_t)ms;
+    int64_t ms = XToTimeRaw(area, x);
+    return ms < 0 ? 0 : ms;
+}
+
+// Track lanes of a layered compositor: one per track, in priority order.
+static Rectangle LaneRect(Rectangle lanes, int count, int index)
+{
+    float height = lanes.height / (float)(count > 0 ? count : 1);
+    return (Rectangle){ lanes.x, lanes.y + height * (float)index, lanes.width, height - 2 };
+}
+
+static int LaneAt(Rectangle lanes, int count, float y)
+{
+    if (y < lanes.y || y >= lanes.y + lanes.height || count <= 0) return -1;
+    int index = (int)((y - lanes.y) / (lanes.height / (float)count));
+    return index < count ? index : count - 1;
+}
+
+// "01:23.480 f 2504": a time and the frame shown then at the export fps.
+static void FormatPosition(char *out, size_t size, int64_t ms)
+{
+    if (ms < 0) ms = 0;
+    long long frame = (long long)Snap_GridIndex(ms, Snap_FrameMs(CurrentTimeline()));
+    snprintf(out, size, "%02lld:%02lld.%03lld f %lld", (long long)(ms / 60000), (long long)((ms / 1000) % 60), (long long)(ms % 1000), frame);
 }
 
 // Insertion index for a drop at time `ms` (before the entry whose middle is after it).
@@ -4249,12 +4348,207 @@ static int DropIndex(Timeline *timeline, int64_t ms)
     return timeline->entry_count;
 }
 
-static void DrawRuler(Rectangle ruler)
+// Seeks the timeline's player, switching it to the timeline first when it shows something else.
+static void SeekTimeline(int64_t ms)
+{
+    ED.playhead_ms = ms;
+    Editor_Win *player = TimelineWindowPlayer(true);
+    if (player == NULL) return;
+    Timeline *timeline = CurrentTimeline();
+    if (!PlayerShowsTimeline(player) && timeline != NULL) PlayerWin_SetSource(player, ESource_Timeline, timeline->id, ms);
+    else Player_Seek(player->player, ms);
+}
+
+// Scrolls the compositor so `ms` is in view (a quarter from the left when it was not).
+static void RevealTime(int64_t ms)
+{
+    Rectangle area = ED.timeline_area;
+    float x = TimeToX(area, ms);
+    if (area.width <= 0 || (x >= area.x && x <= area.x + area.width)) return;
+    ED.scroll_ms = (double)ms - area.width * 0.25 / ED.px_per_ms;
+    if (ED.scroll_ms < 0) ED.scroll_ms = 0;
+}
+
+// > SNAP
+// Grids in use: the chosen grid, and the frame lines once a frame is wide enough to aim at.
+static int SnapGrids(double *out)
+{
+    double frame_ms = Snap_FrameMs(CurrentTimeline());
+    int count = 0;
+    if (ED.ws.grid == EWs_Grid_Second)     out[count++] = 1000.0;
+    if (ED.ws.grid == EWs_Grid_HalfSecond) out[count++] = 500.0;
+    if (ED.ws.grid == EWs_Grid_Frame || frame_ms * ED.px_per_ms >= EDITOR_FRAME_SNAP_PX * Scale()) out[count++] = frame_ms;
+    return count;
+}
+
+// Alt held while dragging: no snap for this drag (Shift too, for desktops that take Alt+drag).
+static bool NoSnapHeld(void)
+{
+    return IsKeyDown(KEY_LEFT_ALT) || IsKeyDown(KEY_RIGHT_ALT) || IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
+}
+
+static bool IsEditDrag(EDrag drag)
+{
+    return drag == EDrag_Clip || drag == EDrag_ClipFadeIn || drag == EDrag_ClipFadeOut || drag == EDrag_ClipTrimStart ||
+           drag == EDrag_ClipTrimEnd || drag == EDrag_TrimStart || drag == EDrag_TrimEnd || drag == EDrag_Entry ||
+           drag == EDrag_LibraryBlock || drag == EDrag_Playhead;
+}
+
+// Targets for this frame: every clip edge but the edited clip's, the playhead (unless it is what
+// is dragged), the A/B marks and the timeline start. O(clips), so rebuilt every frame.
+static void BuildSnapTargets(Timeline *timeline)
+{
+    Snap_Clear(&ED.snap);
+    int skip_track = -1, skip_index = -1;
+    bool clip_drag = ED.drag == EDrag_Clip || ED.drag == EDrag_ClipPending || ED.drag == EDrag_ClipFadeIn || ED.drag == EDrag_ClipFadeOut ||
+                     ED.drag == EDrag_ClipTrimStart || ED.drag == EDrag_ClipTrimEnd;
+    if (clip_drag) {
+        skip_track = Timeline_FindTrack(timeline, ED.clip_track);
+        skip_index = ED.clip_index;
+    }
+    if (ED.drag == EDrag_TrimStart || ED.drag == EDrag_TrimEnd) {
+        skip_track = Timeline_MainTrack(timeline);
+        skip_index = ED.drag_entry;
+    }
+    Snap_AddTimelineEdges(&ED.snap, &ED.project, timeline, skip_track, skip_index);
+    if (ED.drag != EDrag_Playhead) Snap_Add(&ED.snap, ED.playhead_ms);
+    Snap_Add(&ED.snap, ED.mark_a);      // -1 (unset) is ignored
+    Snap_Add(&ED.snap, ED.mark_b);
+    Snap_Add(&ED.snap, 0);
+}
+
+// The shift that puts the dragged edges where they go: with snap on, on the nearest target or
+// grid line within EDITOR_SNAP_PX; otherwise exact to the mouse (whole ms, or whole frames with
+// the ruler in frames). An edge that ends exactly on a target sets this frame's guide.
+static int64_t SnapEdges(const int64_t *edges, int count)
+{
+    int64_t shift = 0;
+    double grids[3];
+    int grid_count = SnapGrids(grids);
+    int64_t threshold = (int64_t)(EDITOR_SNAP_PX * Scale() / ED.px_per_ms);
+    Snap_Match match;
+    if (ED.ws.snap && !NoSnapHeld() && Snap_Find(&ED.snap, grids, grid_count, edges, count, threshold, &match)) {
+        shift = match.shift;
+    } else if (ED.ws.ruler_frames) {
+        shift = Snap_GridNearest(edges[0], Snap_FrameMs(CurrentTimeline())) - edges[0];
+    }
+    for (int i = 0; i < count; i++) {
+        if (Snap_Count(&ED.snap, edges[i] + shift) > 0) ED.guide_ms = edges[i] + shift;
+    }
+    return shift;
+}
+
+// The position label next to the cursor (drawn at the end of DrawTimeline, on top).
+static void SetDragLabel(bool refused, const char *fmt, ...)
+{
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(ED.drag_label, sizeof(ED.drag_label), fmt, args);
+    va_end(args);
+    ED.drag_refused = refused;
+}
+
+// "01:23.480 f 2504 .. 01:27.680 f 2630  len 4.200 s  (+0.320 s)" and a note (a refusal, a limit).
+static void SetRangeLabel(int64_t start, int64_t end, int64_t delta, bool refused, const char *note)
+{
+    char from[48], to[48];
+    FormatPosition(from, sizeof(from), start);
+    FormatPosition(to, sizeof(to), end);
+    SetDragLabel(refused, "%s .. %s  len %.3f s  (%+.3f s)%s%s", from, to, (double)(end - start) / 1000.0, (double)delta / 1000.0,
+                 note != NULL && note[0] ? "  " : "", note != NULL ? note : "");
+}
+
+static void DrawDragLabel(void)
+{
+    if (ED.drag_label[0] == '\0') return;
+    Vector2 mouse = GetMousePosition();
+    float width = LabelWidth(ED.drag_label, 0.7f) + 14 * Scale(), height = 20 * Scale();
+    Rectangle box = { mouse.x + 24 * Scale(), mouse.y + 22 * Scale(), width, height };
+    if (box.x + width > (float)GetScreenWidth()) box.x = mouse.x - width - 8 * Scale();
+    if (box.x < 0) box.x = 0;
+    Color edge = ED.drag_refused ? RED : GOLD;
+    DrawRectangleRec(box, ColorAlpha(ED.drag_refused ? MAROON : BLACK, 0.88f));
+    DrawRectangleLinesEx(box, 1, edge);
+    Label(ED.drag_label, (Vector2){ box.x + 7 * Scale(), box.y }, ED.drag_refused ? (Color){ 255, 190, 180, 255 } : GOLD, 0.7f);
+}
+
+// Grid lines over the lanes (faint), when a grid is chosen and its lines are a few pixels apart.
+static void DrawGridLines(Rectangle area)
+{
+    double step = ED.ws.grid == EWs_Grid_Second ? 1000.0 : ED.ws.grid == EWs_Grid_HalfSecond ? 500.0 :
+                  ED.ws.grid == EWs_Grid_Frame ? Snap_FrameMs(CurrentTimeline()) : 0.0;
+    if (step <= 0 || step * ED.px_per_ms < 4 * Scale()) return;
+    Color line = ColorAlpha(Colors().tx_color_1, ED.ws.snap ? 0.22f : 0.1f);
+    int64_t last = Snap_GridIndex(XToTime(area, area.x + area.width), step) + 1;
+    for (int64_t k = Snap_GridIndex(XToTime(area, area.x), step); k <= last; k++) {
+        float x = TimeToX(area, Snap_GridTime(k, step));
+        if (x >= area.x) DrawRectangleRec((Rectangle){ x, area.y, 1, area.height }, line);
+    }
+}
+
+// Alignment guide: a vertical line at `ms` through the ruler and every lane, and a mark on each
+// clip edge that is on it. Strong while dragging, faint for hover.
+static void DrawGuide(Timeline *timeline, Rectangle ruler, Rectangle main_lane, Rectangle lanes, bool layered, int64_t ms, float alpha)
+{
+    float x = TimeToX(lanes, ms);
+    Color color = ColorAlpha((Color){ 80, 220, 255, 255 }, alpha);
+    DrawRectangleRec((Rectangle){ x - 0.5f, ruler.y, 1.5f, lanes.y + lanes.height - ruler.y }, color);
+    float mark = 4 * Scale();
+    int64_t start = 0;
+    for (int i = 0; i < timeline->entry_count; i++) {
+        Block *block = Block_Find(&ED.project, timeline->entries[i]);
+        int64_t end = start + (block != NULL ? Block_Duration(block) : 0);
+        if (start == ms || end == ms) DrawRectangleRec((Rectangle){ x - mark / 2, main_lane.y, mark, main_lane.height }, color);
+        start = end;
+    }
+    for (int t = 0; layered && t < timeline->track_count; t++) {
+        const Timeline_Track *track = &timeline->tracks[t];
+        Rectangle lane = LaneRect(lanes, timeline->track_count, t);
+        for (int c = 0; c < track->clip_count; c++) {
+            if (track->clips[c].start_ms != ms && Timeline_ClipEnd(&ED.project, &track->clips[c]) != ms) continue;
+            DrawRectangleRec((Rectangle){ x - mark / 2, lane.y, mark, lane.height }, color);
+        }
+    }
+}
+// < SNAP
+
+// The strip with the times: the only place where the mouse moves the playhead. Labels in time
+// or in frames of the export fps (ruler toggle), about 90 px apart.
+static void DrawRuler(Rectangle ruler, bool hot)
 {
     GUI_ThemeColors colors = Colors();
-    DrawRectangleRec(ruler, colors.bg_color_2);
-    // The label step adapts to the zoom: from 10 ms (frame level) to an hour, about 90 px apart.
-    static const int64_t steps[] = { 10, 20, 50, 100, 250, 500, 1000, 2000, 5000, 10000, 15000, 30000,
+    DrawRectangleRec(ruler, hot ? ColorBrightness(colors.bg_color_1, 0.12f) : colors.bg_color_1);
+    DrawRectangleRec((Rectangle){ ruler.x, ruler.y + ruler.height - 1, ruler.width, 1 }, colors.tx_color_1);
+    Color tick = colors.tx_color_1, minor_tick = ColorAlpha(colors.tx_color_1, 0.5f);
+    float label_y = ruler.y - 1 * Scale(), major_y = ruler.y + ruler.height * 0.55f, minor_y = ruler.y + ruler.height * 0.78f;
+    int64_t first_ms = XToTime(ruler, ruler.x), last_ms = XToTime(ruler, ruler.x + ruler.width) + 1;
+    if (ED.ws.ruler_frames) {
+        double frame_ms = Snap_FrameMs(CurrentTimeline());
+        float frame_px = (float)(frame_ms * ED.px_per_ms);
+        static const int64_t steps[] = { 1, 2, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 25000, 50000, 100000, 250000, 500000 };
+        int64_t step = steps[0];
+        for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+            step = steps[i];
+            if ((float)step * frame_px >= 90 * Scale()) break;
+        }
+        int64_t first = Snap_GridIndex(first_ms, frame_ms), last = Snap_GridIndex(last_ms, frame_ms) + 1;
+        // Every frame gets a tick once frames are 6 px apart; otherwise a fifth of the label step.
+        int64_t minor = frame_px >= 6 ? 1 : (step / 5 > 0 ? step / 5 : step);
+        if ((float)minor * frame_px >= 6) {
+            for (int64_t k = (first / minor) * minor; k <= last; k += minor) {
+                float x = TimeToX(ruler, Snap_GridTime(k, frame_ms));
+                if (x >= ruler.x) DrawLine((int)x, (int)minor_y, (int)x, (int)(ruler.y + ruler.height), minor_tick);
+            }
+        }
+        for (int64_t k = (first / step) * step; k <= last; k += step) {
+            float x = TimeToX(ruler, Snap_GridTime(k, frame_ms));
+            if (x < ruler.x) continue;
+            DrawLine((int)x, (int)major_y, (int)x, (int)(ruler.y + ruler.height), tick);
+            Label(TextFormat("f %lld", (long long)k), (Vector2){ x + 3, label_y }, colors.tx_color_0, 0.65f);
+        }
+        return;
+    }
+    static const int64_t steps[] = { 1, 2, 5, 10, 20, 50, 100, 250, 500, 1000, 2000, 5000, 10000, 15000, 30000,
                                      60000, 120000, 300000, 600000, 1800000, 3600000 };
     int64_t step = steps[0];
     for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
@@ -4262,26 +4556,23 @@ static void DrawRuler(Rectangle ruler)
         if ((float)step * ED.px_per_ms >= 90 * Scale()) break;
     }
     // Minor ticks between labels
-    float minor_px = (float)step * ED.px_per_ms / 5.0f;
-    if (minor_px >= 6) {
-        int64_t minor = step / 5 > 0 ? step / 5 : 1;
-        for (int64_t t = ((int64_t)ED.scroll_ms / minor) * minor; t <= (int64_t)(ED.scroll_ms + ruler.width / ED.px_per_ms); t += minor) {
+    int64_t minor = step / 5 > 0 ? step / 5 : 1;
+    if ((float)minor * ED.px_per_ms >= 6) {
+        for (int64_t t = (first_ms / minor) * minor; t <= last_ms; t += minor) {
             float x = TimeToX(ruler, t);
-            if (x >= ruler.x) DrawLine((int)x, (int)(ruler.y + ruler.height * 0.75f), (int)x, (int)(ruler.y + ruler.height), ColorAlpha(colors.tx_color_1, 0.5f));
+            if (x >= ruler.x) DrawLine((int)x, (int)minor_y, (int)x, (int)(ruler.y + ruler.height), minor_tick);
         }
     }
-    int64_t first = ((int64_t)ED.scroll_ms / step) * step;
-    int64_t last  = (int64_t)(ED.scroll_ms + ruler.width / ED.px_per_ms);
-    for (int64_t t = first; t <= last; t += step) {
+    for (int64_t t = (first_ms / step) * step; t <= last_ms; t += step) {
         float x = TimeToX(ruler, t);
         if (x < ruler.x) continue;
-        DrawLine((int)x, (int)(ruler.y + ruler.height * 0.5f), (int)x, (int)(ruler.y + ruler.height), colors.tx_color_1);
+        DrawLine((int)x, (int)major_y, (int)x, (int)(ruler.y + ruler.height), tick);
         const char *text = step < 100  ? TextFormat("%.3fs", (double)t / 1000.0) :
                            step < 1000 ? TextFormat("%.2fs", (double)t / 1000.0) :
                            t >= 3600000 ? TextFormat("%lld:%02lld:%02lld", (long long)(t / 3600000), (long long)((t / 60000) % 60), (long long)((t / 1000) % 60)) :
                            t >= 60000 ? TextFormat("%lld:%02lld", (long long)(t / 60000), (long long)((t / 1000) % 60)) :
                                         TextFormat("%llds", (long long)(t / 1000));
-        Label(text, (Vector2){ x + 2, ruler.y - 5 * Scale() }, colors.tx_color_1, 0.6f);
+        Label(text, (Vector2){ x + 3, label_y }, colors.tx_color_0, 0.65f);
     }
 }
 
@@ -4316,29 +4607,86 @@ static int64_t ClampTrimDelta(Block *block, int64_t delta)
     return end - block->end_ms;
 }
 
-// Seeks the timeline's player, switching it to the timeline first when it shows something else.
-static void SeekTimeline(int64_t ms)
+// Trim of a main track entry in progress: the dragged edge snapped, the delta clamped to the media.
+static void UpdateTrimDrag(Timeline *timeline, Rectangle track)
 {
-    ED.playhead_ms = ms;
-    Editor_Win *player = TimelineWindowPlayer(true);
-    if (player == NULL) return;
-    Timeline *timeline = CurrentTimeline();
-    if (!PlayerShowsTimeline(player) && timeline != NULL) PlayerWin_SetSource(player, ESource_Timeline, timeline->id, ms);
-    else Player_Seek(player->player, ms);
+    Block *block = ED.drag_entry < timeline->entry_count ? Block_Find(&ED.project, timeline->entries[ED.drag_entry]) : NULL;
+    if (block == NULL) return;
+    if (!ED.drag_moved) { ED.drag_delta_ms = 0; return; }
+    int64_t entry_start = Timeline_EntryStart(&ED.project, timeline, ED.drag_entry);
+    int64_t edge = ED.drag == EDrag_TrimStart ? entry_start : entry_start + Block_Duration(block);
+    int64_t moved = edge + XToTimeRaw(track, GetMousePosition().x) - XToTimeRaw(track, ED.drag_start.x);
+    moved += SnapEdges(&moved, 1);
+    ED.drag_delta_ms = ClampTrimDelta(block, moved - edge);
+    bool limited = ED.drag_delta_ms != moved - edge;
+    int64_t start = block->start_ms, end = block->end_ms;
+    if (ED.drag == EDrag_TrimStart) start += ED.drag_delta_ms;
+    else                            end   += ED.drag_delta_ms;
+    char from[48], to[48];
+    FormatPosition(from, sizeof(from), start);
+    FormatPosition(to, sizeof(to), end);
+    SetDragLabel(false, "'%s' source %s .. %s  len %.3f s  (%+.3f s)%s", block->id, from, to, (double)(end - start) / 1000.0,
+                 (double)ED.drag_delta_ms / 1000.0, limited ? "  limit: media / minimum length" : "");
 }
 
 // > TRACK LANES
-static Rectangle LaneRect(Rectangle lanes, int count, int index)
+// Where a clip dragged over the lanes lands: snapped start, the lane under the mouse, and
+// whether the engine would take it there (so the ghost turns red before the release).
+typedef struct {
+    int     lane;           // Track index (-1: not over a track lane)
+    int64_t start_ms;
+    int64_t length_ms;
+    bool    fits;
+    char    reason[256];    // Why it does not fit
+} Placement;
+
+// `grab_ms`: where the clip is held, from its start. `source`/`skip`: the track and index of the
+// clip being moved (-1 for a block from the library). Above or below the lanes it keeps its track.
+static Placement PlaceOnLane(Timeline *timeline, Rectangle lanes, Vector2 mouse, int64_t grab_ms, int64_t length_ms, int source, int skip)
 {
-    float height = lanes.height / (float)(count > 0 ? count : 1);
-    return (Rectangle){ lanes.x, lanes.y + height * (float)index, lanes.width, height - 2 };
+    Placement place = { .lane = LaneAt(lanes, timeline->track_count, mouse.y), .length_ms = length_ms };
+    if (place.lane < 0) place.lane = source;
+    int64_t start = XToTimeRaw(lanes, mouse.x) - grab_ms;
+    int64_t edges[2] = { start, start + length_ms };
+    start += SnapEdges(edges, 2);
+    place.start_ms = start > 0 ? start : 0;
+    if (place.lane < 0) {
+        Util_CopyString(place.reason, sizeof(place.reason), "drop it on a track lane");
+        return place;
+    }
+    place.fits = Timeline_ClipFitsAt(&ED.project, timeline, place.lane, place.lane == source ? skip : -1, place.start_ms, length_ms);
+    if (!place.fits) Util_CopyString(place.reason, sizeof(place.reason), Error_Get());
+    return place;
 }
 
-static int LaneAt(Rectangle lanes, int count, float y)
+static void DrawPlacement(Rectangle lanes, int lane_count, const Placement *place)
 {
-    if (y < lanes.y || y >= lanes.y + lanes.height || count <= 0) return -1;
-    int index = (int)((y - lanes.y) / (lanes.height / (float)count));
-    return index < count ? index : count - 1;
+    if (place->lane < 0) return;
+    Rectangle lane = LaneRect(lanes, lane_count, place->lane);
+    Rectangle ghost = { TimeToX(lanes, place->start_ms), lane.y, FloatMax(4, (float)place->length_ms * ED.px_per_ms), lane.height };
+    Color color = place->fits ? GOLD : RED;
+    DrawRectangleRec(ghost, ColorAlpha(color, 0.22f));
+    DrawRectangleLinesEx(ghost, 2, color);
+}
+
+// Releasing a clip move: one engine call (another track keeps its fades and gain).
+static bool ApplyClipMove(Timeline *timeline, int source, const Placement *place)
+{
+    if (!place->fits) { SetStatus(true, "Not moved: %s", place->reason); return false; }
+    const Timeline_Clip *clip = &timeline->tracks[source].clips[ED.clip_index];
+    if (place->lane == source && place->start_ms == clip->start_ms) return false;
+    char from[ID_LEN], to[ID_LEN], block[ID_LEN], at[48];
+    Util_CopyString(from, sizeof(from), timeline->tracks[source].id);
+    Util_CopyString(to, sizeof(to), timeline->tracks[place->lane].id);
+    Util_CopyString(block, sizeof(block), clip->block);
+    int index = Timeline_MoveClipToTrack(&ED.project, timeline, from, ED.clip_index, to, place->start_ms);
+    if (index < 0) { SetStatus(true, "Not moved: %s", Error_Get()); return false; }
+    AfterEdit();
+    Util_CopyString(ED.clip_track, sizeof(ED.clip_track), to);
+    ED.clip_index = index;
+    FormatPosition(at, sizeof(at), place->start_ms);
+    SetStatus(false, "Moved '%s' to track '%s' at %s", block, to, at);
+    return true;
 }
 
 // > CLIP EDITING
@@ -4351,60 +4699,84 @@ typedef struct {
     int64_t fade_in_ms;
     int64_t fade_out_ms;
     float   gain;
+    const char *limit;      // What stopped the drag (a neighbour, the media), NULL = nothing
 } ClipView;
 
 static ClipView ClipViewOf(const Timeline_Clip *clip, const Block *block)
 {
-    return (ClipView){ clip->start_ms, block->start_ms, block->end_ms, clip->fade_in_ms, clip->fade_out_ms, clip->gain };
+    return (ClipView){ clip->start_ms, block->start_ms, block->end_ms, clip->fade_in_ms, clip->fade_out_ms, clip->gain, NULL };
 }
 
 static int64_t ClipViewLength(const ClipView *view) { return view->src_end - view->src_start; }
 
-// The selected clip with the current fade or trim drag applied, kept inside its media and its
-// neighbours on the track.
+// The selected clip with the current fade or trim drag applied: the dragged edge snapped, then
+// kept inside its media and its neighbours on the track. Unchanged until the mouse really moved.
 static ClipView ClipDragView(const Timeline_Track *track, int index, const Block *block, Rectangle lanes)
 {
     const Timeline_Clip *clip = &track->clips[index];
     ClipView view = ClipViewOf(clip, block);
+    if (!ED.drag_moved) return view;
     Vector2 mouse = GetMousePosition();
-    int64_t delta = (int64_t)lroundf((mouse.x - ED.drag_start.x) / ED.px_per_ms);
     int64_t length = ClipViewLength(&view);
     if (ED.drag == EDrag_ClipFadeIn || ED.drag == EDrag_ClipFadeOut) {
-        int64_t at = XToTime(lanes, mouse.x) - view.start_ms;
-        int64_t snap = (int64_t)(4 * Scale() / ED.px_per_ms);       // Near the edge: no fade
+        int64_t edge = XToTimeRaw(lanes, mouse.x);
+        edge += SnapEdges(&edge, 1);
+        int64_t at = edge - view.start_ms;
+        int64_t no_fade = (int64_t)(4 * Scale() / ED.px_per_ms);       // Near the edge: no fade
         if (ED.drag == EDrag_ClipFadeIn) {
-            int64_t fade = at < snap ? 0 : at;
+            int64_t fade = at < no_fade ? 0 : at;
             view.fade_in_ms = fade < length - view.fade_out_ms ? fade : length - view.fade_out_ms;
         } else {
-            int64_t fade = length - at < snap ? 0 : length - at;
+            int64_t fade = length - at < no_fade ? 0 : length - at;
             if (fade < 0) fade = 0;
             view.fade_out_ms = fade < length - view.fade_in_ms ? fade : length - view.fade_in_ms;
         }
         return view;
     }
+    int64_t delta = XToTimeRaw(lanes, mouse.x) - XToTimeRaw(lanes, ED.drag_start.x);
     int64_t previous_end = index > 0 ? Timeline_ClipEnd(&ED.project, &track->clips[index - 1]) : 0;
     int64_t next_start   = index + 1 < track->clip_count ? track->clips[index + 1].start_ms : INT64_MAX / 2;
     if (ED.drag == EDrag_ClipTrimStart) {
-        int64_t src = view.src_start + delta;
+        int64_t edge = view.start_ms + delta;
+        edge += SnapEdges(&edge, 1);
+        int64_t src = view.src_start + (edge - view.start_ms);
         int64_t lowest = view.src_start - (view.start_ms - previous_end);
-        if (src < lowest) src = lowest;
-        if (src < 0) src = 0;
-        if (src > view.src_end - EDITOR_MIN_BLOCK_MS) src = view.src_end - EDITOR_MIN_BLOCK_MS;
+        if (src < lowest) { src = lowest; view.limit = index > 0 ? "limit: the clip before" : "limit: timeline start"; }
+        if (src < 0) { src = 0; view.limit = "limit: media start"; }
+        if (src > view.src_end - EDITOR_MIN_BLOCK_MS) { src = view.src_end - EDITOR_MIN_BLOCK_MS; view.limit = "limit: minimum length"; }
         view.start_ms += src - view.src_start;
         view.src_start = src;
     } else if (ED.drag == EDrag_ClipTrimEnd) {
         Media *media = Media_Find(&ED.project, block->media_id);
-        int64_t src = view.src_end + delta;
+        int64_t edge = view.start_ms + length + delta;
+        edge += SnapEdges(&edge, 1);
+        int64_t src = view.src_end + (edge - (view.start_ms + length));
         int64_t highest = view.src_end + (next_start - (view.start_ms + length));
-        if (src > highest) src = highest;
-        if (media != NULL && media->duration_ms > 0 && src > media->duration_ms) src = media->duration_ms;
-        if (src < view.src_start + EDITOR_MIN_BLOCK_MS) src = view.src_start + EDITOR_MIN_BLOCK_MS;
+        if (src > highest) { src = highest; view.limit = "limit: the clip after"; }
+        if (media != NULL && media->duration_ms > 0 && src > media->duration_ms) { src = media->duration_ms; view.limit = "limit: media end"; }
+        if (src < view.src_start + EDITOR_MIN_BLOCK_MS) { src = view.src_start + EDITOR_MIN_BLOCK_MS; view.limit = "limit: minimum length"; }
         view.src_end = src;
     }
     length = ClipViewLength(&view);
     if (view.fade_in_ms > length) view.fade_in_ms = length;
     if (view.fade_in_ms + view.fade_out_ms > length) view.fade_out_ms = length - view.fade_in_ms;
     return view;
+}
+
+// The label of a fade or trim drag: where the dragged point is, in time and frames.
+static void SetClipDragLabel(const ClipView *view, const Timeline_Clip *clip, int64_t clip_end)
+{
+    char at[48];
+    int64_t end = view->start_ms + ClipViewLength(view);
+    if (ED.drag == EDrag_ClipFadeIn || ED.drag == EDrag_ClipFadeOut) {
+        bool in = ED.drag == EDrag_ClipFadeIn;
+        int64_t fade = in ? view->fade_in_ms : view->fade_out_ms;
+        FormatPosition(at, sizeof(at), in ? view->start_ms + fade : end - fade);
+        SetDragLabel(false, "fade %s %.3f s  %s %s", in ? "in" : "out", (double)fade / 1000.0, in ? "full level at" : "from", at);
+        return;
+    }
+    int64_t delta = ED.drag == EDrag_ClipTrimStart ? view->start_ms - clip->start_ms : end - clip_end;
+    SetRangeLabel(view->start_ms, end, delta, false, view->limit);
 }
 
 // Gain of the clip's envelope at `offset_ms` from its start (fades and clip gain).
@@ -4439,11 +4811,12 @@ static void DrawClipSound(Rectangle shape, Rectangle lane, Rectangle lanes, cons
     float x_from = FloatMax(shape.x, lanes.x), x_to = FloatMin(shape.x + shape.width, lanes.x + lanes.width);
     float middle = lane.y + lane.height * 0.5f, half = lane.height * 0.5f - 2;
     if (peaks != NULL) {
-        float ms_per_px = 1.0f / ED.px_per_ms;
+        double ms_per_px = 1.0 / ED.px_per_ms;
         for (float x = x_from; x < x_to; x += 1.0f) {
-            int64_t offset = (int64_t)((x - shape.x) * ms_per_px);
+            int64_t offset = (int64_t)((double)(x - shape.x) * ms_per_px);
             int64_t src = view->src_start + offset;
-            int peak = Peaks_Max(peaks, src, src + (int64_t)FloatMax(ms_per_px, 10));
+            // At least one peak (10 ms) per pixel: zoomed in past it, neighbours repeat it.
+            int peak = Peaks_Max(peaks, src, src + (int64_t)(ms_per_px > 10 ? ms_per_px : 10));
             float height = WaveHeight((float)peak / 255.0f * ClipEnvelopeAt(view, offset)) * half;
             if (height >= 0.5f) DrawRectangleRec((Rectangle){ x, middle - height, 1, height * 2 }, ColorAlpha(WHITE, 0.5f));
         }
@@ -4489,16 +4862,42 @@ static void ApplyClipDrag(Timeline *timeline, const Timeline_Track *track, const
     }
     if (!ok) { SetStatus(true, "%s", Error_Get()); return; }
     AfterEdit();
-    if (trim) SetStatus(false, "Trimmed the clip to %.2f..%.2f s of its source", (double)view->src_start / 1000.0, (double)view->src_end / 1000.0);
-    else      SetStatus(false, "Fade in %.2f s, fade out %.2f s", (double)view->fade_in_ms / 1000.0, (double)view->fade_out_ms / 1000.0);
+    if (trim) SetStatus(false, "Trimmed the clip to %.3f..%.3f s of its source", (double)view->src_start / 1000.0, (double)view->src_end / 1000.0);
+    else      SetStatus(false, "Fade in %.3f s, fade out %.3f s", (double)view->fade_in_ms / 1000.0, (double)view->fade_out_ms / 1000.0);
 }
 // < CLIP EDITING
 
-// Clips of the layered tracks: click selects (and seeks), drag moves in time or to another
-// track, Delete removes (ActionRemoveEntry). The squares on a clip's top edge drag its fades; its
-// left and right edges trim it (the sound stays in place). The main track's lane only gets its
-// label here.
-static void DrawTrackLanes(Rectangle lanes, Timeline *timeline, int main_track, int64_t total)
+// A press on a track clip selects it and starts `drag` (pending move, fade or trim). It never
+// moves the playhead; a double click on the selected clip puts the playhead at its start.
+static void PressTrackClip(Timeline *timeline, int t, int c, Vector2 mouse, Rectangle lanes, EDrag drag)
+{
+    const Timeline_Clip *clip = &timeline->tracks[t].clips[c];
+    Block *block = Block_Find(&ED.project, clip->block);
+    bool again = strcmp(ED.clip_track, timeline->tracks[t].id) == 0 && ED.clip_index == c;
+    ED.selected_entry = -1;
+    Util_CopyString(ED.clip_track, sizeof(ED.clip_track), timeline->tracks[t].id);
+    ED.clip_index    = c;
+    ED.clip_grab_ms  = XToTime(lanes, mouse.x) - clip->start_ms;
+    ED.drag_start    = mouse;
+    ED.drag_moved    = false;
+    ED.drag_delta_ms = 0;
+    ED.drag          = drag;
+    ED.inspector     = EInspector_Timeline;     // The clip's fades and gain are there
+    if (block != NULL) {
+        Util_CopyString(ED.selected_block, sizeof(ED.selected_block), block->id);
+        Util_CopyString(ED.selected_media, sizeof(ED.selected_media), block->media_id);
+    }
+    if (again && GUI_IsDoubleClick()) {
+        SeekTimeline(clip->start_ms);
+        ED.drag = EDrag_None;
+    }
+}
+
+// Clips of the layered tracks: click selects, drag moves in time or to another track (snapped,
+// the ghost red where it cannot go), Delete removes (ActionRemoveEntry). The squares on a clip's
+// top edge drag its fades; its left and right edges trim it (the sound stays in place). The
+// main track's lane only gets its label here.
+static void DrawTrackLanes(Rectangle lanes, Timeline *timeline, int main_track)
 {
     GUI_ThemeColors colors = Colors();
     Vector2 mouse = GetMousePosition();
@@ -4506,8 +4905,6 @@ static void DrawTrackLanes(Rectangle lanes, Timeline *timeline, int main_track, 
     bool pressed = over && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && ED.drag == EDrag_None;
     bool released = IsMouseButtonReleased(MOUSE_BUTTON_LEFT);
     int target_lane = LaneAt(lanes, timeline->track_count, mouse.y);
-    int64_t target_start = XToTime(lanes, mouse.x) - ED.clip_grab_ms;
-    if (target_start < 0) target_start = 0;
     bool hit_clip = false, resize_cursor = false;
     bool clip_drag = ED.drag == EDrag_ClipFadeIn || ED.drag == EDrag_ClipFadeOut || ED.drag == EDrag_ClipTrimStart || ED.drag == EDrag_ClipTrimEnd;
 
@@ -4520,7 +4917,7 @@ static void DrawTrackLanes(Rectangle lanes, Timeline *timeline, int main_track, 
                 Timeline_Clip *clip = &track->clips[c];
                 Block *block = Block_Find(&ED.project, clip->block);
                 bool selected = strcmp(ED.clip_track, track->id) == 0 && ED.clip_index == c;
-                ClipView view = block != NULL ? ClipViewOf(clip, block) : (ClipView){ clip->start_ms, 0, 0, 0, 0, 1 };
+                ClipView view = block != NULL ? ClipViewOf(clip, block) : (ClipView){ clip->start_ms, 0, 0, 0, 0, 1, NULL };
                 if (selected && clip_drag && block != NULL) view = ClipDragView(track, c, block, lanes);
                 int64_t length = ClipViewLength(&view);
                 Rectangle shape = { TimeToX(lanes, view.start_ms), lane.y, FloatMax(4, (float)length * ED.px_per_ms - 1), lane.height };
@@ -4553,36 +4950,21 @@ static void DrawTrackLanes(Rectangle lanes, Timeline *timeline, int main_track, 
                     DrawRectangleLinesEx(out_handle, 1, BLACK);
                 }
                 if (ED.drag == EDrag_None && block != NULL && (on_in || on_out || on_start || on_end)) resize_cursor = true;
+                if (ED.drag == EDrag_None && (on_start || on_end)) ED.hover_edge_ms = on_start ? view.start_ms : view.start_ms + length;
                 if (pressed && block != NULL && (inside || on_in || on_out) && !hit_clip) {
                     hit_clip = true;
-                    ED.selected_entry = -1;
-                    Util_CopyString(ED.clip_track, sizeof(ED.clip_track), track->id);
-                    ED.clip_index   = c;
-                    ED.clip_grab_ms = XToTime(lanes, mouse.x) - clip->start_ms;
-                    ED.drag_start   = mouse;
-                    Util_CopyString(ED.selected_block, sizeof(ED.selected_block), block->id);
-                    Util_CopyString(ED.selected_media, sizeof(ED.selected_media), block->media_id);
-                    if (on_in)         ED.drag = EDrag_ClipFadeIn;
-                    else if (on_out)   ED.drag = EDrag_ClipFadeOut;
-                    else if (on_start) ED.drag = EDrag_ClipTrimStart;
-                    else if (on_end)   ED.drag = EDrag_ClipTrimEnd;
-                    else {
-                        ED.drag = EDrag_ClipPending;
-                        ED.inspector = EInspector_Timeline;     // The clip's fades and gain are there
-                        SeekTimeline(XToTime(lanes, mouse.x));
-                    }
+                    EDrag drag = on_in ? EDrag_ClipFadeIn : on_out ? EDrag_ClipFadeOut : on_start ? EDrag_ClipTrimStart :
+                                 on_end ? EDrag_ClipTrimEnd : EDrag_ClipPending;
+                    PressTrackClip(timeline, t, c, mouse, lanes, drag);
                 }
                 if (selected && clip_drag && block != NULL) {
                     resize_cursor = true;
-                    const char *text = ED.drag == EDrag_ClipFadeIn  ? TextFormat("fade in %.2f s", (double)view.fade_in_ms / 1000.0) :
-                                       ED.drag == EDrag_ClipFadeOut ? TextFormat("fade out %.2f s", (double)view.fade_out_ms / 1000.0) :
-                                       TextFormat("%.2f..%.2f s of the source", (double)view.src_start / 1000.0, (double)view.src_end / 1000.0);
-                    Label(text, (Vector2){ mouse.x + 12 * Scale(), lane.y + lane.height * 0.5f }, GOLD, 0.7f);
+                    SetClipDragLabel(&view, clip, Timeline_ClipEnd(&ED.project, clip));
                     if (released) {
                         ApplyClipDrag(timeline, track, &view, clip);
                         ED.drag = EDrag_None;
                         EndScissorMode();
-                        return;         // The project was reloaded: draw it next frame
+                        return;         // The project changed: draw it next frame
                     }
                 }
             }
@@ -4596,49 +4978,26 @@ static void DrawTrackLanes(Rectangle lanes, Timeline *timeline, int main_track, 
     if (resize_cursor) GUI_CTX.temp->cursor = EGUI_Cursor_Resize;
     if (clip_drag && released) ED.drag = EDrag_None;        // The clip went away meanwhile
 
-    // Pressing an empty part of a track lane seeks and clears the clip selection.
-    bool on_other_lane = target_lane >= 0 && target_lane != main_track;
-    if (pressed && !hit_clip && on_other_lane) {
-        ED.clip_track[0] = '\0';
-        int64_t at = XToTime(lanes, mouse.x);
-        SeekTimeline(at < total ? at : total);
+    // Pressing an empty part of a track lane only clears the selection (the ruler moves the playhead).
+    if (pressed && !hit_clip && target_lane >= 0 && target_lane != main_track) {
+        ED.clip_track[0]  = '\0';
+        ED.selected_entry = -1;
     }
 
     int source = Timeline_FindTrack(timeline, ED.clip_track);
     if (ED.drag == EDrag_ClipPending) {
-        if (Vector2Distance(mouse, ED.drag_start) > EDITOR_DRAG_THRESHOLD) ED.drag = EDrag_Clip;
+        if (ED.drag_moved) ED.drag = EDrag_Clip;
         if (released) ED.drag = EDrag_None;
     } else if (ED.drag == EDrag_Clip && source >= 0 && ED.clip_index < timeline->tracks[source].clip_count) {
-        Timeline_Clip moving = timeline->tracks[source].clips[ED.clip_index];
-        bool valid_lane = on_other_lane;
-        Rectangle ghost_lane = LaneRect(lanes, timeline->track_count, valid_lane ? target_lane : source);
-        int64_t length = Timeline_ClipEnd(&ED.project, &moving) - moving.start_ms;
-        Rectangle ghost = { TimeToX(lanes, target_start), ghost_lane.y, FloatMax(4, (float)length * ED.px_per_ms), ghost_lane.height };
-        DrawRectangleLinesEx(ghost, 2, valid_lane ? GOLD : RED);
+        const Timeline_Clip *clip = &timeline->tracks[source].clips[ED.clip_index];
+        int64_t length = Timeline_ClipEnd(&ED.project, clip) - clip->start_ms;
+        Placement place = PlaceOnLane(timeline, lanes, mouse, ED.clip_grab_ms, length, source, ED.clip_index);
+        DrawPlacement(lanes, timeline->track_count, &place);
+        const char *note = !place.fits ? place.reason : place.lane != source ? TextFormat("-> track '%s'", timeline->tracks[place.lane].name) : NULL;
+        SetRangeLabel(place.start_ms, place.start_ms + length, place.start_ms - clip->start_ms, !place.fits, note);
         if (released) {
             ED.drag = EDrag_None;
-            char from[ID_LEN], to[ID_LEN];
-            Util_CopyString(from, sizeof(from), timeline->tracks[source].id);
-            Util_CopyString(to, sizeof(to), valid_lane ? timeline->tracks[target_lane].id : from);
-            bool ok;
-            int index = ED.clip_index;
-            if (strcmp(from, to) == 0) {
-                ok = Timeline_MoveClip(&ED.project, timeline, from, index, target_start);
-                if (ok) index = Timeline_TrackClipAt(&ED.project, timeline, source, target_start);
-            } else {
-                // Another track. Placed there first (with its fades and gain), removed here only when that worked.
-                index = Timeline_AddClip(&ED.project, timeline, to, moving.block, target_start);
-                ok = index >= 0 && Timeline_SetClipEnvelope(&ED.project, timeline, to, index, moving.fade_in_ms, moving.fade_out_ms, moving.gain) &&
-                     Timeline_RemoveClip(&ED.project, timeline, from, ED.clip_index);
-            }
-            if (ok) {
-                AfterEdit();
-                Util_CopyString(ED.clip_track, sizeof(ED.clip_track), to);
-                ED.clip_index = index;
-                SetStatus(false, "Moved '%s' to %s at %.2f s", moving.block, to, (double)target_start / 1000.0);
-            } else {
-                SetStatus(true, "%s", Error_Get());
-            }
+            ApplyClipMove(timeline, source, &place);
         }
     } else if (ED.drag == EDrag_Clip) {
         ED.drag = EDrag_None;
@@ -4653,8 +5012,12 @@ static void DrawTimeline(Rectangle area)
     Timeline *timeline = CurrentTimeline();
     if (timeline == NULL) return;
     int64_t total = Timeline_Duration(&ED.project, timeline);
+    ED.guide_ms        = -1;
+    ED.hover_edge_ms   = -1;
+    ED.drag_label[0]   = '\0';
+    ED.drag_refused    = false;
 
-    Rectangle ruler = TakeTop(&area, 18 * Scale());
+    Rectangle ruler = TakeTop(&area, 26 * Scale());
     Rectangle scrollbar = TakeBottom(&area, 10 * Scale());
     Rectangle track = Inset(area, 4);
     // Layered timelines: one lane per track in priority order (top covers the others). The main
@@ -4663,14 +5026,17 @@ static void DrawTimeline(Rectangle area)
     int main_track = Timeline_MainTrack(timeline);
     bool layered = timeline->track_count > 1 && main_track >= 0;
     if (layered) track = LaneRect(lanes, timeline->track_count, main_track);
+    ruler = (Rectangle){ track.x, ruler.y, track.width, ruler.height };
     Rectangle clip_area = { track.x, ruler.y, track.width, lanes.y + lanes.height - ruler.y };
-    if (timeline->entry_count == 0) {
+    Rectangle lanes_area = { track.x, lanes.y, track.width, lanes.height };
+    ED.lanes_area = lanes;
+    if (timeline->entry_count == 0 && !layered) {
         ListHint(track, "Last step: drag blocks here (or select one and press Add to compositor).",
                  "Then Export > Export... to render the video.");
     }
 
     if (ED.fit_pending && track.width > 0) {
-        ED.px_per_ms   = (track.width - 20) / (float)(total > 1000 ? total : 1000);
+        ED.px_per_ms   = ClampFloat((track.width - 20) / (float)(total > 1000 ? total : 1000), EDITOR_MIN_PX_PER_MS, EDITOR_MAX_PX_PER_MS);
         ED.scroll_ms   = 0;
         ED.fit_pending = false;
     }
@@ -4680,31 +5046,56 @@ static void DrawTimeline(Rectangle area)
     Vector2 mouse = GetMousePosition();
     bool over_ruler = WindowPointer(ruler);
     bool over_lanes = WindowPointer(clip_area);
-    bool over_track = layered ? WindowPointer(track) : over_lanes;
+    bool over_track = (layered ? WindowPointer(track) : over_lanes) && !over_ruler;
+    bool pressed  = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+    bool released = IsMouseButtonReleased(MOUSE_BUTTON_LEFT);
 
     // A/B of the timeline's player are the timeline marks.
     Editor_Win *player = TimelineWindowPlayer(false);
     Ws_Window *player_state = PlayerShowsTimeline(player) ? Win_State(player) : NULL;
-    int64_t mark_a = player_state != NULL ? player_state->player.a_ms : -1;
-    int64_t mark_b = player_state != NULL ? player_state->player.b_ms : -1;
+    ED.mark_a = player_state != NULL ? player_state->player.a_ms : -1;
+    ED.mark_b = player_state != NULL ? player_state->player.b_ms : -1;
 
-    // Wheel: scroll; Ctrl+wheel: zoom around the mouse.
+    // Wheel: scroll in time (Shift: five times faster); Ctrl+wheel: zoom around the mouse.
     float wheel = GetMouseWheelMove();
     if (over_lanes && wheel != 0) {
-        bool ctrl = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
+        bool ctrl  = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
+        bool shift = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
         if (ctrl) ZoomAround(wheel > 0 ? 1.25f : 0.8f, mouse.x, track);
-        else      ED.scroll_ms -= wheel * 80.0f / ED.px_per_ms;
+        else      ED.scroll_ms -= wheel * (shift ? 400.0 : 80.0) / ED.px_per_ms;
     }
-    float view_ms = track.width / ED.px_per_ms;
-    float max_scroll = (float)total - view_ms * 0.5f;
+    double view_ms = track.width / ED.px_per_ms;
+    double max_scroll = (double)total - view_ms * 0.5;
     if (ED.scroll_ms > max_scroll) ED.scroll_ms = max_scroll;
     if (ED.scroll_ms < 0) ED.scroll_ms = 0;
 
-    DrawRuler((Rectangle){ track.x, ruler.y, track.width, ruler.height });
-    if (over_ruler && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) ED.drag = EDrag_Playhead;
+    // Drags of this frame, before drawing: where the playhead, a trimmed entry or a drop goes.
+    if (ED.drag != EDrag_None && !ED.drag_moved && Vector2Distance(mouse, ED.drag_start) > EDITOR_DRAG_THRESHOLD) ED.drag_moved = true;
+    if (over_ruler && pressed && ED.drag == EDrag_None) {
+        ED.drag           = EDrag_Playhead;
+        ED.drag_origin_ms = ED.playhead_ms;
+        ED.drag_start     = mouse;
+        ED.drag_moved     = false;
+    }
+    BuildSnapTargets(timeline);
+    if (ED.drag == EDrag_Playhead) {
+        int64_t target = XToTime(ruler, mouse.x);
+        target += SnapEdges(&target, 1);
+        target = Int64Clamp(target, 0, total);
+        ED.playhead_ms = target;
+        if (released || GetTime() - ED.last_scrub_seek > 0.08) { SeekTimeline(target); ED.last_scrub_seek = GetTime(); }
+        char at[48];
+        FormatPosition(at, sizeof(at), target);
+        SetDragLabel(false, "%s", at);
+        if (released) ED.drag = EDrag_None;
+    }
+    if (ED.drag == EDrag_TrimStart || ED.drag == EDrag_TrimEnd) UpdateTrimDrag(timeline, track);
+
+    DrawRuler(ruler, over_ruler || ED.drag == EDrag_Playhead);
 
     // Entries
     BeginScissorModeRect(clip_area);
+    DrawGridLines(lanes_area);
     int64_t start = 0;
     int hovered_entry = -1;
     bool hover_start_edge = false, hover_end_edge = false;
@@ -4715,7 +5106,7 @@ static void DrawTimeline(Rectangle area)
         float x1 = TimeToX(track, start + duration);
         bool trimming_this = (ED.drag == EDrag_TrimStart || ED.drag == EDrag_TrimEnd) && ED.drag_entry == i;
         if (trimming_this && block != NULL) {
-            if (ED.drag == EDrag_TrimStart) x0 -= (float)ED.drag_delta_ms * ED.px_per_ms * -1.0f;
+            if (ED.drag == EDrag_TrimStart) x0 += (float)ED.drag_delta_ms * ED.px_per_ms;
             else                            x1 += (float)ED.drag_delta_ms * ED.px_per_ms;
         }
         if (block == NULL) {
@@ -4758,40 +5149,63 @@ static void DrawTimeline(Rectangle area)
             hovered_entry    = i;
             hover_start_edge = mouse.x - shape.x <= EDITOR_TRIM_HANDLE;
             hover_end_edge   = shape.x + shape.width - mouse.x <= EDITOR_TRIM_HANDLE;
+            if (ED.drag == EDrag_None && (hover_start_edge || hover_end_edge)) ED.hover_edge_ms = hover_start_edge ? start : start + duration;
         }
         start += duration;
     }
 
     if (layered) {
-        DrawTrackLanes(lanes, timeline, main_track, total);
+        DrawTrackLanes(lanes, timeline, main_track);
+        timeline = CurrentTimeline();       // A release there may have saved an edit
+        if (timeline == NULL) { EndScissorMode(); return; }
         BeginScissorModeRect(clip_area);
     }
 
-    // Drop marker for reorder / library drops
-    bool dropping = ED.drag == EDrag_Entry || ED.drag == EDrag_LibraryBlock;
-    if (dropping && over_track) {
+    // Drops: a reordered entry or a library block on the main track lands at an entry boundary
+    // (ghost of its length there); a library block on another track lands where it is dropped.
+    Placement drop = { .lane = -1 };
+    int drop_lane = layered && WindowPointer(lanes) ? LaneAt(lanes, timeline->track_count, mouse.y) : -1;
+    if (ED.drag == EDrag_LibraryBlock && drop_lane >= 0 && drop_lane != main_track) {
+        Block *block = Block_Find(&ED.project, ED.drag_block);
+        drop = PlaceOnLane(timeline, lanes, mouse, 0, block != NULL ? Block_Duration(block) : 0, -1, -1);
+        DrawPlacement(lanes, timeline->track_count, &drop);
+        SetRangeLabel(drop.start_ms, drop.start_ms + drop.length_ms, 0, !drop.fits, drop.fits ? TextFormat("-> track '%s'", timeline->tracks[drop.lane].name) : drop.reason);
+    } else if ((ED.drag == EDrag_Entry || ED.drag == EDrag_LibraryBlock) && over_track) {
         int index = DropIndex(timeline, XToTime(track, mouse.x));
+        const char *block_id = ED.drag == EDrag_Entry && ED.drag_entry < timeline->entry_count ? timeline->entries[ED.drag_entry] : ED.drag_block;
+        Block *block = Block_Find(&ED.project, block_id);
         float x = TimeToX(track, Timeline_EntryStart(&ED.project, timeline, index));
+        float width = FloatMax(4, (float)(block != NULL ? Block_Duration(block) : 0) * ED.px_per_ms);
+        DrawRectangleRec((Rectangle){ x, track.y, width, track.height }, ColorAlpha(GOLD, 0.22f));
+        DrawRectangleLinesEx((Rectangle){ x, track.y, width, track.height }, 2, GOLD);
         DrawRectangleRec((Rectangle){ x - 2, track.y - 4, 4, track.height + 8 }, GOLD);
+        char at[48];
+        FormatPosition(at, sizeof(at), Timeline_EntryStart(&ED.project, timeline, index));
+        SetDragLabel(false, "main track position %d at %s", index + 1, at);
     }
 
     // Timeline IN/OUT marks
-    if (mark_a >= 0 || mark_b >= 0) {
-        int64_t in  = mark_a >= 0 ? mark_a : 0;
-        int64_t out = mark_b >= 0 ? mark_b : total;
+    if (ED.mark_a >= 0 || ED.mark_b >= 0) {
+        int64_t in  = ED.mark_a >= 0 ? ED.mark_a : 0;
+        int64_t out = ED.mark_b >= 0 ? ED.mark_b : total;
         float x0 = TimeToX(track, in), x1 = TimeToX(track, out);
         if (x1 > x0) {
-            DrawRectangleRec((Rectangle){ x0, ruler.y, x1 - x0, ruler.height }, ColorAlpha(GOLD, 0.45f));
+            DrawRectangleRec((Rectangle){ x0, ruler.y, x1 - x0, ruler.height }, ColorAlpha(GOLD, 0.35f));
             DrawRectangleRec((Rectangle){ x0, track.y, x1 - x0, track.height }, ColorAlpha(GOLD, 0.18f));
         }
-        if (mark_a >= 0) DrawRectangleRec((Rectangle){ x0 - 1, ruler.y, 2, lanes.y + lanes.height - ruler.y }, GOLD);
-        if (mark_b >= 0) DrawRectangleRec((Rectangle){ x1 - 1, ruler.y, 2, lanes.y + lanes.height - ruler.y }, GOLD);
+        if (ED.mark_a >= 0) DrawRectangleRec((Rectangle){ x0 - 1, ruler.y, 2, lanes.y + lanes.height - ruler.y }, GOLD);
+        if (ED.mark_b >= 0) DrawRectangleRec((Rectangle){ x1 - 1, ruler.y, 2, lanes.y + lanes.height - ruler.y }, GOLD);
     }
 
-    // Playhead
+    // Alignment guides: strong for the dragged edge, faint where a hovered edge lines up.
+    if (ED.guide_ms >= 0 && ED.drag != EDrag_None) DrawGuide(timeline, ruler, track, lanes, layered, ED.guide_ms, 0.95f);
+    else if (ED.hover_edge_ms >= 0 && Snap_Count(&ED.snap, ED.hover_edge_ms) >= 2) DrawGuide(timeline, ruler, track, lanes, layered, ED.hover_edge_ms, 0.35f);
+
+    // Playhead: its line through the lanes, its handle in the ruler.
     float playhead_x = TimeToX(track, ED.playhead_ms);
     DrawRectangleRec((Rectangle){ playhead_x - 1, ruler.y, 2, lanes.y + lanes.height - ruler.y }, player_state != NULL ? RED : ColorAlpha(RED, 0.4f));
-    DrawTriangle((Vector2){ playhead_x - 6, ruler.y }, (Vector2){ playhead_x, ruler.y + 8 }, (Vector2){ playhead_x + 6, ruler.y }, RED);
+    float handle = 7 * Scale();
+    DrawTriangle((Vector2){ playhead_x - handle, ruler.y }, (Vector2){ playhead_x, ruler.y + ruler.height * 0.6f }, (Vector2){ playhead_x + handle, ruler.y }, RED);
     EndScissorMode();
 
     // Scrollbar
@@ -4799,52 +5213,42 @@ static void DrawTimeline(Rectangle area)
     if (total > 0) {
         float content = (float)total * ED.px_per_ms + track.width * 0.5f;
         float thumb_w = FloatMax(20, scrollbar.width * FloatMin(1.0f, track.width / content));
-        float thumb_x = scrollbar.x + (scrollbar.width - thumb_w) * (max_scroll > 0 ? ED.scroll_ms / max_scroll : 0);
+        float thumb_x = scrollbar.x + (scrollbar.width - thumb_w) * (max_scroll > 0 ? (float)(ED.scroll_ms / max_scroll) : 0);
         DrawRectangleRec((Rectangle){ thumb_x, scrollbar.y + 2, thumb_w, scrollbar.height - 4 }, colors.tx_color_1);
         if (WindowPointer(scrollbar) && IsMouseButtonDown(MOUSE_BUTTON_LEFT) && max_scroll > 0) {
             ED.scroll_ms = ClampFloat((mouse.x - scrollbar.x - thumb_w / 2) / (scrollbar.width - thumb_w), 0, 1) * max_scroll;
         }
     }
 
-    // Mouse presses inside the track
-    if (over_track && !over_ruler && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && ED.drag == EDrag_None) {
+    // Mouse presses inside the main track: select (and start a drag); an empty part clears the
+    // selection. Neither moves the playhead; a double click on the selected entry goes to its start.
+    if (over_track && pressed && ED.drag == EDrag_None) {
         if (hovered_entry >= 0) {
+            bool again = hovered_entry == ED.selected_entry;
             SelectEntry(hovered_entry);
-            ED.drag_entry = hovered_entry;
-            ED.drag_start = mouse;
+            ED.drag_entry    = hovered_entry;
+            ED.drag_start    = mouse;
+            ED.drag_moved    = false;
             ED.drag_delta_ms = 0;
             if (hover_start_edge)    ED.drag = EDrag_TrimStart;
             else if (hover_end_edge) ED.drag = EDrag_TrimEnd;
-            else {
-                ED.drag = EDrag_EntryPending;
-                SeekTimeline(XToTime(track, mouse.x));
+            else                     ED.drag = EDrag_EntryPending;
+            if (again && GUI_IsDoubleClick()) {
+                SeekTimeline(Timeline_EntryStart(&ED.project, timeline, hovered_entry));
+                ED.drag = EDrag_None;
             }
         } else {
             ED.selected_entry = -1;
-            SeekTimeline(XToTime(track, mouse.x) < total ? XToTime(track, mouse.x) : total);
+            ED.clip_track[0]  = '\0';
         }
     }
     bool trimming = ED.drag == EDrag_TrimStart || ED.drag == EDrag_TrimEnd;
     if (((hover_start_edge || hover_end_edge) && ED.drag == EDrag_None) || trimming) GUI_CTX.temp->cursor = EGUI_Cursor_Resize;
 
-    // Drag updates
-    bool released = IsMouseButtonReleased(MOUSE_BUTTON_LEFT);
+    // Releases
     switch (ED.drag) {
-    case EDrag_Playhead: {
-        int64_t target = XToTime(track, mouse.x);
-        if (target > total) target = total;
-        ED.playhead_ms = target;
-        if (released || GetTime() - ED.last_scrub_seek > 0.08) { SeekTimeline(target); ED.last_scrub_seek = GetTime(); }
-        if (released) ED.drag = EDrag_None;
-        break;
-    }
-    case EDrag_ClipFadeIn:          // Track clips: handled by DrawTrackLanes
-    case EDrag_ClipFadeOut:
-    case EDrag_ClipTrimStart:
-    case EDrag_ClipTrimEnd:
-        break;
     case EDrag_EntryPending:
-        if (Vector2Distance(mouse, ED.drag_start) > EDITOR_DRAG_THRESHOLD) ED.drag = EDrag_Entry;
+        if (ED.drag_moved) ED.drag = EDrag_Entry;
         if (released) ED.drag = EDrag_None;
         break;
     case EDrag_Entry:
@@ -4860,15 +5264,12 @@ static void DrawTimeline(Rectangle area)
         }
         break;
     case EDrag_TrimStart:
-    case EDrag_TrimEnd: {
-        Block *block = ED.drag_entry < timeline->entry_count ? Block_Find(&ED.project, timeline->entries[ED.drag_entry]) : NULL;
-        if (block != NULL) ED.drag_delta_ms = ClampTrimDelta(block, (int64_t)((mouse.x - ED.drag_start.x) / ED.px_per_ms));
+    case EDrag_TrimEnd:
         if (released) {
             ApplyTrimDrag(timeline);
             ED.drag = EDrag_None;
         }
         break;
-    }
     case EDrag_LibraryPending:
         if (Vector2Distance(mouse, ED.drag_start) > EDITOR_DRAG_THRESHOLD) ED.drag = EDrag_LibraryBlock;
         if (released) ED.drag = EDrag_None;
@@ -4876,12 +5277,12 @@ static void DrawTimeline(Rectangle area)
     case EDrag_LibraryBlock:
         if (released) {
             ED.drag = EDrag_None;
-            // On another track's lane the block is placed exactly where it was dropped.
-            int lane = layered && WindowPointer(lanes) ? LaneAt(lanes, timeline->track_count, mouse.y) : -1;
-            if (lane >= 0 && lane != main_track) {
+            // On another track's lane the block is placed where its ghost is (snapped).
+            if (drop.lane >= 0) {
+                if (!drop.fits) { SetStatus(true, "Not placed: %s", drop.reason); break; }
                 char track_id[ID_LEN];
-                Util_CopyString(track_id, sizeof(track_id), timeline->tracks[lane].id);
-                int index = Timeline_AddClip(&ED.project, timeline, track_id, ED.drag_block, XToTime(track, mouse.x));
+                Util_CopyString(track_id, sizeof(track_id), timeline->tracks[drop.lane].id);
+                int index = Timeline_AddClip(&ED.project, timeline, track_id, ED.drag_block, drop.start_ms);
                 if (index >= 0) { AfterEdit(); Util_CopyString(ED.clip_track, sizeof(ED.clip_track), track_id); ED.clip_index = index; SetStatus(false, "Placed '%s' on track '%s'", ED.drag_block, track_id); }
                 else SetStatus(true, "%s", Error_Get());
                 break;
@@ -4896,11 +5297,164 @@ static void DrawTimeline(Rectangle area)
     case EDrag_Clip:            // DrawTrackLanes; a timeline that lost its tracks ends the drag
         if (!layered) ED.drag = EDrag_None;
         break;
+    case EDrag_Playhead:        // Handled above, before drawing
+    case EDrag_ClipFadeIn:      // Track clips: handled by DrawTrackLanes
+    case EDrag_ClipFadeOut:
+    case EDrag_ClipTrimStart:
+    case EDrag_ClipTrimEnd:
     case EDrag_None:
         break;
     }
+    if (ED.drag != EDrag_None) DrawDragLabel();
 }
 // < TIMELINE PANEL
+
+// > COMPOSITOR KEYS
+// WASD edit the selected clip, Q/E/K move the playhead (README: compositor keys). Each edit is
+// one engine call, saved at once; a refused one changes nothing and says why.
+
+// Start and length of the selected clip (track clip or main entry). False: nothing selected
+// (the editing keys then do nothing).
+static bool SelectedClipRange(Timeline *timeline, int64_t *out_start, int64_t *out_length)
+{
+    Timeline_Clip *clip = SelectedTrackClip(timeline, NULL);
+    if (clip != NULL) {
+        *out_start  = clip->start_ms;
+        *out_length = Timeline_ClipEnd(&ED.project, clip) - clip->start_ms;
+        return true;
+    }
+    if (timeline == NULL || ED.selected_entry < 0 || ED.selected_entry >= timeline->entry_count) return false;
+    Block *block = Block_Find(&ED.project, timeline->entries[ED.selected_entry]);
+    *out_start  = Timeline_EntryStart(&ED.project, timeline, ED.selected_entry);
+    *out_length = block != NULL ? Block_Duration(block) : 0;
+    return true;
+}
+
+// The selected clip of a track other than main, or NULL with the reason in the status bar.
+static Timeline_Clip *TrackClipToEdit(Timeline *timeline, int *out_track)
+{
+    Timeline_Clip *clip = SelectedTrackClip(timeline, out_track);
+    if (clip != NULL) return clip;
+    if (timeline != NULL && ED.selected_entry >= 0) SetStatus(true, "Main track clips follow each other: drag one to reorder it (A/D/W/S move clips of the other tracks)");
+    return NULL;        // Nothing selected: the key does nothing
+}
+
+// A/D: one frame of the export fps earlier/later (from between frames: to the neighbour frame
+// line), `ten` frames with Shift, one ms with Ctrl.
+static void NudgeSelectedClip(int direction, bool one_ms, bool ten)
+{
+    Timeline *timeline = CurrentTimeline();
+    int track = -1;
+    Timeline_Clip *clip = TrackClipToEdit(timeline, &track);
+    if (clip == NULL) return;
+    int64_t from = clip->start_ms;
+    int64_t to = one_ms ? from + direction : Snap_GridStep(from, Snap_FrameMs(timeline), direction * (ten ? 10 : 1));
+    if (to == from || to < 0) { SetStatus(true, "Not moved: the clip is at the start of the timeline"); return; }
+    char track_id[ID_LEN], at[48];
+    Util_CopyString(track_id, sizeof(track_id), timeline->tracks[track].id);
+    if (!Timeline_MoveClip(&ED.project, timeline, track_id, ED.clip_index, to)) { SetStatus(true, "Not moved: %s", Error_Get()); return; }
+    AfterEdit();
+    int index = Timeline_TrackClipAt(&ED.project, timeline, track, to);
+    if (index >= 0) ED.clip_index = index;
+    FormatPosition(at, sizeof(at), to);
+    SetStatus(false, "Moved the clip to %s (%+lld ms)", at, (long long)(to - from));
+}
+
+// W/S: the selected clip to the track above/below at the same time. The main track is a
+// sequence that takes no free clips: it is skipped.
+static void MoveSelectedClipToTrack(int direction)
+{
+    Timeline *timeline = CurrentTimeline();
+    int track = -1;
+    Timeline_Clip *clip = TrackClipToEdit(timeline, &track);
+    if (clip == NULL) return;
+    int target = track + direction;
+    if (target == Timeline_MainTrack(timeline)) target += direction;
+    if (target < 0 || target >= timeline->track_count) { SetStatus(true, "Not moved: no track %s", direction < 0 ? "above" : "below"); return; }
+    char from[ID_LEN], to[ID_LEN];
+    Util_CopyString(from, sizeof(from), timeline->tracks[track].id);
+    Util_CopyString(to, sizeof(to), timeline->tracks[target].id);
+    int index = Timeline_MoveClipToTrack(&ED.project, timeline, from, ED.clip_index, to, clip->start_ms);
+    if (index < 0) { SetStatus(true, "Not moved: %s", Error_Get()); return; }
+    AfterEdit();
+    Util_CopyString(ED.clip_track, sizeof(ED.clip_track), to);
+    ED.clip_index = index;
+    SetStatus(false, "Moved the clip to track '%s'", to);
+}
+
+// Q/E: the playhead to the previous/next clip edge of any track.
+static void PlayheadToEdge(int direction)
+{
+    Timeline *timeline = CurrentTimeline();
+    if (timeline == NULL) return;
+    Snap_Targets edges = { 0 };
+    Snap_AddTimelineEdges(&edges, &ED.project, timeline, -1, -1);
+    Snap_Add(&edges, 0);
+    int64_t at = 0;
+    bool found = direction < 0 ? Snap_Previous(&edges, ED.playhead_ms, &at) : Snap_Next(&edges, ED.playhead_ms, &at);
+    Snap_Free(&edges);
+    if (!found) { SetStatus(false, "No clip edge %s the playhead", direction < 0 ? "before" : "after"); return; }
+    SeekTimeline(at);
+    RevealTime(at);
+}
+
+// K: the playhead to the selected clip's start.
+static void PlayheadToClipStart(void)
+{
+    int64_t start = 0, length = 0;
+    if (!SelectedClipRange(CurrentTimeline(), &start, &length)) return;
+    SeekTimeline(start);
+    RevealTime(start);
+}
+
+// Alt+[ / Alt+]: the selected clip's start/end to the playhead (its sound stays in place).
+static void TrimSelectedToPlayhead(bool start_edge)
+{
+    Timeline *timeline = CurrentTimeline();
+    int64_t start = 0, length = 0;
+    if (!SelectedClipRange(timeline, &start, &length)) return;
+    int64_t offset = ED.playhead_ms - start;
+    if (offset <= 0 || offset >= length) { SetStatus(true, "Trim: put the playhead inside the selected clip"); return; }
+    int track = -1;
+    Timeline_Clip *clip = SelectedTrackClip(timeline, &track);
+    Block *block = Block_Find(&ED.project, clip != NULL ? clip->block : timeline->entries[ED.selected_entry]);
+    if (block == NULL) { SetStatus(true, "Trim: the clip's block is missing"); return; }
+    int64_t src_start = start_edge ? block->start_ms + offset : block->start_ms;
+    int64_t src_end   = start_edge ? block->end_ms : block->start_ms + offset;
+    bool ok;
+    if (clip != NULL) {
+        char track_id[ID_LEN];
+        Util_CopyString(track_id, sizeof(track_id), timeline->tracks[track].id);
+        ok = Timeline_TrimClip(&ED.project, timeline, track_id, ED.clip_index, src_start, src_end);
+    } else {
+        ok = Timeline_TrimEntry(&ED.project, timeline, ED.selected_entry, src_start, src_end);
+    }
+    if (!ok) { SetStatus(true, "Trim: %s", Error_Get()); return; }
+    AfterEdit();
+    SetStatus(false, "Trimmed the clip's %s to the playhead (%.3f s of the source)", start_edge ? "start" : "end", (double)(src_end - src_start) / 1000.0);
+}
+
+// Z: the selected clip fills the compositor (5% margin each side).
+static void ZoomToClip(void)
+{
+    int64_t start = 0, length = 0;
+    Rectangle area = ED.timeline_area;
+    if (!SelectedClipRange(CurrentTimeline(), &start, &length) || area.width <= 0) return;
+    ED.px_per_ms = ClampFloat(area.width * 0.9f / (float)(length > 1 ? length : 1), EDITOR_MIN_PX_PER_MS, EDITOR_MAX_PX_PER_MS);
+    ED.scroll_ms = (double)start - area.width * 0.05 / ED.px_per_ms;
+    if (ED.scroll_ms < 0) ED.scroll_ms = 0;
+}
+
+// Esc: the drag in progress ends without changing anything (the playhead goes back).
+static void CancelDrag(void)
+{
+    if (ED.drag == EDrag_None) return;
+    if (ED.drag == EDrag_Playhead) SeekTimeline(ED.drag_origin_ms);
+    ED.drag          = EDrag_None;
+    ED.drag_delta_ms = 0;
+    SetStatus(false, "Cancelled: nothing changed");
+}
+// < COMPOSITOR KEYS
 
 // > WORKSPACE PANEL
 static void WorkspaceTab_General(void)
@@ -5411,8 +5965,8 @@ static void DrawStatusBar(Rectangle bar)
     Timeline *timeline = CurrentTimeline();
     char right[128] = "";
     if (timeline != NULL) {
-        char position[32], duration[32];
-        FormatShort(position, sizeof(position), ED.playhead_ms);
+        char position[48], duration[32];
+        FormatPosition(position, sizeof(position), ED.playhead_ms);
         FormatShort(duration, sizeof(duration), Timeline_Duration(&ED.project, timeline));
         snprintf(right, sizeof(right), "%s / %s", position, duration);
     }
@@ -5431,7 +5985,13 @@ static void DrawStatusBar(Rectangle bar)
         status_end = progress.x - 10;
     }
     BeginScissorModeRect((Rectangle){ bar.x, bar.y, status_end - bar.x, bar.height });
-    Label(ED.status, (Vector2){ bar.x + 6, bar.y }, ED.status_error ? (Color){ 255, 120, 110, 255 } : colors.tx_color_0, 0.8f);
+    if (IsEditDrag(ED.drag)) {
+        const char *hint = !ED.ws.snap ? "Snap off (N)  |  Esc: cancel" : NoSnapHeld() ? "Alt held: no snap for this drag  |  Esc: cancel" :
+                           "Snap on (N): hold Alt (or Shift) for no snap  |  Esc: cancel";
+        Label(hint, (Vector2){ bar.x + 6, bar.y }, GOLD, 0.8f);
+    } else {
+        Label(ED.status, (Vector2){ bar.x + 6, bar.y }, ED.status_error ? (Color){ 255, 120, 110, 255 } : colors.tx_color_0, 0.8f);
+    }
     EndScissorMode();
 }
 // < STATUS BAR
@@ -5686,9 +6246,11 @@ static void HandleDroppedFiles(void)
 
 static void HandleShortcuts(void)
 {
+    if (ED.drag != EDrag_None && IsKeyPressed(KEY_ESCAPE)) { CancelDrag(); return; }
     if (ED.prompt != EPrompt_None || ED.moves_open || InputFocused() || !ED.has_project) return;
     bool ctrl  = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
     bool shift = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
+    bool alt   = IsKeyDown(KEY_LEFT_ALT) || IsKeyDown(KEY_RIGHT_ALT);
     // Transport keys act on the active player (the last focused player window, marked "*").
     if (ED.ws.minimal) {
         if (IsKeyPressed(KEY_SPACE)) Music_Toggle();
@@ -5717,16 +6279,31 @@ static void HandleShortcuts(void)
         if (!ctrl && IsKeyPressed(KEY_R)) PlayerWin_ToggleRepeat(win);
         if (!ctrl && IsKeyPressed(KEY_M)) { state->player.muted = !state->player.muted; Player_SetMuted(player, state->player.muted); MarkWorkspaceDirty(); }
         if (ctrl && IsKeyPressed(KEY_C))  PlayerWin_CopyFrameInfo(win);
-        if (IsKeyPressed(KEY_LEFT_BRACKET))  PlayerWin_SetSpeed(win, &state->player, 0.5);
-        if (IsKeyPressed(KEY_RIGHT_BRACKET)) PlayerWin_SetSpeed(win, &state->player, 2.0);
+        if (!alt && IsKeyPressed(KEY_LEFT_BRACKET))  PlayerWin_SetSpeed(win, &state->player, 0.5);
+        if (!alt && IsKeyPressed(KEY_RIGHT_BRACKET)) PlayerWin_SetSpeed(win, &state->player, 2.0);
         if (IsKeyPressed(KEY_ZERO)) { View_Reset(&state->player.view); MarkWorkspaceDirty(); }
     }
     if (ctrl && IsKeyPressed(KEY_N)) ED.action = EAction_NewPlayer;
     if (IsKeyPressed(KEY_B))      ED.action = EAction_AddBlock;
-    if (IsKeyPressed(KEY_S))      ED.action = EAction_Split;
     if (IsKeyPressed(KEY_DELETE) || IsKeyPressed(KEY_BACKSPACE)) ED.action = EAction_RemoveEntry;
-    if (ctrl && IsKeyPressed(KEY_D)) ED.action = EAction_DuplicateEntry;
     if (ctrl && IsKeyPressed(KEY_E)) ED.action = EAction_Export;
+    // Compositor (docs in the README): WASD edit the selected clip, Q/E/K move the playhead.
+    if (!ctrl && IsKeyPressed(KEY_X))  ED.action = EAction_Split;
+    if (ctrl && IsKeyPressed(KEY_J))   ED.action = EAction_DuplicateEntry;
+    if (IsKeyPressed(KEY_A) || IsKeyPressedRepeat(KEY_A)) NudgeSelectedClip(-1, ctrl, shift);
+    if (IsKeyPressed(KEY_D) || IsKeyPressedRepeat(KEY_D)) NudgeSelectedClip(+1, ctrl, shift);
+    if (!ctrl && IsKeyPressed(KEY_W))  MoveSelectedClipToTrack(-1);
+    if (!ctrl && IsKeyPressed(KEY_S))  MoveSelectedClipToTrack(+1);
+    if (!ctrl && IsKeyPressed(KEY_Q))  PlayheadToEdge(-1);
+    if (!ctrl && IsKeyPressed(KEY_E))  PlayheadToEdge(+1);
+    if (!ctrl && IsKeyPressed(KEY_K))  PlayheadToClipStart();
+    if (alt && IsKeyPressed(KEY_LEFT_BRACKET))  TrimSelectedToPlayhead(true);
+    if (alt && IsKeyPressed(KEY_RIGHT_BRACKET)) TrimSelectedToPlayhead(false);
+    if (!ctrl && IsKeyPressed(KEY_F))  ED.action = EAction_ZoomFit;
+    if (!ctrl && IsKeyPressed(KEY_Z))  ED.action = EAction_ZoomClip;
+    if (!ctrl && IsKeyPressed(KEY_N))  ED.action = EAction_ToggleSnap;
+    if (!ctrl && IsKeyPressed(KEY_G))  ED.action = EAction_CycleGrid;
+    if (!ctrl && IsKeyPressed(KEY_T))  ED.action = EAction_ToggleRuler;
     if (ctrl && IsKeyPressed(KEY_I)) ED.action = EAction_Import;
     if (IsKeyPressed(KEY_F5))     ED.action = EAction_Reload;
     if (IsKeyPressed(KEY_EQUAL) || IsKeyPressed(KEY_KP_ADD))      ED.action = EAction_ZoomIn;
@@ -6178,6 +6755,107 @@ static void Acc_Update(void)
 }
 // < ACCEPTANCE
 
+// > COMPOSITOR AUTOTEST
+// make test-gui, after the Audacity import: on its compositor (music, voice and bell tracks;
+// bell clips 2..4 s and 4..6 s, voice 0..2 s and 9..11 s, music 1.5..6 s) the edits the mouse
+// and keys make, through the same functions. Returns true when done.
+static void Auto_Check(bool ok, const char *what)
+{
+    printf("%s gui %s (%s)\n", ok ? "ok  " : "FAIL", what, ED.status);
+    fflush(stdout);
+}
+
+static int64_t Auto_ClipStart(const char *track_id, int index)
+{
+    Timeline *timeline = CurrentTimeline();
+    int track = timeline != NULL ? Timeline_FindTrack(timeline, track_id) : -1;
+    if (track < 0 || index < 0 || index >= timeline->tracks[track].clip_count) return -1;
+    return timeline->tracks[track].clips[index].start_ms;
+}
+
+static bool Autotest_Compositor(int step)
+{
+    Timeline *timeline = CurrentTimeline();
+    Rectangle lanes = ED.lanes_area;
+    int bell  = timeline != NULL ? Timeline_FindTrack(timeline, "bell") : -1;
+    int voice = timeline != NULL ? Timeline_FindTrack(timeline, "voice") : -1;
+    if (bell < 0 || voice < 0 || lanes.width <= 0) {
+        printf("FAIL gui compositor checks: no session compositor on screen (timeline '%s', tracks %d/%d, lanes %.0f px, window %s)\n",
+               timeline != NULL ? timeline->id : "", bell, voice, (double)lanes.width, Win_OfType(EWs_Timeline) != NULL ? "open" : "closed");
+        return true;
+    }
+    static int64_t playhead;
+    if (step == 0) {
+        Editor_Win *player = TimelineWindowPlayer(false);
+        if (player != NULL) Player_Pause(player->player);
+        ED.ws.snap = true;
+        ED.ws.grid = EWs_Grid_Off;
+        ED.ws.ruler_frames = false;
+        SeekTimeline(1234);
+    }
+    if (step == 10) {
+        // A press on a clip selects it; the playhead stays.
+        playhead = ED.playhead_ms;
+        Rectangle lane = LaneRect(lanes, timeline->track_count, bell);
+        Vector2 at = { TimeToX(lanes, timeline->tracks[bell].clips[0].start_ms + 500), lane.y + lane.height * 0.6f };
+        PressTrackClip(timeline, bell, 0, at, lanes, EDrag_ClipPending);
+    }
+    if (step == 12) {
+        Auto_Check(ED.playhead_ms == playhead && playhead == 1234 && strcmp(ED.clip_track, "bell") == 0 && ED.clip_index == 0,
+                   "selecting a clip does not move the playhead");
+        // A playhead drag on the ruler follows the mouse; Esc puts it back.
+        ED.drag           = EDrag_Playhead;
+        ED.drag_origin_ms = ED.playhead_ms;
+    }
+    if (step == 14) CancelDrag();
+    if (step == 20) {
+        Auto_Check(ED.drag == EDrag_None && ED.playhead_ms == playhead, "Esc cancels a drag: the playhead goes back");
+        // Bell's second clip (2 s) dragged onto the voice lane with its end 3 ms after voice's
+        // clip at 9 s: it snaps there (start 7 s), with a guide at 9 s.
+        Util_CopyString(ED.clip_track, sizeof(ED.clip_track), "bell");
+        ED.clip_index   = 1;
+        ED.clip_grab_ms = 0;
+        ED.drag         = EDrag_Clip;
+        BuildSnapTargets(timeline);
+        Rectangle lane = LaneRect(lanes, timeline->track_count, voice);
+        Vector2 at = { TimeToX(lanes, 7003), lane.y + lane.height * 0.5f };
+        ED.ws.snap = false;
+        Placement exact = PlaceOnLane(timeline, lanes, at, 0, 2000, bell, 1);
+        ED.ws.snap = true;
+        ED.guide_ms = -1;
+        Placement place = PlaceOnLane(timeline, lanes, at, 0, 2000, bell, 1);
+        ED.drag = EDrag_None;
+        // Exact to the mouse: within the time one pixel stands for.
+        Auto_Check(llabs(exact.start_ms - 7003) <= (int64_t)(1.0f / ED.px_per_ms) + 1, "without snap a move is exact to the mouse");
+        bool snapped = place.start_ms == 7000 && place.lane == voice && place.fits && ED.guide_ms == 9000;
+        bool moved = snapped && ApplyClipMove(timeline, bell, &place) && Auto_ClipStart("voice", 1) == 7000 && strcmp(ED.clip_track, "voice") == 0;
+        Auto_Check(snapped && moved, "a snapped move lands exactly on another clip's edge (guide shown)");
+    }
+    if (step == 22) {
+        // D is refused: the clip touches voice's clip at 9 s. A: one frame earlier (30 fps:
+        // 7000 -> 6967); Ctrl+D: one ms later.
+        NudgeSelectedClip(+1, false, false);
+        bool refused = Auto_ClipStart("voice", ED.clip_index) == 7000 && ED.status_error;
+        NudgeSelectedClip(-1, false, false);
+        bool frame = Auto_ClipStart("voice", ED.clip_index) == 6967;
+        NudgeSelectedClip(+1, true, false);
+        Auto_Check(refused && frame && Auto_ClipStart("voice", ED.clip_index) == 6968, "A moves the clip one frame, Ctrl+D one ms, an overlap is refused");
+        // W: to the track above (music), S: back.
+        MoveSelectedClipToTrack(-1);
+        bool up = strcmp(ED.clip_track, "music") == 0 && Auto_ClipStart("music", ED.clip_index) == 6968;
+        MoveSelectedClipToTrack(+1);
+        Auto_Check(up && strcmp(ED.clip_track, "voice") == 0 && Auto_ClipStart("voice", ED.clip_index) == 6968, "W/S move the clip to the track above / below");
+        // Q/E: the playhead to the clip edges around it (from 1.234 s: next 1.5 s, previous 0).
+        PlayheadToEdge(+1);
+        bool next = ED.playhead_ms == 1500;
+        PlayheadToEdge(-1);
+        Auto_Check(next && ED.playhead_ms == 0, "E / Q move the playhead to the next / previous clip edge");
+        return true;
+    }
+    return false;
+}
+// < COMPOSITOR AUTOTEST
+
 // > SETUP
 // Broky loads its icons/fonts from "art/broky/..." relative to the working directory.
 // Load them from lib/broky, then return to the user's directory (project paths stay valid).
@@ -6280,7 +6958,15 @@ int Editor_Run(const char *project_dir)
     // VIDEO_GUI_SHOT=shot.png (developer aid): select the first clip of a layered track, take a
     // screenshot of the window after a few seconds (waveforms are built meanwhile), quit.
     const char *shot_path = getenv("VIDEO_GUI_SHOT");
+    // VIDEO_GUI_SHOT_DRAG=TRACK,INDEX,TO_TRACK,MS (with VIDEO_GUI_SHOT): that clip is shot
+    // mid-drag, held by its start at time MS over lane TO_TRACK (the pointer is warped there).
+    const char *shot_drag = getenv("VIDEO_GUI_SHOT_DRAG");
+    char drag_track[ID_LEN] = "", drag_to[ID_LEN] = "";
+    int drag_index = 0;
+    long long drag_ms = 0;
+    bool shot_drags = shot_drag != NULL && sscanf(shot_drag, "%63[^,],%d,%63[^,],%lld", drag_track, &drag_index, drag_to, &drag_ms) == 4;
     int import_phase = 0, import_frame = 0;     // Autotest: imports with Copy into project
+    int compositor_step = -1;                   // Autotest: compositor checks after the imports
 
     while (!ED.quit && !WindowShouldClose()) {
         frame_number++;
@@ -6292,6 +6978,18 @@ int Editor_Run(const char *project_dir)
                 ED.clip_index = 0;
                 ED.inspector  = EInspector_Timeline;
                 break;
+            }
+            int to_lane = shot_drags && timeline != NULL ? Timeline_FindTrack(timeline, drag_to) : -1;
+            if (frame_number >= 200 && to_lane >= 0) {
+                Rectangle lane = LaneRect(ED.lanes_area, timeline->track_count, to_lane);
+                SetMousePosition((int)TimeToX(ED.lanes_area, drag_ms), (int)(lane.y + lane.height * 0.5f));
+                if (frame_number == 200) {
+                    Util_CopyString(ED.clip_track, sizeof(ED.clip_track), drag_track);
+                    ED.clip_index   = drag_index;
+                    ED.clip_grab_ms = 0;
+                    ED.drag         = EDrag_Clip;
+                    ED.drag_moved   = true;
+                }
             }
             if (frame_number == 300) {
                 Image shot = LoadImageFromScreen();
@@ -6425,7 +7123,12 @@ int Editor_Run(const char *project_dir)
                           music != NULL && strcmp(music->path, expected) == 0 && Util_FileExists(expected);
                 printf("%s gui an Audacity session imports as a compositor, its files copied (%s)\n", ok ? "ok  " : "FAIL", ED.status);
                 fflush(stdout);
-                ED.quit = true;
+                import_phase = 5;
+                compositor_step = -10;                  // A few frames to draw the new compositor
+            }
+            if (import_phase == 5) {
+                if (compositor_step >= 0 && Autotest_Compositor(compositor_step)) ED.quit = true;
+                compositor_step++;
             }
         }
         HandleDroppedFiles();

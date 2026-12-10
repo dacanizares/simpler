@@ -1,7 +1,6 @@
-# Task (pending): compositor editing UX
+# Task (done): compositor editing UX
 
-Status: **pending**, not started. For the next agent. Read `AGENTS.md` first (rules, style, Broky,
-commit and push after `make test`). Update `PROGRESS.md` as you go and mark this file done at the end.
+Status: **done** (2026-12-10). See "Outcome" at the end for the decisions and what was dropped.
 
 ## Goal
 
@@ -64,78 +63,78 @@ toolbar button labels/tooltips (`Split clip (X)`, `Dup. clip (Ctrl+J)`).
 
 ### 1. The playhead only moves when asked
 
-- [ ] Pressing, selecting, dragging or trimming a clip (main or track) **never** moves the
+- [x] Pressing, selecting, dragging or trimming a clip (main or track) **never** moves the
       playhead. Today `DrawTrackLanes` and `DrawTimeline` call `SeekTimeline` on press: remove that.
-- [ ] With the mouse, the playhead moves **only** by clicking or dragging the **ruler** (the strip
+- [x] With the mouse, the playhead moves **only** by clicking or dragging the **ruler** (the strip
       with the times). A click anywhere in the lanes — on a clip or on an empty part — never moves
       it; an empty part only clears the selection. Today `DrawTrackLanes` (empty lane) and
       `DrawTimeline` (empty part of the main track) seek on click: remove that too.
-- [ ] The ruler is easy to hit and clearly the place for it: taller than today's 18 px (about
+- [x] The ruler is easy to hit and clearly the place for it: taller than today's 18 px (about
       26 px scaled), its own background, highlighted under the mouse, and the playhead's red
       triangle sits in it. (The user marked exactly this strip — the one with `6:00`, `6:05` —
       as the only place where the mouse moves the red playhead line.)
-- [ ] Besides the ruler, only explicit commands move it: playback, the player's keys, `Q`/`E`/`K`
+- [x] Besides the ruler, only explicit commands move it: playback, the player's keys, `Q`/`E`/`K`
       and their double-click equivalent. Document this in the README.
-- [ ] `K` (and double click on a clip) puts the playhead at the clip start; `Q`/`E` jump to the
+- [x] `K` (and double click on a clip) puts the playhead at the clip start; `Q`/`E` jump to the
       previous/next clip edge (see Keys).
 
 ### 2. Zoom that feels real
 
-- [ ] Ctrl+wheel zooms around the mouse (keep); plain wheel scrolls in time (keep); Shift+wheel
+- [x] Ctrl+wheel zooms around the mouse (keep); plain wheel scrolls in time (keep); Shift+wheel
       scrolls faster or vertically through lanes if they overflow (choose one, document it).
-- [ ] Zoom range from the whole timeline down to **single frames** (and for audio, ~1 ms per few
+- [x] Zoom range from the whole timeline down to **single frames** (and for audio, ~1 ms per few
       pixels). Check `ED.px_per_ms` limits; nothing breaks at the extremes (no float overflow,
       waveform still drawn, labels readable).
-- [ ] Keys: `+`/`-` zoom around the **playhead** (not the centre) when the playhead is visible;
+- [x] Keys: `+`/`-` zoom around the **playhead** (not the centre) when the playhead is visible;
       `Fit` (`F` or button) shows everything; `Z` zooms to the selected clip.
-- [ ] Zoom level shown in the toolbar (e.g. `1 px = 40 ms` or `25 px/frame`).
+- [x] Zoom level shown in the toolbar (e.g. `1 px = 40 ms` or `25 px/frame`).
 
 ### 3. Snap, with a visible on/off
 
-- [ ] A **Snap** toggle in the compositor toolbar (on by default), key `N` (see Keys).
-- [ ] Holding **Alt** while dragging disables snap for that drag only. Write it on the toolbar
+- [x] A **Snap** toggle in the compositor toolbar (on by default), key `N` (see Keys).
+- [x] Holding **Alt** while dragging disables snap for that drag only. Write it on the toolbar
       tooltip / status bar while dragging.
-- [ ] Snap targets, within ~8 px on screen (scaled with `Scale()`):
+- [x] Snap targets, within ~8 px on screen (scaled with `Scale()`):
       the playhead, A/B marks, every clip start and end on **all** tracks (main included), the
       timeline start, and — at frame zoom — frame boundaries of the export fps.
-- [ ] Snaps apply to: moving a clip (its start **or** its end, whichever is nearer a target),
+- [x] Snaps apply to: moving a clip (its start **or** its end, whichever is nearer a target),
       trimming either edge, fade handles (to clip-relative targets: the other track's edges under
       it), dragging the playhead on the ruler (optional, to clip edges).
-- [ ] When snap is off, positions are exact to the mouse, rounded to whole ms (or whole frames when
+- [x] When snap is off, positions are exact to the mouse, rounded to whole ms (or whole frames when
       a "Frames" toggle is on — see 4).
-- [ ] Settings saved in the workspace (`[workspace]` keys, documented in `docs/workspace-format.md`).
+- [x] Settings saved in the workspace (`[workspace]` keys, documented in `docs/workspace-format.md`).
 
 ### 4. See exactly where things go
 
-- [ ] While moving or trimming, a label next to the cursor shows the **target** start (and end, and
+- [x] While moving or trimming, a label next to the cursor shows the **target** start (and end, and
       length for trims) as `mm:ss.mmm` **and** frame number at the export fps, e.g.
       `01:23.480  f 2504  (len 4.200 s)`. Show the delta from where it started (`+0.320 s`).
-- [ ] The ghost of the moved clip is drawn where it will land (exists for track clips; do the same
+- [x] The ghost of the moved clip is drawn where it will land (exists for track clips; do the same
       for main entries and for drops from the library).
-- [ ] When the target is refused (overlap, outside media), the ghost turns red and the label says
+- [x] When the target is refused (overlap, outside media), the ghost turns red and the label says
       why; releasing there changes nothing (today the engine refuses; make it visible before release).
-- [ ] Ruler: optional **frames** display toggle (`Time | Frames`), ticks at frame boundaries when
+- [x] Ruler: optional **frames** display toggle (`Time | Frames`), ticks at frame boundaries when
       zoomed in enough; the playhead readout in the status bar shows both ms and frame.
-- [ ] The playhead position is always readable (status bar or ruler badge) in `mm:ss.mmm` and frame.
+- [x] The playhead position is always readable (status bar or ruler badge) in `mm:ss.mmm` and frame.
 
 ### 5. Alignment guides across tracks
 
-- [ ] While dragging (move, trim, fade, playhead), when the dragged edge is at the same time as an
+- [x] While dragging (move, trim, fade, playhead), when the dragged edge is at the same time as an
       edge of another clip (any track), draw a **vertical guide line** through all lanes at that
       time, highlight both edges, and, if snap is on, that is a snap.
-- [ ] Without dragging, hovering a clip edge shows faint guides where other clips line up exactly
+- [x] Without dragging, hovering a clip edge shows faint guides where other clips line up exactly
       (same ms). Keep it subtle.
-- [ ] Optional **grid**: with snap on and a "Grid" choice (off / 1 s / 0.5 s / 1 frame / beat at a
+- [x] Optional **grid**: with snap on and a "Grid" choice (off / 1 s / 0.5 s / 1 frame / beat at a
       BPM), draw faint grid lines and snap to them. Keep it simple: one dropdown or cycle button.
 
 ### 6. Small things that make it feel solid
 
-- [ ] Every drag can be cancelled with `Esc` (back to where it was, nothing saved).
-- [ ] WASD edits the selected clip as in the Keys table (A/D nudge, W/S change track); each
+- [x] Every drag can be cancelled with `Esc` (back to where it was, nothing saved).
+- [x] WASD edits the selected clip as in the Keys table (A/D nudge, W/S change track); each
       press is one engine call (saved), refused moves reported. Arrows stay player keys.
-- [ ] Clicking a clip selects it without moving anything even if the mouse shakes by a pixel
+- [x] Clicking a clip selects it without moving anything even if the mouse shakes by a pixel
       (keep `EDITOR_DRAG_THRESHOLD`, apply it to trims and fades too).
-- [ ] The cursor shows what a press will do (move / trim / fade) — partly done.
+- [x] The cursor shows what a press will do (move / trim / fade) — partly done.
 
 ## Constraints
 
@@ -159,3 +158,28 @@ toolbar button labels/tooltips (`Split clip (X)`, `Dup. clip (Ctrl+J)`).
 - `make test` and `make test-gui` pass; screenshots (`VIDEO_GUI_SHOT=...`, see
   `docs/testing.md`) of a drag with guides and the position label are checked by eye.
 - `PROGRESS.md` has a section for this work, and this file says **done**.
+
+## Outcome
+
+- Snapping is engine-side and pure (`src/snap.c`: targets, `Snap_Find`, grid/frame arithmetic
+  for fractional fps), unit tested in `tst/test_engine.c`. The GUI's `// > SNAP` section builds the
+  targets every frame (O(clips)) and applies them. `Timeline_ClipFitsAt` lets the ghost turn red
+  before the release; `Timeline_MoveClipToTrack` moves a clip to another track in one save (also
+  `video timeline clip ID move TRACK N START TO_TRACK`).
+- Decisions: `Shift`+wheel scrolls five times faster (lanes do not scroll vertically). `Shift`
+  also disables snap during a drag, like `Alt` (for desktops that take Alt+drag). `W`/`S` skip
+  the main track (a sequence takes no free clips, as when dragging). `A`/`D`/`W`/`S` on a main
+  track entry are refused with the reason: entries follow each other, they are reordered by
+  dragging. Fade handles snap to every target (other tracks' edges included). Zoom range 1 px =
+  50 s .. 10 px per ms. A/D step to frame lines (from between two lines, the first press goes to
+  the neighbour line), so clips stay frame-exact.
+- Dropped: the "beat at a BPM" grid (kept simple: off / 1 s / 0.5 s / frame). Cursor shapes:
+  Broky has only default, text and resize cursors, so trims and fades show resize and a move
+  keeps the default one; the label and ghost show what the drag does.
+- Tests: `make test-gui` checks the playhead, Esc, exact and snapped moves (with the guide),
+  A/Ctrl+D, W/S and Q/E on the imported Audacity session through the same functions the mouse
+  and keys call (raylib cannot inject mouse presses). Screenshots with `VIDEO_GUI_SHOT_DRAG`
+  (docs/testing.md) of a snapped move (gold ghost, guide, label) and a refused one (red ghost,
+  reason) were checked by eye.
+- Also fixed: after a background Audacity import the editor reloads the project; before, a
+  reload during the import could leave the new compositor without its tracks.

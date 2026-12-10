@@ -75,8 +75,8 @@ video gui my-video
 | 2 Blocks  |   picture, A/B, New block     | 1 Media / 2 Block /|
 |           |   transport, volume, speed    | 3 Compositor       |
 +-----------+-------------------------------+--------------------+
-| 3 Compositor - main: Split clip  Remove clip  Dup. clip  Zoom   |
-| ruler / clips / playhead / A-B of its player                    |
+| 3 Compositor: Split  Remove  Dup.  Zoom  Fit  Snap  Grid  Ruler |
+| ruler (moves the playhead) / lanes with clips / guides          |
 +----------------------------------------------------------------+
 | status                                              position    |
 +----------------------------------------------------------------+
@@ -142,12 +142,46 @@ next time ([docs/workspace.md](docs/workspace.md)).
 - **Assemble**: drag a block from the Blocks list into the compositor, or select it and press
   **Add to compositor**. Each use of a block is a clip. Drag clips to reorder; drag a clip's
   left/right edge to trim it.
-- **Edit clips**: click the ruler or a clip to move the playhead (it drives the compositor's
-  player); **Split clip** (`S`) cuts the clip under the playhead; **Remove clip** (`Del`) takes it
-  out of the compositor (the block stays); **Dup. clip** (`Ctrl+D`) duplicates it. The inspector edits names, ranges and export settings.
+- **Playhead**: with the mouse it moves **only** on the ruler (the strip with the times: click or
+  drag, it snaps to clip edges). Clicking, dragging or trimming a clip never moves it; clicking an
+  empty part of a lane only clears the selection. Besides the ruler: playback, the player's keys,
+  `Q`/`E`/`K` and a double click on the selected clip (its start). It drives the compositor's player.
+- **Edit clips**: **Split clip** (`X`) cuts the selected track clip (or the main clip under the
+  playhead) at the playhead; **Remove clip** (`Del`) takes it out of the compositor (the block
+  stays); **Dup. clip** (`Ctrl+J`) duplicates it. The inspector edits names, ranges and export settings.
+- **Precise editing**: while moving or trimming, a label next to the cursor shows where the clip
+  goes (`00:07.000 f 210 .. 00:09.000 f 270  len 2.000 s  (+3.000 s)`, frames at the export fps)
+  and a ghost shows where it lands; red ghost and the reason when it cannot go there (overlap,
+  main track), and releasing there changes nothing. `Esc` cancels any drag. **Snap** (toolbar or
+  `N`, on by default): within 8 px, edges go to clip edges of every track, the playhead, A/B, the
+  start, the grid and (zoomed in) frame lines; hold `Alt` (or `Shift`) for no snap in one drag. A
+  cyan **guide** crosses all lanes where the dragged edge lines up with another clip (faint when
+  hovering an edge that lines up). **Grid** (`G`): off, 1 s, 0.5 s, 1 frame. **Ruler** (`T`): time
+  or frames; in frames, positions without snap round to whole frames. The status bar shows the
+  playhead as `mm:ss.mmm f N`.
 - **Keys** (active player): `Space` play/pause, `←`/`→` one second back/forward (`Shift`: ten
   seconds), `↑`/`↓` next/previous frame, `Home`/`End`, `R` repeat, `M` mute, `[`/`]` speed,
   `0` reset view, `Ctrl+N` new player.
+- **Compositor keys** (not while typing in a field; the clip keys do nothing without a selected
+  clip). Each edit is saved at once; a refused one changes nothing and says why in the status bar.
+
+  | Key | Action |
+  |---|---|
+  | `A` / `D` | Selected clip one frame earlier / later (export fps); `Shift`: ten frames; `Ctrl`: one ms |
+  | `W` / `S` | Selected clip to the track above / below, same time (the main track is skipped) |
+  | `X` | Split at the playhead |
+  | `Del` / `Backspace` | Remove the selected clip |
+  | `Ctrl+J` | Repeat the selected clip right after itself |
+  | `Alt+[` / `Alt+]` | Trim the selected clip's start / end to the playhead |
+  | `Q` / `E` | Playhead to the previous / next clip edge (any track) |
+  | `K` | Playhead to the selected clip's start (or double click it) |
+  | `+` / `-` | Zoom around the playhead (the centre when it is out of view) |
+  | `F` / `Z` | Fit the whole compositor / zoom to the selected clip |
+  | `N` / `G` / `T` | Snap on/off, grid, ruler in time or frames |
+  | `Esc` | Cancel the drag in progress |
+
+  `A`/`D`/`W`/`S` act on clips of the tracks other than main; main track clips follow each other
+  (drag them to reorder).
 - **Docking**: drag a window onto the centre of a slot of its monitor's layout to dock it; a
   taken slot swaps. **Desktop mode** spans the editor over all used monitors.
 - **Tracks**: **+ Track** adds a track on top. Each track is a lane; the top one covers the ones
@@ -167,8 +201,10 @@ next time ([docs/workspace.md](docs/workspace.md)).
   imported files (Import media, dropped files, Audacity sessions) into the project's `media/`;
   OFF references them where they are.
 - **Export**: Export > Export (`Ctrl+E`); progress and Cancel are in the status bar.
-- **Zoom**: `Ctrl`+wheel or `+`/`-`; wheel scrolls; **Fit** shows the whole compositor. Zoom and
-  scroll are saved.
+- **Zoom**: `Ctrl`+wheel around the mouse, `+`/`-` around the playhead, from the whole compositor
+  down to 10 px per ms (a frame is hundreds of pixels); the toolbar shows the level (`1 px = 40 ms`
+  or `25 px/frame`). Wheel scrolls in time, `Shift`+wheel five times faster. **Fit** (`F`) shows
+  everything, `Z` the selected clip. Zoom, scroll, snap, grid and ruler are saved in the workspace.
 - `F5` reloads from disk; `F7`/`F8` change the GUI scale.
 - `video gui` without a directory opens the project in the current directory, or else the last
   opened one (stored in `~/.config/flat-video-editor/last_project`).
