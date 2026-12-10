@@ -816,41 +816,24 @@ static void UpdateTitle(Editor_Win *win)
     else snprintf(win->title, sizeof(win->title), "%s%s - %s %s", active ? "* " : "", win->id, SourceLabel(p->source_type), p->source);
 }
 
-// Stacking order: Broky's z_index holds window ids front (0) to back, zero-terminated.
+// Stacking order: Broky's z_index holds window ids front (0) to back (GUI_GetWindowZ).
 static int Win_ZCount(void)
 {
-    int count = 0;
-    while (count < GUI_MAX_OPEN_WINS && GUI_CTX.state->z_index[count] != 0) count++;
-    return count;
+    return GUI_CountWindows();
 }
 
-static int Win_ZPos(const Editor_Win *win)
-{
-    for (int z = 0; z < GUI_MAX_OPEN_WINS && GUI_CTX.state->z_index[z] != 0; z++) {
-        if (GUI_CTX.state->z_index[z] == win->win_id) return z;
-    }
-    return -1;
-}
-
-// Moves a window to position `pos` of the stacking order (0 = front). A player moved to the
-// front becomes the active player, as when it is clicked.
+// Moves a window to position `pos` of the stacking order (0 = front). A window moved to the
+// front is shown again if it was minimized (Broky's window menu), and a player there becomes
+// the active player, as when it is clicked.
 static void Win_SetZ(Editor_Win *win, int pos)
 {
-    int from = Win_ZPos(win);
-    int count = Win_ZCount();
-    if (from < 0 || count == 0) return;
-    if (pos < 0) pos = 0;
-    if (pos > count - 1) pos = count - 1;
-    if (pos == from) return;
-    int id = GUI_CTX.state->z_index[from];
-    if (pos < from) memmove(&GUI_CTX.state->z_index[pos + 1], &GUI_CTX.state->z_index[pos], (size_t)(from - pos) * sizeof(int));
-    else            memmove(&GUI_CTX.state->z_index[from], &GUI_CTX.state->z_index[from + 1], (size_t)(pos - from) * sizeof(int));
-    GUI_CTX.state->z_index[pos] = id;
-    // A pending "bring to front" of this window would undo a move towards the back.
-    if (pos > 0 && GUI_CTX.state->force_z_index == win->win_id) GUI_CTX.state->force_z_index = 0;
-    if (pos == 0) {
-        GUI_ForceZindex(win->win_id);
+    int from = GUI_GetWindowZ(win->win_id);
+    if (from < 0) return;
+    if (pos <= 0) {
+        GUI_RestoreWindow(win->win_id);
         if (win->type == EWs_Player) SetActivePlayer(win->id);
+    } else {
+        GUI_SetWindowZ(win->win_id, pos);
     }
     MarkWorkspaceDirty();
 }
@@ -1850,6 +1833,15 @@ static void UpdateWorkspace(void)
             ReleaseEditorWin(win);
             MarkWorkspaceDirty();
             continue;
+        }
+        // Broky's window menu and a double click on the title maximize a window over all the
+        // window limits. The editor maximizes over the window's monitor and saves it in the
+        // workspace: take Broky's maximize as the title bar's Max button.
+        if (window->maximized) {
+            window->maximized = false;
+            state->maximized  = !state->maximized;
+            ApplyWindowShape(win);
+            MarkWorkspaceDirty();
         }
         bool moving = GUI_CTX.temp->window_current_action == EGUI_WindowAction_Moving && GUI_CTX.state->z_index[0] == win->win_id;
         if (moving && !win->moving) {
@@ -3191,7 +3183,9 @@ static void Menu_Windows(void)
             if (win == NULL) continue;
             GUI_Opt item_opt = opt;
             if (z == 0) item_opt.colors = EGUI_ThemeColor_Green;
-            if (GUI_Button(GUI_MakeBoxEx(GUI_GridAt(-1, row++), item_opt), TextFormat("%d  %s", z + 1, win->title), NULL)) {
+            GUI_Window *window = GUI_GetWindow(win->win_id);
+            const char *minimized = window != NULL && window->minimized ? "  (minimized)" : "";
+            if (GUI_Button(GUI_MakeBoxEx(GUI_GridAt(-1, row++), item_opt), TextFormat("%d  %s%s", z + 1, win->title, minimized), NULL)) {
                 ED.action = EAction_RaiseWindow;
                 Util_CopyString(ED.action_arg, sizeof(ED.action_arg), win->id);
             }
@@ -7257,6 +7251,29 @@ int Editor_Run(const char *project_dir)
                 if (manager != NULL) Win_SetZ(manager, 0);
                 printf("%s gui Windows manager reorders windows (%d windows, manager %s)\n", to_front && to_back && manager != NULL ? "ok  " : "FAIL",
                        count, manager != NULL ? "open" : "missing");
+                fflush(stdout);
+            }
+            // Broky's window menu: its Maximize toggles the editor's Max (over the window's monitor),
+            // and a minimized window comes back to the front from the Windows menu.
+            Editor_Win *manager = Win_OfType(EWs_Manager);
+            if (frame_number == 132 && manager != NULL) GUI_MaximizeWindow(manager->win_id);
+            if (frame_number == 134 && manager != NULL) {
+                GUI_Window *window = GUI_GetWindow(manager->win_id);
+                Rectangle region   = WinRegion(Win_State(manager));
+                bool maximized     = Win_State(manager)->maximized && !window->maximized &&
+                                     window->shape.width == region.width && window->shape.height == region.height;
+                GUI_MaximizeWindow(manager->win_id);
+                printf("%s gui Broky's Maximize maximizes over the window's monitor\n", maximized ? "ok  " : "FAIL");
+                fflush(stdout);
+            }
+            if (frame_number == 136 && manager != NULL) {
+                bool restored  = !Win_State(manager)->maximized;
+                GUI_MinimizeWindow(manager->win_id);
+                bool minimized = GUI_GetWindow(manager->win_id)->minimized && GUI_GetWindowZ(manager->win_id) == Win_ZCount() - 1;
+                Win_SetZ(manager, 0);
+                bool shown     = !GUI_GetWindow(manager->win_id)->minimized && GUI_GetWindowZ(manager->win_id) == 0;
+                printf("%s gui Maximize again restores; a minimized window comes back to the front (%d %d %d)\n",
+                       restored && minimized && shown ? "ok  " : "FAIL", restored, minimized, shown);
                 fflush(stdout);
             }
             if (frame_number == 140) {

@@ -244,11 +244,16 @@ sessions (`.aup3`, float32 copies of every edit: 540 MB for a 12 min session) as
 - [x] `lib/broky` is a submodule of equilaterus/imKairos (was a vendored copy of
       Broky-s-Toolkit/gui 9728d83), pinned at the same commit; only its `art/broky` submodule is
       fetched, not its `3rd/raylib`.
-- [ ] Move the submodule to imKairos `main` (centered text in buttons and tabs, window lifecycle,
-      window bar and manager) and adapt the editor.
+- [x] Submodule at imKairos `main` 892253a (centered text in buttons and tabs, window lifecycle,
+      a window menu on each title's arrow: Minimize / Maximize, double click on the title).
+      Broky's Maximize (menu or double click) toggles the editor's own Max, over the window's
+      monitor and saved in the workspace; Broky's minimize is kept (not saved: windows open
+      shown) and the Windows menu marks a minimized window and brings it back.
+      GUI checks: Broky's Maximize, Maximize again, minimize and back.
 - [ ] One font: Broky's default Unifont everywhere (drop `EGUI_Font_GUI` / ShareTech), few sizes.
-- [ ] Window z-order through Broky's lifecycle API (`GUI_SetWindowZ`, `GUI_RaiseWindow`,
-      `GUI_CountWindows`), not by editing `z_index`.
+- [x] Window z-order through Broky's lifecycle API (`GUI_SetWindowZ`, `GUI_RestoreWindow`,
+      `GUI_CountWindows`, `GUI_GetWindowZ`), not by editing `z_index` (loading a workspace still
+      writes the whole saved order at once).
 
 ## Possible follow-ups
 
