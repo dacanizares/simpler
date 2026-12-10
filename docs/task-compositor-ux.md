@@ -28,6 +28,38 @@ All in `src/gui.c` (the engine is already enough; do not change file formats unl
 | Playhead | `SeekTimeline`, `EDrag_Playhead` | Ruler drag scrubs; any press in a lane seeks |
 | Clip edits (engine) | `Timeline_MoveClip`, `Timeline_TrimClip`, `Timeline_SplitClip`, `Timeline_SetClipEnvelope`, `Timeline_TrimEntry`, `Timeline_Move` | Overlaps are refused by the engine with an error in the status bar |
 
+## Keys (decided with the user)
+
+WASD edits the selected clip, Q/E move the playhead. Playback keys of the active player stay as
+they are (Space, arrows, Home/End, I/O, R, M, `[`/`]`, 0). Editing keys act only when the
+compositor has a selected clip and **no text field has focus**; otherwise they do nothing.
+
+| Key | Action | Today |
+|---|---|---|
+| `A` / `D` | Move the selected clip one frame earlier / later (export fps) | new |
+| `Shift+A` / `Shift+D` | Ten frames | new |
+| `Ctrl+A` / `Ctrl+D` | One millisecond (fine sound alignment) | new; **`Ctrl+D` duplicate moves to `Ctrl+J`** |
+| `W` / `S` | Move the selected clip to the track above / below, same time (refused if it overlaps; main <-> tracks follows the same rules as dragging) | new; **`S` was Split** |
+| `X` | Split the selected clip (or the main entry under the playhead) at the playhead | was `S` |
+| `Q` / `E` | Playhead to the previous / next clip edge (any track) | new |
+| `K` | Playhead to the selected clip's start | new |
+| `Del` / `Backspace` | Remove the selected clip | exists |
+| `Ctrl+J` | Repeat the selected clip right after itself | was `Ctrl+D` |
+| `Alt+[` / `Alt+]` | Trim the selected clip's start / end to the playhead | new (`[`/`]` alone stay player speed) |
+| `+` / `-` | Zoom around the playhead | exists (zooms around the centre today) |
+| `Ctrl`+wheel | Zoom around the mouse | exists |
+| `F` | Fit the whole timeline | new (toolbar button exists) |
+| `Z` | Zoom to the selected clip | new |
+| `N` | Snap on / off (shown in the toolbar) | new |
+| `Alt` held while dragging | No snap for this drag (if the desktop takes Alt+drag, e.g. KDE, use `Shift` and say so) | new |
+| `G` | Grid: off -> 1 s -> 0.5 s -> 1 frame | new |
+| `T` | Ruler in time / frames | new |
+| `Esc` | Cancel the drag in progress (nothing saved) | new |
+
+Each key edit is one engine call (saved immediately); a refused move (overlap, outside the media,
+before 0) changes nothing and says why in the status bar. Update the README keys list and the
+toolbar button labels/tooltips (`Split clip (X)`, `Dup. clip (Ctrl+J)`).
+
 ## Requirements
 
 ### 1. The playhead only moves when asked
@@ -36,8 +68,8 @@ All in `src/gui.c` (the engine is already enough; do not change file formats unl
       playhead. Today `DrawTrackLanes` and `DrawTimeline` call `SeekTimeline` on press: remove that.
 - [ ] The playhead moves only by: clicking/dragging the **ruler**, clicking an **empty** part of a
       lane, the player's transport and keys. Document this in the README.
-- [ ] Optional key: `K` (or double click on a clip) puts the playhead at the clip start; say it in
-      the status bar.
+- [ ] `K` (and double click on a clip) puts the playhead at the clip start; `Q`/`E` jump to the
+      previous/next clip edge (see Keys).
 
 ### 2. Zoom that feels real
 
@@ -52,10 +84,9 @@ All in `src/gui.c` (the engine is already enough; do not change file formats unl
 
 ### 3. Snap, with a visible on/off
 
-- [ ] A **Snap** toggle in the compositor toolbar (on by default), key `S`... `S` is Split today:
-      use `N` for snap, or move Split to `Ctrl+B` (decide, update the README keys list).
-- [ ] Holding **Alt** (or Shift) while dragging disables snap for that drag only. Write it on the
-      toolbar tooltip / status bar while dragging.
+- [ ] A **Snap** toggle in the compositor toolbar (on by default), key `N` (see Keys).
+- [ ] Holding **Alt** while dragging disables snap for that drag only. Write it on the toolbar
+      tooltip / status bar while dragging.
 - [ ] Snap targets, within ~8 px on screen (scaled with `Scale()`):
       the playhead, A/B marks, every clip start and end on **all** tracks (main included), the
       timeline start, and — at frame zoom — frame boundaries of the export fps.
@@ -92,8 +123,8 @@ All in `src/gui.c` (the engine is already enough; do not change file formats unl
 ### 6. Small things that make it feel solid
 
 - [ ] Every drag can be cancelled with `Esc` (back to where it was, nothing saved).
-- [ ] Arrow keys nudge the selected clip by one frame (`Shift`: 10 frames, `Alt`: 1 ms for sound);
-      each nudge is one engine call (saved), refused overlaps reported.
+- [ ] WASD edits the selected clip as in the Keys table (A/D nudge, W/S change track); each
+      press is one engine call (saved), refused moves reported. Arrows stay player keys.
 - [ ] Clicking a clip selects it without moving anything even if the mouse shakes by a pixel
       (keep `EDITOR_DRAG_THRESHOLD`, apply it to trims and fades too).
 - [ ] The cursor shows what a press will do (move / trim / fade) — partly done.
