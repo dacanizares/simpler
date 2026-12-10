@@ -650,6 +650,49 @@ static Rectangle Inset(Rectangle shape, float amount)
     return (Rectangle){ shape.x + amount, shape.y + amount, shape.width - amount * 2, shape.height - amount * 2 };
 }
 
+// > LAYOUT
+// Panels lay out on Broky's grid (lib/broky/src/_grid.h), top to bottom. GridRow: the next row,
+// as wide as the grid. GridCols: the next row split in `columns` equal cells, taken with
+// GUI_GridNextX() (one) or GUI_GridNextXn(k) (k together: unequal parts are whole cells).
+// GridRest: the room left, keeping `keep` at the bottom. There is one grid: GridBegin lays out a
+// part (a list item) on its own grid and GridEnd gives the caller's grid back.
+static Rectangle GridRow(float height)
+{
+    GUI_GridForXY(0, height, 0);
+    return GUI_GridNextY();
+}
+
+static void GridCols(int columns, float height)
+{
+    GUI_GridForCols(columns, height);
+}
+
+static Rectangle GridRest(float keep)
+{
+    GUI_GridForXY(0, -1, keep);
+    return GUI_GridNextY();
+}
+
+// Height laid out on the grid since its GUI_GridReset (a row of cells counts once taken).
+static float GridUsed(void)
+{
+    GUI_GridAutoJump();
+    return GUI_CTX.temp->grid.used_height;
+}
+
+static GUI_DrawState GridBegin(Rectangle part)
+{
+    GUI_DrawState saved = GUI_GetDrawState();
+    GUI_GridReset(part);
+    return saved;
+}
+
+static void GridEnd(GUI_DrawState saved)
+{
+    GUI_SetDrawState(saved);
+}
+// < LAYOUT
+
 // Clipping to the window being drawn (ED.panel_clip): a scrolled panel never draws over the
 // title bar. Broky controls end the scissor mode, so drawing after one clips again.
 static void ClipPanel(Rectangle area)
@@ -2054,9 +2097,12 @@ static void PlaySource(ESource type, const char *id, bool new_player)
 // `enabled` is false when the click is outside the visible part of a scrolled list.
 static void PlayButtons(Rectangle shape, ESource type, const char *id, bool vertical, bool enabled)
 {
-    Rectangle first = shape, second = shape;
-    if (vertical) { first.height = shape.height / 2; second.y += first.height; second.height = first.height; }
-    else          { first.width = shape.width / 2;  second.x += first.width;  second.width = first.width; }
+    GUI_DrawState saved = GridBegin(shape);
+        if (vertical) GUI_GridForXY(0, shape.height / 2, 0);
+        else          GridCols(2, shape.height);
+        Rectangle first  = vertical ? GUI_GridNextY() : GUI_GridNextX();
+        Rectangle second = vertical ? GUI_GridNextY() : GUI_GridNextX();
+    GridEnd(saved);
     bool roomy = first.width >= LabelWidth("Play Active", TEXT_NORMAL) + 16 * Scale();
     if (GUI_Button(GUI_MakeBoxColor(Inset(first, 1), EGUI_ThemeColor_Green), roomy ? "Play Active" : "Active", NULL) && enabled) PlaySource(type, id, false);
     if (GUI_Button(GUI_MakeBoxColor(Inset(second, 1), EGUI_ThemeColor_Abstractica), roomy ? "Play New" : "New", NULL) && enabled) PlaySource(type, id, true);
@@ -3917,28 +3963,42 @@ static const char *VolumeDb(float gain)
     return gain > 0.001f ? TextFormat("%+.1f dB", (double)ToDb(gain)) : "-inf dB";
 }
 
-static void InspectorLine(Rectangle *area, const char *label, const char *value, Color tint)
+// Inspector rows on the grid: a label in the first of three columns, its value in the other two.
+static void InspectorLine(const char *label, const char *value, Color tint)
 {
     GUI_ThemeColors colors = Colors();
-    Rectangle row = TakeTop(area, RowHeight() * 0.75f);
-    ClipPanel(row);
-    Label(label, (Vector2){ row.x + 4, row.y }, colors.tx_color_1, TEXT_NORMAL);
-    Label(value, (Vector2){ row.x + row.width * 0.32f, row.y }, tint, TEXT_NORMAL);
+    GridCols(3, RowHeight() * 0.75f);
+    Rectangle name = GUI_GridNextX();
+    Rectangle text = GUI_GridNextXn(2);
+    ClipPanel((Rectangle){ name.x, name.y, name.width + text.width, name.height });
+    Label(label, (Vector2){ name.x + 4, name.y }, colors.tx_color_1, TEXT_NORMAL);
+    Label(value, (Vector2){ text.x, text.y }, tint, TEXT_NORMAL);
 }
 
-static Rectangle InspectorField(Rectangle *area, const char *label)
+static Rectangle InspectorField(const char *label)
 {
     GUI_ThemeColors colors = Colors();
-    Rectangle row = TakeTop(area, RowHeight());
-    ClipPanel(row);
-    Label(label, (Vector2){ row.x + 4, row.y + 2 * Scale() }, colors.tx_color_1, TEXT_NORMAL);
-    return (Rectangle){ row.x + row.width * 0.32f, row.y + 1, row.width * 0.68f - 4, row.height - 2 };
+    GridCols(3, RowHeight());
+    Rectangle name  = GUI_GridNextX();
+    Rectangle field = GUI_GridNextXn(2);
+    ClipPanel((Rectangle){ name.x, name.y, name.width + field.width, name.height });
+    Label(label, (Vector2){ name.x + 4, name.y + 2 * Scale() }, colors.tx_color_1, TEXT_NORMAL);
+    return Inset(field, 1);
 }
 
-static bool InspectorButton(Rectangle *area, const char *text, EGUI_ThemeColor color)
+// The two halves of a field, on their own grid.
+static void FieldHalves(Rectangle field, Rectangle *left, Rectangle *right)
 {
-    Rectangle row = TakeTop(area, RowHeight());
-    return GUI_Button(GUI_MakeBoxColor(Inset(row, 1), color), text, NULL);
+    GUI_DrawState saved = GridBegin(field);
+        GridCols(2, field.height);
+        *left  = Inset(GUI_GridNextX(), 1);
+        *right = Inset(GUI_GridNextX(), 1);
+    GridEnd(saved);
+}
+
+static bool InspectorButton(const char *text, EGUI_ThemeColor color)
+{
+    return GUI_Button(GUI_MakeBoxColor(Inset(GridRow(RowHeight()), 1), color), text, NULL);
 }
 
 static void LoadBlockFields(Block *block)
@@ -3978,67 +4038,64 @@ static void ApplyBlockFields(Block *block, bool only_this_entry)
     SetStatus(false, "Saved block changes");
 }
 
-static void DrawItemTags(Rectangle *area, char (*tags)[ID_LEN], int tag_count);
-static void DrawItemAlbums(Rectangle *area, const char *item);
+static void DrawItemTags(char (*tags)[ID_LEN], int tag_count);
+static void DrawItemAlbums(const char *item);
 
-static float DrawBlockInspector(Rectangle area)
+static void DrawBlockInspector(void)
 {
     GUI_ThemeColors colors = Colors();
     Block *block = SelectedBlock();
     if (block == NULL) {
-        InspectorLine(&area, "", "Select a block or a clip", colors.tx_color_1);
-        return area.y;
+        InspectorLine("", "Select a block or a clip", colors.tx_color_1);
+        return;
     }
     LoadBlockFields(block);
     Media *media = Media_Find(&ED.project, block->media_id);
     int uses = Block_ReferenceCount(&ED.project, block->id);
 
-    InspectorLine(&area, "Block", block->id, colors.tx_color_0);
-    GUI_Input(GUI_MakeBox(InspectorField(&area, "Name")), ED.field_name, ED.field_name, sizeof(ED.field_name), EGUI_Input_Text);
-    InspectorLine(&area, "Source", media == NULL ? TextFormat("%s (unknown)", block->media_id) :
+    InspectorLine("Block", block->id, colors.tx_color_0);
+    GUI_Input(GUI_MakeBox(InspectorField("Name")), ED.field_name, ED.field_name, sizeof(ED.field_name), EGUI_Input_Text);
+    InspectorLine("Source", media == NULL ? TextFormat("%s (unknown)", block->media_id) :
                   media->missing ? TextFormat("%s (MISSING)", media->id) : media->id,
                   media == NULL || media->missing ? RED : colors.tx_color_0);
-    GUI_Input(GUI_MakeBox(InspectorField(&area, "In ms")), ED.field_start, ED.field_start, sizeof(ED.field_start), EGUI_Input_Int);
-    GUI_Input(GUI_MakeBox(InspectorField(&area, "Out ms")), ED.field_end, ED.field_end, sizeof(ED.field_end), EGUI_Input_Int);
+    GUI_Input(GUI_MakeBox(InspectorField("In ms")), ED.field_start, ED.field_start, sizeof(ED.field_start), EGUI_Input_Int);
+    GUI_Input(GUI_MakeBox(InspectorField("Out ms")), ED.field_end, ED.field_end, sizeof(ED.field_end), EGUI_Input_Int);
     char duration[32], media_duration[32];
     FormatShort(duration, sizeof(duration), Block_Duration(block));
     FormatShort(media_duration, sizeof(media_duration), media != NULL ? media->duration_ms : 0);
-    InspectorLine(&area, "Duration", duration, colors.tx_color_0);
-    InspectorLine(&area, "Media len", media_duration, colors.tx_color_1);
-    InspectorLine(&area, "Used", TextFormat("%d time(s) in compositors", uses), colors.tx_color_0);
-    if (ED.selected_entry >= 0) InspectorLine(&area, "Clip", TextFormat("#%d in %s", ED.selected_entry + 1, ED.timeline_id), SKYBLUE);
-    TakeTop(&area, 6);
+    InspectorLine("Duration", duration, colors.tx_color_0);
+    InspectorLine("Media len", media_duration, colors.tx_color_1);
+    InspectorLine("Used", TextFormat("%d time(s) in compositors", uses), colors.tx_color_0);
+    if (ED.selected_entry >= 0) InspectorLine("Clip", TextFormat("#%d in %s", ED.selected_entry + 1, ED.timeline_id), SKYBLUE);
+    GridRow(6);
 
     bool enter = IsKeyPressed(KEY_ENTER) && (GUI_CTX.temp->control_focus_ptr == ED.field_name ||
                  GUI_CTX.temp->control_focus_ptr == ED.field_start || GUI_CTX.temp->control_focus_ptr == ED.field_end);
-    if (InspectorButton(&area, uses > 1 ? "Apply (all uses)" : "Apply", EGUI_ThemeColor_Green) || enter) ApplyBlockFields(block, false);
-    if (ED.selected_entry >= 0 && uses > 1 && InspectorButton(&area, "Apply to this clip only", EGUI_ThemeColor_Abstractica)) ApplyBlockFields(block, true);
-    PlayButtons(TakeTop(&area, RowHeight()), ESource_Block, block->id, false, true);
-    if (InspectorButton(&area, "Add to compositor", EGUI_ThemeColor_Gray)) ED.action = EAction_AppendBlock;
-    if (InspectorButton(&area, "Duplicate block", EGUI_ThemeColor_Gray)) ED.action = EAction_DuplicateBlock;
-    if (uses > 0 && InspectorButton(&area, "Replace in compositors with...", EGUI_ThemeColor_Gray)) ED.action = EAction_ReplaceBlock;
-    if (InspectorButton(&area, "Delete block", EGUI_ThemeColor_Red)) ED.action = EAction_DeleteBlock;
-    TakeTop(&area, 6);
+    if (InspectorButton(uses > 1 ? "Apply (all uses)" : "Apply", EGUI_ThemeColor_Green) || enter) ApplyBlockFields(block, false);
+    if (ED.selected_entry >= 0 && uses > 1 && InspectorButton("Apply to this clip only", EGUI_ThemeColor_Abstractica)) ApplyBlockFields(block, true);
+    PlayButtons(GridRow(RowHeight()), ESource_Block, block->id, false, true);
+    if (InspectorButton("Add to compositor", EGUI_ThemeColor_Gray)) ED.action = EAction_AppendBlock;
+    if (InspectorButton("Duplicate block", EGUI_ThemeColor_Gray)) ED.action = EAction_DuplicateBlock;
+    if (uses > 0 && InspectorButton("Replace in compositors with...", EGUI_ThemeColor_Gray)) ED.action = EAction_ReplaceBlock;
+    if (InspectorButton("Delete block", EGUI_ThemeColor_Red)) ED.action = EAction_DeleteBlock;
+    GridRow(6);
     char item[ALBUM_ITEM_LEN];
     snprintf(item, sizeof(item), "%s%s", ALBUM_BLOCK_PREFIX, block->id);
-    DrawItemTags(&area, block->tags, block->tag_count);
-    DrawItemAlbums(&area, item);
-    return area.y;
+    DrawItemTags(block->tags, block->tag_count);
+    DrawItemAlbums(item);
 }
 
 // Tags: every project tag is a toggle (green = applied to this video), three per row; below,
 // a field to create a new tag (it is applied to this video right away).
 // Albums: every album is a toggle (green = this media is in it, appended at the end).
-static void DrawItemAlbums(Rectangle *area, const char *item)
+static void DrawItemAlbums(const char *item)
 {
     GUI_ThemeColors colors = Colors();
     float row = RowHeight();
-    TakeTop(area, 4);
-    InspectorLine(area, "Albums", ED.project.album_count == 0 ? "none yet: create one below" : "click to add / take out", colors.tx_color_1);
+    GridRow(4);
+    InspectorLine("Albums", ED.project.album_count == 0 ? "none yet: create one below" : "click to add / take out", colors.tx_color_1);
     for (int i = 0; i < ED.project.album_count; i += 3) {
-        Rectangle line = TakeTop(area, row);
-        GUI_GridReset(line);
-        GUI_GridForXY(line.width / 3, row, 0);
+        GridCols(3, row);
         for (int j = i; j < i + 3 && j < ED.project.album_count; j++) {
             const Album *album = &ED.project.albums[j];
             bool in = false;
@@ -4049,24 +4106,22 @@ static void DrawItemAlbums(Rectangle *area, const char *item)
             }
         }
     }
-    Rectangle line  = TakeTop(area, row);
-    Rectangle input = Inset(line, 1);
-    Rectangle add   = TakeRight(&input, 170 * Scale());
+    GridCols(3, row);
+    Rectangle input = Inset(GUI_GridNextXn(2), 1);
+    Rectangle add   = Inset(GUI_GridNextX(), 1);
     GUI_Input(GUI_MakeBox(input), ED.field_album, ED.field_album, sizeof(ED.field_album) - 1, EGUI_Input_Text);
     bool enter = IsKeyPressed(KEY_ENTER) && GUI_CTX.temp->control_focus_ptr == ED.field_album;
     if (GUI_Button(GUI_MakeBoxColor(add, EGUI_ThemeColor_Abstractica), "New album", NULL) || enter) ED.action = EAction_CreateAlbum;
 }
 
 // Every project tag is a toggle for the inspected media or block (green = applied).
-static void DrawItemTags(Rectangle *area, char (*tags)[ID_LEN], int tag_count)
+static void DrawItemTags(char (*tags)[ID_LEN], int tag_count)
 {
     GUI_ThemeColors colors = Colors();
-    InspectorLine(area, "Tags", ED.project.tag_count == 0 ? "none yet: create one below" : "click to apply / remove", colors.tx_color_1);
+    InspectorLine("Tags", ED.project.tag_count == 0 ? "none yet: create one below" : "click to apply / remove", colors.tx_color_1);
     float row = RowHeight();
     for (int i = 0; i < ED.project.tag_count; i += 3) {
-        Rectangle line = TakeTop(area, row);
-        GUI_GridReset(line);
-        GUI_GridForXY(line.width / 3, row, 0);
+        GridCols(3, row);
         for (int j = i; j < i + 3 && j < ED.project.tag_count; j++) {
             const Tag *tag = &ED.project.tags[j];
             bool applied = false;
@@ -4079,59 +4134,57 @@ static void DrawItemTags(Rectangle *area, char (*tags)[ID_LEN], int tag_count)
     }
     // Tags written in the INI that the project list does not know (validate reports them).
     for (int t = 0; t < tag_count; t++) {
-        if (Tag_Find(&ED.project, tags[t]) == NULL) InspectorLine(area, "", TextFormat("unknown tag '%s'", tags[t]), RED);
+        if (Tag_Find(&ED.project, tags[t]) == NULL) InspectorLine("", TextFormat("unknown tag '%s'", tags[t]), RED);
     }
-    Rectangle line  = TakeTop(area, row);
-    Rectangle input = Inset(line, 1);
-    Rectangle add   = TakeRight(&input, 170 * Scale());
+    GridCols(3, row);
+    Rectangle input = Inset(GUI_GridNextXn(2), 1);
+    Rectangle add   = Inset(GUI_GridNextX(), 1);
     GUI_Input(GUI_MakeBox(input), ED.field_tag, ED.field_tag, sizeof(ED.field_tag) - 1, EGUI_Input_Text);
     bool enter = IsKeyPressed(KEY_ENTER) && GUI_CTX.temp->control_focus_ptr == ED.field_tag;
     if (GUI_Button(GUI_MakeBoxColor(add, EGUI_ThemeColor_Abstractica), "New tag", NULL) || enter) ED.action = EAction_CreateTag;
 }
 
-static float DrawMediaInspector(Rectangle area)
+static void DrawMediaInspector(void)
 {
     GUI_ThemeColors colors = Colors();
     Media *media = SelectedMedia();
     if (media == NULL) {
-        InspectorLine(&area, "", "Select a media", colors.tx_color_1);
-        return area.y;
+        InspectorLine("", "Select a media", colors.tx_color_1);
+        return;
     }
     char duration[32];
     FormatShort(duration, sizeof(duration), media->duration_ms);
-    InspectorLine(&area, "Media", media->id, colors.tx_color_0);
-    InspectorLine(&area, "File", Util_BaseName(media->path), colors.tx_color_0);
-    InspectorLine(&area, "Status", media->missing ? "MISSING" : "ok", media->missing ? RED : GREEN);
-    InspectorLine(&area, "Duration", duration, colors.tx_color_0);
+    InspectorLine("Media", media->id, colors.tx_color_0);
+    InspectorLine("File", Util_BaseName(media->path), colors.tx_color_0);
+    InspectorLine("Status", media->missing ? "MISSING" : "ok", media->missing ? RED : GREEN);
+    InspectorLine("Duration", duration, colors.tx_color_0);
     if (media->has_video) {
-        InspectorLine(&area, "Video", TextFormat("%dx%d %s", media->width, media->height, media->video_codec), colors.tx_color_0);
-        InspectorLine(&area, "FPS", media->fps, colors.tx_color_0);
+        InspectorLine("Video", TextFormat("%dx%d %s", media->width, media->height, media->video_codec), colors.tx_color_0);
+        InspectorLine("FPS", media->fps, colors.tx_color_0);
     }
-    InspectorLine(&area, "Audio", media->has_audio ? TextFormat("%s %d Hz %dch", media->audio_codec, media->sample_rate, media->channels) : "none", colors.tx_color_0);
-    TakeTop(&area, 6);
-    DrawItemTags(&area, media->tags, media->tag_count);
-    DrawItemAlbums(&area, media->id);
-    TakeTop(&area, 6);
-    PlayButtons(TakeTop(&area, RowHeight()), ESource_Media, media->id, false, true);
-    if (media->missing && InspectorButton(&area, "Relink...", EGUI_ThemeColor_Abstractica)) ED.action = EAction_Relink;
-    if (InspectorButton(&area, "Replace file (better quality)...", EGUI_ThemeColor_Abstractica)) ED.action = EAction_ReplaceMedia;
-    if (InspectorButton(&area, "Rename id...", EGUI_ThemeColor_Gray)) ED.action = EAction_RenameMedia;
-    if (!media->missing && InspectorButton(&area, "Move / rename file...", EGUI_ThemeColor_Gray)) ED.action = EAction_MoveMedia;
-    if (InspectorButton(&area, "Reimport (refresh info)", EGUI_ThemeColor_Gray)) ED.action = EAction_RefreshMedia;
-    if (InspectorButton(&area, "Remove from library", EGUI_ThemeColor_Red)) {
+    InspectorLine("Audio", media->has_audio ? TextFormat("%s %d Hz %dch", media->audio_codec, media->sample_rate, media->channels) : "none", colors.tx_color_0);
+    GridRow(6);
+    DrawItemTags(media->tags, media->tag_count);
+    DrawItemAlbums(media->id);
+    GridRow(6);
+    PlayButtons(GridRow(RowHeight()), ESource_Media, media->id, false, true);
+    if (media->missing && InspectorButton("Relink...", EGUI_ThemeColor_Abstractica)) ED.action = EAction_Relink;
+    if (InspectorButton("Replace file (better quality)...", EGUI_ThemeColor_Abstractica)) ED.action = EAction_ReplaceMedia;
+    if (InspectorButton("Rename id...", EGUI_ThemeColor_Gray)) ED.action = EAction_RenameMedia;
+    if (!media->missing && InspectorButton("Move / rename file...", EGUI_ThemeColor_Gray)) ED.action = EAction_MoveMedia;
+    if (InspectorButton("Reimport (refresh info)", EGUI_ThemeColor_Gray)) ED.action = EAction_RefreshMedia;
+    if (InspectorButton("Remove from library", EGUI_ThemeColor_Red)) {
         char id[ID_LEN];
         Util_CopyString(id, sizeof(id), media->id);
         if (Media_Remove(&ED.project, id)) { AfterEdit(); SetStatus(false, "Removed media '%s' (file untouched)", id); }
         else SetStatus(true, "%s", Error_Get());
     }
-    return area.y;
 }
 
-// A button as wide as its text, taken from the right of `row`; when not `shown`, only its room
-// (rows line up).
-static bool TrackButton(Rectangle *row, const char *text, EGUI_ThemeColor color, bool shown)
+// A cell of the track row; when not `shown`, only its room (rows line up).
+static bool TrackButton(const char *text, EGUI_ThemeColor color, bool shown)
 {
-    Rectangle shape = TakeRight(row, LabelWidth(text, TEXT_NORMAL) + 12 * Scale());
+    Rectangle shape = GUI_GridNextX();
     return shown && AtButton(Inset(shape, 1), text, color);
 }
 
@@ -4178,20 +4231,21 @@ static bool TrackVolumeField(Rectangle shape, Timeline *timeline, int t, bool *o
 // Tracks of the compositor in priority order (1 = top). Each one: its name and volume (dB and %)
 // on a line, then the volume typed in dB (Enter or a click elsewhere saves it), -1 / +1 dB, Mute,
 // Up / Down (priority), Place (the selected block at the playhead), Del (an empty track).
-static void DrawTrackList(Rectangle *area, Timeline *timeline)
+static void DrawTrackList(Timeline *timeline)
 {
     GUI_ThemeColors colors = Colors();
-    TakeTop(area, 6);
-    Rectangle header = TakeTop(area, RowHeight());
+    GridRow(6);
+    GridCols(4, RowHeight());
+    Rectangle header = GUI_GridNextXn(3);
     ClipPanel(header);
     Label("TRACKS (1 = on top)   volume in dB", (Vector2){ header.x + 4, header.y + 2 * Scale() }, colors.tx_color_1, TEXT_NORMAL);
-    if (AtButton(TakeRight(&header, header.width * 0.25f), "+ Track", EGUI_ThemeColor_Green)) ED.action = EAction_AddTrack;
+    if (AtButton(GUI_GridNextX(), "+ Track", EGUI_ThemeColor_Green)) ED.action = EAction_AddTrack;
     int count = timeline->track_count;
     for (int t = 0; t < count; t++) {
         Timeline_Track track = timeline->tracks[t];
         bool main = strcmp(track.id, TIMELINE_MAIN_TRACK) == 0;
-        TakeTop(area, 4 * Scale());
-        Rectangle line = TakeTop(area, RowHeight() * 0.7f);
+        GridRow(4 * Scale());
+        Rectangle line = GridRow(RowHeight() * 0.7f);
         ClipPanel(line);
         const char *volume = track.muted ? "muted" : TextFormat("%s  (%.0f%%)", VolumeDb(track.volume), (double)track.volume * 100);
         const char *name = TextFormat("%d %s", t + 1, track.name);
@@ -4199,38 +4253,37 @@ static void DrawTrackList(Rectangle *area, Timeline *timeline)
         Label(name, (Vector2){ line.x + 4, line.y }, main ? SKYBLUE : track.muted ? GRAY : colors.tx_color_0, TEXT_NORMAL);
         Label(volume, (Vector2){ line.x + 4 + name_w + 12 * Scale(), line.y }, track.muted ? RED : colors.tx_color_1, TEXT_NORMAL);
 
-        Rectangle row = TakeTop(area, RowHeight());
+        // The volume field, -1 / +1 dB, Mute, then Up / Down (priority), Place, Del: one cell each.
         bool ok = true, changed = false;
-        if (TrackButton(&row, "Del", EGUI_ThemeColor_Red, !main)) {
-            ok = Timeline_RemoveTrack(&ED.project, timeline, track.id, false); changed = true;
+        GridCols(8, RowHeight());
+        Rectangle field = GUI_GridNextX();
+        if (TrackButton("-1", EGUI_ThemeColor_Gray, true)) changed = SetTrackVolume(timeline, t, StepDb(track.volume, -1, TIMELINE_MAX_VOLUME), &ok);
+        if (TrackButton("+1", EGUI_ThemeColor_Gray, true)) changed = SetTrackVolume(timeline, t, StepDb(track.volume, +1, TIMELINE_MAX_VOLUME), &ok);
+        if (TrackButton("Mute", track.muted ? EGUI_ThemeColor_Red : EGUI_ThemeColor_Gray, true)) {
+            ok = Timeline_SetTrack(&ED.project, timeline, track.id, track.name, track.volume, !track.muted); changed = true;
         }
-        if (TrackButton(&row, "Place", EGUI_ThemeColor_Abstractica, !main)) {
+        if (TrackButton("Up", EGUI_ThemeColor_Gray, true) && t > 0) { ok = Timeline_MoveTrack(&ED.project, timeline, track.id, t - 1); changed = true; }
+        if (TrackButton("Down", EGUI_ThemeColor_Gray, true) && t < timeline->track_count - 1) { ok = Timeline_MoveTrack(&ED.project, timeline, track.id, t + 1); changed = true; }
+        if (TrackButton("Place", EGUI_ThemeColor_Abstractica, !main)) {
             ED.action = EAction_PlaceOnTrack;
             Util_CopyString(ED.action_arg, sizeof(ED.action_arg), track.id);
         }
-        if (TrackButton(&row, "Down", EGUI_ThemeColor_Gray, true) && t < timeline->track_count - 1) { ok = Timeline_MoveTrack(&ED.project, timeline, track.id, t + 1); changed = true; }
-        if (TrackButton(&row, "Up", EGUI_ThemeColor_Gray, true) && t > 0) { ok = Timeline_MoveTrack(&ED.project, timeline, track.id, t - 1); changed = true; }
-        // Left side: the volume field, -1 / +1 dB, Mute.
-        Rectangle left = TakeLeft(&row, row.width);
-        Rectangle field = TakeLeft(&left, LabelWidth("-60.0", TEXT_NORMAL) + 16 * Scale());
-        if (AtButton(Inset(TakeLeft(&left, LabelWidth("-1", TEXT_NORMAL) + 16 * Scale()), 1), "-1", EGUI_ThemeColor_Gray)) changed = SetTrackVolume(timeline, t, StepDb(track.volume, -1, TIMELINE_MAX_VOLUME), &ok);
-        if (AtButton(Inset(TakeLeft(&left, LabelWidth("+1", TEXT_NORMAL) + 16 * Scale()), 1), "+1", EGUI_ThemeColor_Gray)) changed = SetTrackVolume(timeline, t, StepDb(track.volume, +1, TIMELINE_MAX_VOLUME), &ok);
-        if (AtButton(Inset(TakeLeft(&left, LabelWidth("Mute", TEXT_NORMAL) + 12 * Scale()), 1), "Mute", track.muted ? EGUI_ThemeColor_Red : EGUI_ThemeColor_Gray)) {
-            ok = Timeline_SetTrack(&ED.project, timeline, track.id, track.name, track.volume, !track.muted); changed = true;
+        if (TrackButton("Del", EGUI_ThemeColor_Red, !main)) {
+            ok = Timeline_RemoveTrack(&ED.project, timeline, track.id, false); changed = true;
         }
         if (!changed) changed = TrackVolumeField(Inset(field, 1), timeline, t, &ok);
         if (changed) {
             if (ok) AfterEdit(); else SetStatus(true, "%s", Error_Get());
             ED.track_volume_editing = 0;    // Tracks may have moved: fields reload from them
             // The track array changed: the rest is drawn next frame, its room kept (no scroll jump).
-            TakeTop(area, (RowHeight() * 1.7f + 4 * Scale()) * (float)(count - t - 1));
+            GridRow((RowHeight() * 1.7f + 4 * Scale()) * (float)(count - t - 1));
             break;
         }
     }
 }
 
 // The selected track clip: fades in seconds and gain (applied with Apply), then clip tools.
-static void DrawClipInspector(Rectangle *area, Timeline *timeline)
+static void DrawClipInspector(Timeline *timeline)
 {
     GUI_ThemeColors colors = Colors();
     int track = -1;
@@ -4244,19 +4297,18 @@ static void DrawClipInspector(Rectangle *area, Timeline *timeline)
         ED.clip_gain_db    = ToDb(clip->gain);
     }
     float length_s = (float)(Timeline_ClipEnd(&ED.project, clip) - clip->start_ms) / 1000.0f;
-    InspectorLine(area, "Clip", TextFormat("%d on %s", ED.clip_index + 1, timeline->tracks[track].name), GOLD);
-    InspectorLine(area, "Block", clip->block, colors.tx_color_0);
-    InspectorLine(area, "Starts", TextFormat("%.3f s  (%.3f s long)", (double)clip->start_ms / 1000.0, (double)length_s), colors.tx_color_0);
-    GUI_Float(GUI_MakeBox(InspectorField(area, "Fade in (s)")), &ED.clip_fade_in_s, 0, length_s);
-    GUI_Float(GUI_MakeBox(InspectorField(area, "Fade out (s)")), &ED.clip_fade_out_s, 0, length_s);
-    GUI_Float(GUI_MakeBox(InspectorField(area, "Gain (dB)")), &ED.clip_gain_db, DB_SILENT, ToDb(TIMELINE_MAX_CLIP_GAIN));
-    Rectangle row = TakeTop(area, RowHeight());
-    float cell = row.width / 4.0f;
-    bool apply = AtButton(Inset(TakeLeft(&row, cell), 1), "Apply", EGUI_ThemeColor_Green);
+    InspectorLine("Clip", TextFormat("%d on %s", ED.clip_index + 1, timeline->tracks[track].name), GOLD);
+    InspectorLine("Block", clip->block, colors.tx_color_0);
+    InspectorLine("Starts", TextFormat("%.3f s  (%.3f s long)", (double)clip->start_ms / 1000.0, (double)length_s), colors.tx_color_0);
+    GUI_Float(GUI_MakeBox(InspectorField("Fade in (s)")), &ED.clip_fade_in_s, 0, length_s);
+    GUI_Float(GUI_MakeBox(InspectorField("Fade out (s)")), &ED.clip_fade_out_s, 0, length_s);
+    GUI_Float(GUI_MakeBox(InspectorField("Gain (dB)")), &ED.clip_gain_db, DB_SILENT, ToDb(TIMELINE_MAX_CLIP_GAIN));
+    GridCols(4, RowHeight());
+    bool apply = AtButton(Inset(GUI_GridNextX(), 1), "Apply", EGUI_ThemeColor_Green);
     float gain = FloatMin(FromDb(ED.clip_gain_db), TIMELINE_MAX_CLIP_GAIN);
-    if (AtButton(Inset(TakeLeft(&row, cell), 1), "-1 dB", EGUI_ThemeColor_Gray)) { gain = StepDb(gain, -1, TIMELINE_MAX_CLIP_GAIN); apply = true; }
-    if (AtButton(Inset(TakeLeft(&row, cell), 1), "+1 dB", EGUI_ThemeColor_Gray)) { gain = StepDb(gain, +1, TIMELINE_MAX_CLIP_GAIN); apply = true; }
-    if (AtButton(Inset(row, 1), "No fades", EGUI_ThemeColor_Gray)) { ED.clip_fade_in_s = ED.clip_fade_out_s = 0; apply = true; }
+    if (AtButton(Inset(GUI_GridNextX(), 1), "-1 dB", EGUI_ThemeColor_Gray)) { gain = StepDb(gain, -1, TIMELINE_MAX_CLIP_GAIN); apply = true; }
+    if (AtButton(Inset(GUI_GridNextX(), 1), "+1 dB", EGUI_ThemeColor_Gray)) { gain = StepDb(gain, +1, TIMELINE_MAX_CLIP_GAIN); apply = true; }
+    if (AtButton(Inset(GUI_GridNextX(), 1), "No fades", EGUI_ThemeColor_Gray)) { ED.clip_fade_in_s = ED.clip_fade_out_s = 0; apply = true; }
     if (apply) {
         char track_id[ID_LEN];
         Util_CopyString(track_id, sizeof(track_id), timeline->tracks[track].id);
@@ -4271,20 +4323,19 @@ static void DrawClipInspector(Rectangle *area, Timeline *timeline)
         }
         return;
     }
-    row = TakeTop(area, RowHeight());
-    cell = row.width / 3.0f;
-    if (AtButton(Inset(TakeLeft(&row, cell), 1), "Split at playhead", EGUI_ThemeColor_Abstractica)) ED.action = EAction_Split;
-    if (AtButton(Inset(TakeLeft(&row, cell), 1), "Repeat after", EGUI_ThemeColor_Gray)) ED.action = EAction_DuplicateEntry;
-    if (AtButton(Inset(row, 1), "Remove", EGUI_ThemeColor_Red)) ED.action = EAction_RemoveEntry;
-    TakeTop(area, 8);
+    GridCols(3, RowHeight());
+    if (AtButton(Inset(GUI_GridNextX(), 1), "Split at playhead", EGUI_ThemeColor_Abstractica)) ED.action = EAction_Split;
+    if (AtButton(Inset(GUI_GridNextX(), 1), "Repeat after", EGUI_ThemeColor_Gray)) ED.action = EAction_DuplicateEntry;
+    if (AtButton(Inset(GUI_GridNextX(), 1), "Remove", EGUI_ThemeColor_Red)) ED.action = EAction_RemoveEntry;
+    GridRow(8);
 }
 
-static float DrawTimelineInspector(Rectangle area)
+static void DrawTimelineInspector(void)
 {
     GUI_ThemeColors colors = Colors();
     Timeline *timeline = CurrentTimeline();
-    if (timeline == NULL) return area.y;
-    DrawClipInspector(&area, timeline);
+    if (timeline == NULL) return;
+    DrawClipInspector(timeline);
     bool editing = GUI_CTX.temp->control_focus_ptr == ED.field_tl_name || GUI_CTX.temp->control_focus_ptr == ED.field_width ||
                    GUI_CTX.temp->control_focus_ptr == ED.field_height || GUI_CTX.temp->control_focus_ptr == ED.field_fps ||
                    GUI_CTX.temp->control_focus_ptr == ED.field_crf;
@@ -4298,16 +4349,16 @@ static float DrawTimelineInspector(Rectangle area)
     }
     char duration[32];
     FormatShort(duration, sizeof(duration), Timeline_Duration(&ED.project, timeline));
-    InspectorLine(&area, "Compositor", timeline->id, colors.tx_color_0);
-    InspectorLine(&area, "Clips", TextFormat("%d", timeline->entry_count), colors.tx_color_0);
-    InspectorLine(&area, "Duration", duration, colors.tx_color_0);
-    GUI_Input(GUI_MakeBox(InspectorField(&area, "Name")), ED.field_tl_name, ED.field_tl_name, sizeof(ED.field_tl_name), EGUI_Input_Text);
-    GUI_Input(GUI_MakeBox(InspectorField(&area, "Width")), ED.field_width, ED.field_width, sizeof(ED.field_width), EGUI_Input_Int);
-    GUI_Input(GUI_MakeBox(InspectorField(&area, "Height")), ED.field_height, ED.field_height, sizeof(ED.field_height), EGUI_Input_Int);
-    GUI_Input(GUI_MakeBox(InspectorField(&area, "FPS")), ED.field_fps, ED.field_fps, sizeof(ED.field_fps), EGUI_Input_Text);
-    GUI_Input(GUI_MakeBox(InspectorField(&area, "CRF")), ED.field_crf, ED.field_crf, sizeof(ED.field_crf), EGUI_Input_Int);
-    TakeTop(&area, 6);
-    if (InspectorButton(&area, "Apply", EGUI_ThemeColor_Green)) {
+    InspectorLine("Compositor", timeline->id, colors.tx_color_0);
+    InspectorLine("Clips", TextFormat("%d", timeline->entry_count), colors.tx_color_0);
+    InspectorLine("Duration", duration, colors.tx_color_0);
+    GUI_Input(GUI_MakeBox(InspectorField("Name")), ED.field_tl_name, ED.field_tl_name, sizeof(ED.field_tl_name), EGUI_Input_Text);
+    GUI_Input(GUI_MakeBox(InspectorField("Width")), ED.field_width, ED.field_width, sizeof(ED.field_width), EGUI_Input_Int);
+    GUI_Input(GUI_MakeBox(InspectorField("Height")), ED.field_height, ED.field_height, sizeof(ED.field_height), EGUI_Input_Int);
+    GUI_Input(GUI_MakeBox(InspectorField("FPS")), ED.field_fps, ED.field_fps, sizeof(ED.field_fps), EGUI_Input_Text);
+    GUI_Input(GUI_MakeBox(InspectorField("CRF")), ED.field_crf, ED.field_crf, sizeof(ED.field_crf), EGUI_Input_Int);
+    GridRow(6);
+    if (InspectorButton("Apply", EGUI_ThemeColor_Green)) {
         Timeline updated = *timeline;
         Util_CopyString(updated.name, sizeof(updated.name), ED.field_tl_name);
         Util_CopyString(updated.export.fps, sizeof(updated.export.fps), ED.field_fps);
@@ -4322,11 +4373,10 @@ static float DrawTimelineInspector(Rectangle area)
             else SetStatus(true, "%s", Error_Get());
         }
     }
-    if (InspectorButton(&area, "Export...", EGUI_ThemeColor_Abstractica)) ED.action = EAction_Export;
-    DrawTrackList(&area, timeline);
-    TakeTop(&area, 6);
-    if (InspectorButton(&area, "New compositor...", EGUI_ThemeColor_Gray)) ED.action = EAction_NewTimeline;
-    return area.y;
+    if (InspectorButton("Export...", EGUI_ThemeColor_Abstractica)) ED.action = EAction_Export;
+    DrawTrackList(timeline);
+    GridRow(6);
+    if (InspectorButton("New compositor...", EGUI_ThemeColor_Gray)) ED.action = EAction_NewTimeline;
 }
 
 // Tabs in workflow order; ED.inspector picks the tab, so a selection elsewhere switches it.
@@ -4339,15 +4389,20 @@ static Rectangle InspectorArea(void)
     return area;
 }
 
-static void InspectorMeasure(Rectangle panel, float end_y)
+// A tab lays out on the grid from the top of its area; the tab view reads the height it used.
+static void InspectorBegin(void)
 {
-    GUI_GridReset(panel);   // Tags and albums lay out on the grid: none of that counts twice
-    GUI_CTX.temp->grid.used_height = end_y - panel.y + 8 * Scale();
+    GUI_GridReset(InspectorArea());
 }
 
-static void InspectorTab_Media(void)    { Rectangle area = InspectorArea(); InspectorMeasure(area, DrawMediaInspector(area)); }
-static void InspectorTab_Block(void)    { Rectangle area = InspectorArea(); InspectorMeasure(area, DrawBlockInspector(area)); }
-static void InspectorTab_Timeline(void) { Rectangle area = InspectorArea(); InspectorMeasure(area, DrawTimelineInspector(area)); }
+static void InspectorEnd(void)
+{
+    GUI_CTX.temp->grid.used_height = GridUsed() + 8 * Scale();
+}
+
+static void InspectorTab_Media(void)    { InspectorBegin(); DrawMediaInspector();    InspectorEnd(); }
+static void InspectorTab_Block(void)    { InspectorBegin(); DrawBlockInspector();    InspectorEnd(); }
+static void InspectorTab_Timeline(void) { InspectorBegin(); DrawTimelineInspector(); InspectorEnd(); }
 
 // Returns the height of the contents (the window scrolls when they are taller than it).
 static float DrawInspector(Rectangle area, GUI_Window *window)
@@ -5935,37 +5990,39 @@ static const char *NextSlotId(const Layout *layout, const char *current)
 }
 
 // The properties of one window: placement for all, playback for players. Changes apply at once.
-static void DrawWindowProperties(Rectangle area, Editor_Win *win)
+static void DrawWindowProperties(Editor_Win *win)
 {
     GUI_ThemeColors colors = Colors();
     Ws_Window *state = Win_State(win);
     if (state == NULL) return;
     Ws_Window before = *state;
 
-    InspectorLine(&area, "Window", win->title, colors.tx_color_0);
-    InspectorLine(&area, "Id / type", TextFormat("%s  (%s)", state->id, Ws_TypeName(state->type)), colors.tx_color_1);
+    InspectorLine("Window", win->title, colors.tx_color_0);
+    InspectorLine("Id / type", TextFormat("%s  (%s)", state->id, Ws_TypeName(state->type)), colors.tx_color_1);
 
-    Rectangle line = InspectorField(&area, "Monitor");
+    Rectangle line = InspectorField("Monitor");
     if (AtButton(line, state->monitor[0] ? state->monitor : "(main)", EGUI_ThemeColor_Gray)) {
         Util_CopyString(state->monitor, sizeof(state->monitor), NextMonitorId(state->monitor));
     }
     const Layout *layout = MonitorLayout(state->monitor[0] ? state->monitor : ED.monitor_id);
-    line = InspectorField(&area, "Docked / slot");
-    Rectangle docked = TakeLeft(&line, line.width * 0.4f);
-    GUI_Check(GUI_MakeBox(Inset(docked, 1)), &state->docked, "Docked", "Floating");
-    if (AtButton(Inset(line, 1), state->slot[0] ? state->slot : "(no slot)", EGUI_ThemeColor_Gray)) {
+    line = InspectorField("Docked / slot");
+    Rectangle docked, slot;
+    FieldHalves(line, &docked, &slot);
+    GUI_Check(GUI_MakeBox(docked), &state->docked, "Docked", "Floating");
+    if (AtButton(slot, state->slot[0] ? state->slot : "(no slot)", EGUI_ThemeColor_Gray)) {
         Util_CopyString(state->slot, sizeof(state->slot), NextSlotId(layout, state->slot));
         if (state->slot[0]) state->docked = true;
     }
-    GUI_Check(GUI_MakeBox(InspectorField(&area, "Maximized")), &state->maximized, "Yes", "No");
+    GUI_Check(GUI_MakeBox(InspectorField("Maximized")), &state->maximized, "Yes", "No");
 
     // Floating rectangle, normalized to the monitor (0..1).
-    line = InspectorField(&area, "X / Y");
-    GUI_Float(GUI_MakeBox(Inset(TakeLeft(&line, line.width / 2), 1)), &state->rect.x, 0, 0.95f);
-    GUI_Float(GUI_MakeBox(Inset(line, 1)), &state->rect.y, 0, 0.95f);
-    line = InspectorField(&area, "Width / height");
-    GUI_Float(GUI_MakeBox(Inset(TakeLeft(&line, line.width / 2), 1)), &state->rect.width, 0.05f, 1);
-    GUI_Float(GUI_MakeBox(Inset(line, 1)), &state->rect.height, 0.05f, 1);
+    Rectangle first, second;
+    FieldHalves(InspectorField("X / Y"), &first, &second);
+    GUI_Float(GUI_MakeBox(first), &state->rect.x, 0, 0.95f);
+    GUI_Float(GUI_MakeBox(second), &state->rect.y, 0, 0.95f);
+    FieldHalves(InspectorField("Width / height"), &first, &second);
+    GUI_Float(GUI_MakeBox(first), &state->rect.width, 0.05f, 1);
+    GUI_Float(GUI_MakeBox(second), &state->rect.height, 0.05f, 1);
 
     bool placement_changed = strcmp(before.monitor, state->monitor) != 0 || before.docked != state->docked ||
                              strcmp(before.slot, state->slot) != 0 || before.maximized != state->maximized ||
@@ -5978,17 +6035,17 @@ static void DrawWindowProperties(Rectangle area, Editor_Win *win)
 
     if (win->type != EWs_Player || win->player == NULL) return;
     Ws_Player *p = &state->player;
-    TakeTop(&area, 4);
-    InspectorLine(&area, "Source", p->source_type == ESource_None ? "empty" : TextFormat("%s %s", SourceLabel(p->source_type), p->source), colors.tx_color_0);
-    GUI_Check(GUI_MakeBox(InspectorField(&area, "Mode")), &p->edit_mode, "Advanced", "Minimal");
-    GUI_Float(GUI_MakeBox(InspectorField(&area, "Volume (0..2)")), &p->volume, 0, 2);
+    GridRow(4);
+    InspectorLine("Source", p->source_type == ESource_None ? "empty" : TextFormat("%s %s", SourceLabel(p->source_type), p->source), colors.tx_color_0);
+    GUI_Check(GUI_MakeBox(InspectorField("Mode")), &p->edit_mode, "Advanced", "Minimal");
+    GUI_Float(GUI_MakeBox(InspectorField("Volume (0..2)")), &p->volume, 0, 2);
     float speed = (float)p->speed;
-    GUI_Float(GUI_MakeBox(InspectorField(&area, "Speed")), &speed, (float)PLAYER_MIN_SPEED, (float)PLAYER_MAX_SPEED);
+    GUI_Float(GUI_MakeBox(InspectorField("Speed")), &speed, (float)PLAYER_MIN_SPEED, (float)PLAYER_MAX_SPEED);
     p->speed = speed;
-    GUI_Check(GUI_MakeBox(InspectorField(&area, "Muted")), &p->muted, "Muted", "Sound on");
+    GUI_Check(GUI_MakeBox(InspectorField("Muted")), &p->muted, "Muted", "Sound on");
     {
         bool repeat = p->repeat;
-        GUI_Check(GUI_MakeBox(InspectorField(&area, "Repeat")), &repeat, "On", "Off");
+        GUI_Check(GUI_MakeBox(InspectorField("Repeat")), &repeat, "On", "Off");
         if (repeat != p->repeat) PlayerWin_ToggleRepeat(win);
     }
     if (before.player.volume != p->volume) Player_SetVolume(win->player, p->volume);
@@ -6004,40 +6061,39 @@ static void DrawWindowManager(Rectangle area)
 {
     GUI_ThemeColors colors = Colors();
     float row = RowHeight();
-    Label("Front to back. Click a name to edit it; the arrows change the order.", (Vector2){ area.x + 4, area.y }, colors.tx_color_1, TEXT_SMALL);
-    TakeTop(&area, row * 0.8f);
+    GUI_GridReset(area);
+    Rectangle note = GridRow(row * 0.8f);
+    Label("Front to back. Click a name to edit it; the arrows change the order.", (Vector2){ note.x + 4, note.y }, colors.tx_color_1, TEXT_SMALL);
 
     if (Win_Find(ED.manager_selected) == NULL) {
         Editor_Win *front = Win_ByBroky(GUI_CTX.state->z_index[0]);
         Util_CopyString(ED.manager_selected, sizeof(ED.manager_selected), front != NULL ? front->id : "");
     }
+    // The list takes at most 45% of the window; each window: its name, then Front / Up / Down / Back.
     int count = Win_ZCount();
-    Rectangle list = TakeTop(&area, FloatMin(area.height * 0.45f, row * (float)count));
+    Rectangle list = GridRow(FloatMin(area.height * 0.45f, row * (float)count));
     BeginScissorModeRect(list);
-    for (int z = 0; z < count && list.height >= row * 0.5f; z++) {
-        Editor_Win *win = Win_ByBroky(GUI_CTX.state->z_index[z]);
-        if (win == NULL) continue;
-        Rectangle item = TakeTop(&list, row);
-        float small = FloatMin(item.width * 0.11f, 70 * Scale());
-        Rectangle back  = TakeRight(&item, small);
-        Rectangle down  = TakeRight(&item, small);
-        Rectangle up    = TakeRight(&item, small);
-        Rectangle front = TakeRight(&item, small);
-        bool selected = strcmp(ED.manager_selected, win->id) == 0;
-        if (AtButton(Inset(item, 1), TextFormat("%d  %s", z + 1, win->title), selected ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray)) {
-            Util_CopyString(ED.manager_selected, sizeof(ED.manager_selected), win->id);
+    GUI_DrawState saved = GridBegin(list);
+        for (int z = 0; z < count && ((float)z + 0.5f) * row <= list.height; z++) {
+            Editor_Win *win = Win_ByBroky(GUI_CTX.state->z_index[z]);
+            if (win == NULL) continue;
+            GridCols(9, row);
+            bool selected = strcmp(ED.manager_selected, win->id) == 0;
+            if (AtButton(Inset(GUI_GridNextXn(5), 1), TextFormat("%d  %s", z + 1, win->title), selected ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray)) {
+                Util_CopyString(ED.manager_selected, sizeof(ED.manager_selected), win->id);
+            }
+            // The order changes after this frame's list is drawn: Win_SetZ moves entries of z_index.
+            if (AtButton(Inset(GUI_GridNextX(), 1), "Front", EGUI_ThemeColor_Gray)) { ED.action = EAction_RaiseWindow; Util_CopyString(ED.action_arg, sizeof(ED.action_arg), win->id); }
+            if (AtButton(Inset(GUI_GridNextX(), 1), "Up", EGUI_ThemeColor_Gray))    { Win_SetZ(win, z - 1); break; }
+            if (AtButton(Inset(GUI_GridNextX(), 1), "Down", EGUI_ThemeColor_Gray))  { Win_SetZ(win, z + 1); break; }
+            if (AtButton(Inset(GUI_GridNextX(), 1), "Back", EGUI_ThemeColor_Gray))  { Win_SetZ(win, count - 1); break; }
         }
-        // The order changes after this frame's list is drawn: Win_SetZ moves entries of z_index.
-        if (AtButton(Inset(front, 1), "Front", EGUI_ThemeColor_Gray)) { ED.action = EAction_RaiseWindow; Util_CopyString(ED.action_arg, sizeof(ED.action_arg), win->id); }
-        if (AtButton(Inset(up, 1), "Up", EGUI_ThemeColor_Gray))       { Win_SetZ(win, z - 1); break; }
-        if (AtButton(Inset(down, 1), "Down", EGUI_ThemeColor_Gray))   { Win_SetZ(win, z + 1); break; }
-        if (AtButton(Inset(back, 1), "Back", EGUI_ThemeColor_Gray))   { Win_SetZ(win, count - 1); break; }
-    }
+    GridEnd(saved);
     BeginScissorModeRect(area);
-    TakeTop(&area, 6);
+    GridRow(6);
 
     Editor_Win *selected = Win_Find(ED.manager_selected);
-    if (selected != NULL) DrawWindowProperties(area, selected);
+    if (selected != NULL) DrawWindowProperties(selected);
 }
 // < WINDOW MANAGER
 
