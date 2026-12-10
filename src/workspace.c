@@ -98,6 +98,16 @@ static void CopyId(char *out, const char *value)
 }
 // < VALUES
 
+const char *Ws_GridName(EWs_Grid grid)
+{
+    switch (grid) {
+    case EWs_Grid_Second:       return "1s";
+    case EWs_Grid_HalfSecond:   return "0.5s";
+    case EWs_Grid_Frame:        return "frame";
+    default:                    return "off";
+    }
+}
+
 // > LIFETIME
 void Workspace_Init(Workspace *ws)
 {
@@ -105,6 +115,7 @@ void Workspace_Init(Workspace *ws)
     Util_CopyString(ws->name, sizeof(ws->name), "Workspace");
     ws->restore_playback = false;
     ws->loop_cache_gb    = WS_LOOP_CACHE_AUTO;
+    ws->snap             = true;
     for (int i = 0; i < Layout_BuiltinCount(); i++) {
         ARRAY_RESERVE_ONE(ws->layouts, ws->layout_count, ws->layout_cap);
         ws->layouts[ws->layout_count++] = *Layout_Builtin(i);
@@ -305,6 +316,17 @@ bool Workspace_Load(Workspace *ws, const char *dir, const char *layouts_dir)
     else                                                                    ws->loop_cache_gb = WS_LOOP_CACHE_AUTO;
     ws->minimal              = ParseBool(Ini_Get(&ini, "workspace", "minimal"), false);
     ws->import_copy          = ParseBool(Ini_Get(&ini, "workspace", "import_copy"), false);
+    ws->snap                 = ParseBool(Ini_Get(&ini, "workspace", "snap"), true);
+    const char *ruler        = Ini_GetOr(&ini, "workspace", "ruler", "time");
+    ws->ruler_frames         = strcmp(ruler, "frames") == 0;
+    if (!ws->ruler_frames && strcmp(ruler, "time") != 0) AddIssue(&ws->issues, "workspace: invalid ruler '%s' (time or frames)", ruler);
+    const char *grid         = Ini_GetOr(&ini, "workspace", "grid", "off");
+    int grid_index           = -1;
+    for (int g = 0; g < EWs_Grid_Count; g++) {
+        if (strcmp(grid, Ws_GridName((EWs_Grid)g)) == 0) grid_index = g;
+    }
+    if (grid_index < 0) AddIssue(&ws->issues, "workspace: invalid grid '%s' (off, 1s, 0.5s or frame)", grid);
+    ws->grid                 = grid_index >= 0 ? (EWs_Grid)grid_index : EWs_Grid_Off;
     ws->normal_window.x      = GetFloatOr(&ini, "workspace", "normal_x", 0);
     ws->normal_window.y      = GetFloatOr(&ini, "workspace", "normal_y", 0);
     ws->normal_window.width  = GetFloatOr(&ini, "workspace", "normal_width", 0);
@@ -473,6 +495,9 @@ bool Workspace_Save(const Workspace *ws, const char *dir)
     Ini_Set(&ini, "workspace", "loop_cache", loop_cache);
     SetBool(&ini, "workspace", "minimal", ws->minimal);
     SetBool(&ini, "workspace", "import_copy", ws->import_copy);
+    SetBool(&ini, "workspace", "snap", ws->snap);
+    Ini_Set(&ini, "workspace", "grid", Ws_GridName(ws->grid));
+    Ini_Set(&ini, "workspace", "ruler", ws->ruler_frames ? "frames" : "time");
     SetFloat(&ini, "workspace", "normal_x", ws->normal_window.x);
     SetFloat(&ini, "workspace", "normal_y", ws->normal_window.y);
     SetFloat(&ini, "workspace", "normal_width", ws->normal_window.width);

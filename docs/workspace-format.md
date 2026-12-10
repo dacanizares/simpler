@@ -21,6 +21,9 @@ name=Workspace
 desktop_mode=false
 restore_playback=false
 loop_cache=auto
+snap=true
+grid=off
+ruler=time
 normal_x=100
 normal_y=80
 normal_width=1600
@@ -45,6 +48,9 @@ height=1440
 | `loop_cache` | auto | Memory for A/B loops of all players together: `auto` (a quarter of the RAM, at most a third of what is available), `off`, or a number of GB ([player.md](player.md#performance)) |
 | `minimal` | false | Open the minimal audio player (albums and a music player) instead of the editor windows |
 | `import_copy` | false | **Copy into project** toggle: files imported from the editor (Import media, dropped files, Audacity sessions) are copied into `media/` instead of referenced in place |
+| `snap` | true | Compositor: mouse edits snap to clip edges, playhead, A/B, the start and the grid (key `N`) |
+| `grid` | off | Compositor grid, drawn and snapped to: `off`, `1s`, `0.5s` or `frame` (export fps; key `G`) |
+| `ruler` | time | Compositor ruler in `time` or `frames` of the export fps; in frames, unsnapped positions round to whole frames (key `T`) |
 | `normal_x/y/width/height` | none | Editor window geometry in normal mode (desktop pixels) |
 | `preset` | empty | Current preset: the last one loaded or saved; **Save preset** overwrites it |
 

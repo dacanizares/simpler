@@ -10,6 +10,7 @@
 #include "ini.h"
 #include "layout.h"
 #include "project.h"
+#include "snap.h"
 #include "source.h"
 #include "viewport.h"
 #include "workspace.h"
@@ -672,6 +673,74 @@ static void TestTagsAndPasskey(const char *work_dir)
     Project_Free(&project);
 }
 
+// Compositor snapping (pure) and the clip moves the GUI's keys and drags use.
+static void TestSnap(const char *work_dir)
+{
+    // Grids: 25 fps = 40 ms lines; 30000/1001 fps lines are rounded to whole ms.
+    CHECK(Snap_GridNearest(1019, 40.0) == 1000 && Snap_GridNearest(1021, 40.0) == 1040, "nearest 25 fps frame line");
+    double ntsc = 1001.0 / 30.0;
+    CHECK(Snap_GridTime(1, ntsc) == 33 && Snap_GridTime(3, ntsc) == 100 && Snap_GridIndex(100, ntsc) == 3 && Snap_GridIndex(99, ntsc) == 2,
+          "29.97 fps frame lines and indices");
+    CHECK(Snap_GridStep(1000, 40.0, 1) == 1040 && Snap_GridStep(1000, 40.0, -10) == 600, "one and ten frames from a frame line");
+    CHECK(Snap_GridStep(1010, 40.0, 1) == 1040 && Snap_GridStep(1010, 40.0, -1) == 1000, "from between frames the first step goes to the neighbour line");
+    CHECK(Snap_GridStep(20, 40.0, -3) == 0, "frame steps stop at 0");
+
+    Snap_Targets targets = { 0 };
+    Snap_Add(&targets, 0);
+    Snap_Add(&targets, 5000);
+    Snap_Add(&targets, 8000);
+    CHECK(!Snap_Add(&targets, -5) && targets.count == 3, "negative targets ignored");
+    Snap_Match match;
+    // A move: start 4900, end 7950 (length 3050). The end is 50 ms from 8000, the start 100 from 5000.
+    int64_t edges[2] = { 4900, 7950 };
+    CHECK(Snap_Find(&targets, NULL, 0, edges, 2, 120, &match) && match.shift == 50 && match.target == 8000 && match.on_target,
+          "a move snaps the nearer edge (end to 8000)");
+    CHECK(!Snap_Find(&targets, NULL, 0, edges, 2, 40, &match), "nothing within the threshold: no snap");
+    double grid[1] = { 1000.0 };
+    int64_t near_grid[1] = { 6010 };
+    CHECK(Snap_Find(&targets, grid, 1, near_grid, 1, 100, &match) && match.target == 6000 && !match.on_target, "grid line when no target is near");
+    int64_t tie[1] = { 5000 };
+    CHECK(Snap_Find(&targets, grid, 1, tie, 1, 100, &match) && match.on_target && match.shift == 0, "a target beats a grid line at the same distance");
+    int64_t at = 0;
+    CHECK(Snap_Previous(&targets, 5000, &at) && at == 0 && Snap_Next(&targets, 5000, &at) && at == 8000 && !Snap_Next(&targets, 8000, &at),
+          "previous / next edge from the playhead");
+    CHECK(Snap_Count(&targets, 5000) == 1 && Snap_Count(&targets, 1) == 0, "count targets at a time");
+
+    // Timeline edges and clip moves between tracks.
+    char root[PATH_LEN];
+    Util_JoinPath(root, sizeof(root), work_dir, "snap project");
+    Project project;
+    CHECK(Project_Create(root, "Snap") && Project_Open(&project, root), "snap project");
+    WriteMedia(&project, "voice", "voice.wav", 60000);
+    Project_Reload(&project);
+    Block_Create(&project, "voice", "a", 0, 2000, NULL);
+    Block_Create(&project, "voice", "b", 10000, 13000, NULL);
+    Timeline *timeline = Timeline_Find(&project, "main");
+    Timeline_Append(&project, timeline, "a");
+    Timeline_AddTrack(&project, timeline, "fx", NULL);
+    Timeline_AddTrack(&project, timeline, "music", NULL);
+    CHECK(Timeline_AddClip(&project, timeline, "fx", "b", 4000) == 0 && Timeline_AddClip(&project, timeline, "music", "b", 1000) == 0, "clips placed");
+    int fx = Timeline_FindTrack(timeline, "fx"), music = Timeline_FindTrack(timeline, "music"), main_track = Timeline_MainTrack(timeline);
+    Snap_Clear(&targets);
+    Snap_AddTimelineEdges(&targets, &project, timeline, fx, 0);
+    CHECK(targets.count == 4 && Snap_Count(&targets, 2000) == 1 && Snap_Count(&targets, 4000) == 1 && Snap_Count(&targets, 7000) == 0,
+          "timeline edges without the edited clip (%d)", targets.count);
+    CHECK(Timeline_ClipFitsAt(&project, timeline, fx, 0, 5000, 3000), "a clip fits over its own old place");
+    CHECK(!Timeline_ClipFitsAt(&project, timeline, music, -1, 3000, 3000) && strstr(Error_Get(), "overlap") != NULL, "an overlap is refused with the reason");
+    CHECK(!Timeline_ClipFitsAt(&project, timeline, main_track, -1, 9000, 1000), "the main track takes no clips");
+    CHECK(Timeline_MoveClipToTrack(&project, timeline, "fx", 0, "music", 4000) == 1 && timeline->tracks[fx].clip_count == 0 &&
+          timeline->tracks[music].clip_count == 2, "move a clip to another track");
+    CHECK(Timeline_MoveClipToTrack(&project, timeline, "music", 1, "music", 4100) == 1 && timeline->tracks[music].clips[1].start_ms == 4100,
+          "move within the same track");
+    CHECK(Timeline_MoveClipToTrack(&project, timeline, "music", 1, "fx", -1) < 0 && timeline->tracks[music].clip_count == 2, "a refused move changes nothing");
+    Project reopened;
+    CHECK(Project_Open(&reopened, root) && Timeline_Find(&reopened, "main")->tracks[Timeline_FindTrack(Timeline_Find(&reopened, "main"), "music")].clip_count == 2,
+          "the move is saved");
+    Project_Free(&reopened);
+    Project_Free(&project);
+    Snap_Free(&targets);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) {
@@ -686,6 +755,7 @@ int main(int argc, char **argv)
     TestLayout(argv[1]);
     TestSourcesAndWorkspace(argv[1]);
     TestTagsAndPasskey(argv[1]);
+    TestSnap(argv[1]);
     printf("%s: %d failure(s)\n", FAILURES ? "FAILED" : "passed", FAILURES);
     return FAILURES ? 1 : 0;
 }

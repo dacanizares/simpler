@@ -95,6 +95,12 @@ bool    Timeline_SetTrack(Project *project, Timeline *timeline, const char *trac
 // Clips: refused when they would overlap another clip of the track. Returns the clip index.
 int     Timeline_AddClip(Project *project, Timeline *timeline, const char *track_id, const char *block_id, int64_t start_ms);
 bool    Timeline_MoveClip(Project *project, Timeline *timeline, const char *track_id, int index, int64_t start_ms);
+// Moves clip `index` of track `from_id` to track `to_id` at `start_ms` with its fades and gain
+// (the same track: Timeline_MoveClip). Refused if it overlaps there. Returns its new index.
+int     Timeline_MoveClipToTrack(Project *project, Timeline *timeline, const char *from_id, int index, const char *to_id, int64_t start_ms);
+// Would [start, start + length) fit on track index `track` (clip `skip` ignored, -1 = none)?
+// False with Error_Set saying why: main track, before 0, or the clip it would overlap.
+bool    Timeline_ClipFitsAt(Project *project, const Timeline *timeline, int track, int skip, int64_t start_ms, int64_t length_ms);
 bool    Timeline_RemoveClip(Project *project, Timeline *timeline, const char *track_id, int index);
 int64_t Timeline_ClipEnd(Project *project, const Timeline_Clip *clip);
 // Fades and gain of one clip (refused when the fades together are longer than the clip).

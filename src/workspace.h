@@ -73,6 +73,17 @@ typedef struct {
 
 #define WS_LOOP_CACHE_AUTO  (-1)
 
+// Compositor grid (workspace `grid`): lines drawn and snapped to while snap is on.
+typedef enum {
+    EWs_Grid_Off,
+    EWs_Grid_Second,        // 1s
+    EWs_Grid_HalfSecond,    // 0.5s
+    EWs_Grid_Frame,         // frame: the export fps
+    EWs_Grid_Count
+} EWs_Grid;
+
+const char *Ws_GridName(EWs_Grid grid);
+
 typedef struct {
     char            name[NAME_LEN];
     bool            desktop_mode;
@@ -80,6 +91,9 @@ typedef struct {
     int             loop_cache_gb;      // Loop cache limit for all players: WS_LOOP_CACHE_AUTO, 0 = off, or GB
     bool            minimal;            // Minimal audio player instead of the editor windows
     bool            import_copy;        // Imports from the editor copy files into the project's media/
+    bool            snap;               // Compositor: mouse edits snap to edges, marks and the grid
+    EWs_Grid        grid;
+    bool            ruler_frames;       // Compositor ruler in frames of the export fps (else time)
     View_Rect       normal_window;      // Desktop geometry of the normal window (0 size: default)
     char            preset[ID_LEN];     // Preset last loaded or saved ("" = none): Save overwrites it
 

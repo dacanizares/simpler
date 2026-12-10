@@ -726,6 +726,14 @@ static bool ClipFits(Project *project, const Timeline_Track *track, int skip, in
     return true;
 }
 
+bool Timeline_ClipFitsAt(Project *project, const Timeline *timeline, int track, int skip, int64_t start_ms, int64_t length_ms)
+{
+    if (track < 0 || track >= timeline->track_count) { Error_Set("no such track"); return false; }
+    if (strcmp(timeline->tracks[track].id, TIMELINE_MAIN_TRACK) == 0) { Error_Set("the main track is a sequence: clips cannot be placed on it"); return false; }
+    if (start_ms < 0) { Error_Set("clip start must be >= 0"); return false; }
+    return ClipFits(project, &timeline->tracks[track], skip, start_ms, length_ms);
+}
+
 static int SortTrack(Timeline_Track *track, int keep_index)
 {
     Timeline_Clip kept = track->clips[keep_index];
@@ -772,6 +780,30 @@ bool Timeline_MoveClip(Project *project, Timeline *timeline, const char *track_i
     clip->start_ms = start_ms;
     SortTrack(track, index);
     return Timeline_Save(project, timeline);
+}
+
+int Timeline_MoveClipToTrack(Project *project, Timeline *timeline, const char *from_id, int index, const char *to_id, int64_t start_ms)
+{
+    Timeline_Track *from = TrackOrError(timeline, from_id);
+    if (from == NULL || !CheckClip(from, index)) return -1;
+    if (strcmp(from_id, to_id) == 0) {
+        if (!Timeline_MoveClip(project, timeline, from_id, index, start_ms)) return -1;
+        return Timeline_TrackClipAt(project, timeline, Timeline_FindTrack(timeline, from_id), start_ms);
+    }
+    int to_index = Timeline_FindTrack(timeline, to_id);
+    Timeline_Clip moving = from->clips[index];
+    int64_t length = Timeline_ClipEnd(project, &moving) - moving.start_ms;
+    if (to_index < 0) { Error_Set("timeline '%s' has no track '%s'", timeline->id, to_id); return -1; }
+    if (!Timeline_ClipFitsAt(project, timeline, to_index, -1, start_ms, length)) return -1;
+    // Removed from its track, then placed on the other one with its fades and gain: one save.
+    memmove(&from->clips[index], &from->clips[index + 1], (size_t)(from->clip_count - index - 1) * sizeof(Timeline_Clip));
+    from->clip_count--;
+    Timeline_Track *to = &timeline->tracks[to_index];
+    ARRAY_RESERVE_ONE(to->clips, to->clip_count, to->clip_cap);
+    moving.start_ms = start_ms;
+    to->clips[to->clip_count++] = moving;
+    int placed = SortTrack(to, to->clip_count - 1);
+    return Timeline_Save(project, timeline) ? placed : -1;
 }
 
 bool Timeline_RemoveClip(Project *project, Timeline *timeline, const char *track_id, int index)

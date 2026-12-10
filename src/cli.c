@@ -726,7 +726,7 @@ static bool SetTimelineValue(Timeline *timeline, const char *key, const char *va
 }
 
 #define TRACK_USAGE "timeline track ID add [TRACK] [--name NAME] | remove TRACK [--force] | move TRACK POS | set TRACK name|volume|muted VALUE"
-#define CLIP_USAGE  "timeline clip ID add TRACK BLOCK START | move TRACK N START | remove TRACK N |\n" \
+#define CLIP_USAGE  "timeline clip ID add TRACK BLOCK START | move TRACK N START [TO_TRACK] | remove TRACK N |\n" \
                     "       set TRACK N fade_in|fade_out|gain VALUE | trim TRACK N SRC_START SRC_END | split TRACK N OFFSET"
 
 static int CmdTrack(Project *project, Timeline *timeline, char **params, int count)
@@ -779,9 +779,10 @@ static int CmdClip(Project *project, Timeline *timeline, char **params, int coun
         if (!ParseTime(params[3], &start)) return CLI_USAGE;
         ok = Timeline_AddClip(project, timeline, params[1], params[2], start) >= 0;
     } else if (strcmp(action, "move") == 0) {
-        if (count != 4) return Usage(CLIP_USAGE);
+        if (count != 4 && count != 5) return Usage(CLIP_USAGE);
         if (!ParsePosition(params[2], &index) || !ParseTime(params[3], &start)) return CLI_USAGE;
-        ok = Timeline_MoveClip(project, timeline, params[1], index, start);
+        if (count == 5) ok = Timeline_MoveClipToTrack(project, timeline, params[1], index, params[4], start) >= 0;
+        else            ok = Timeline_MoveClip(project, timeline, params[1], index, start);
     } else if (strcmp(action, "remove") == 0) {
         if (count != 3) return Usage(CLIP_USAGE);
         if (!ParsePosition(params[2], &index)) return CLI_USAGE;
