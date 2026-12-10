@@ -80,6 +80,8 @@ typedef struct {
 
 // Filter that applies a segment's envelope to its sound, for a stream that starts `offset_ms`
 // into the segment (timestamps from 0); the output is stereo. Empty when the segment has no envelope.
+// Sound-only outputs, by extension (.mp3 .m4a .opus .ogg .flac .wav): no picture, one ffmpeg run.
+bool    Ffmpeg_IsAudioOutput(const char *path);
 void    Ffmpeg_EnvelopeFilter(const Ffmpeg_Segment *segment, int64_t offset_ms, char *out, size_t size);
 
 // One track of a layered export: segments covering the whole length (gaps have an empty path).
@@ -127,6 +129,8 @@ int     Ffmpeg_BuildExportStepArgs(const Ffmpeg_Export *job, int step, char ***o
 int64_t Ffmpeg_ProcessMemoryMb(pid_t pid);
 int64_t Ffmpeg_MemoryLimitMb(const Ffmpeg_ExportSettings *settings);
 void    Ffmpeg_FreeArgs(char **argv, int argc);
+// True when any piece of the job has a picture (otherwise a sound file is the natural output).
+bool    Ffmpeg_ExportHasPicture(const Ffmpeg_Export *job);
 bool    Ffmpeg_RunExport(Ffmpeg_Export *job, void (*on_progress)(const Ffmpeg_Export *job, void *user), void *user);
 bool    Ffmpeg_StartExportThread(Ffmpeg_Export *job);
 void    Ffmpeg_JoinExportThread(Ffmpeg_Export *job);

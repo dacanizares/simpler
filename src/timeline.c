@@ -1009,4 +1009,28 @@ bool Timeline_PrepareExport(Project *project, const Timeline *timeline, Ffmpeg_E
     job->total_ms = total;
     return true;
 }
+static bool BlockHasPicture(Project *project, const char *block_id)
+{
+    Block *block = Block_Find(project, block_id);
+    Media *media = block != NULL ? Media_Find(project, block->media_id) : NULL;
+    return media != NULL && media->has_video;
+}
+
+bool Timeline_HasPicture(Project *project, const Timeline *timeline)
+{
+    for (int i = 0; i < timeline->entry_count; i++) if (BlockHasPicture(project, timeline->entries[i])) return true;
+    for (int t = 0; t < timeline->track_count; t++) {
+        for (int c = 0; c < timeline->tracks[t].clip_count; c++) {
+            if (BlockHasPicture(project, timeline->tracks[t].clips[c].block)) return true;
+        }
+    }
+    return false;
+}
+
+void Timeline_DefaultExportPath(Project *project, const Timeline *timeline, char *out, size_t size)
+{
+    char relative[PATH_LEN];
+    snprintf(relative, sizeof(relative), "export/%s.%s", timeline->id, Timeline_HasPicture(project, timeline) ? "mp4" : "mp3");
+    Project_Path(project, relative, out, size);
+}
 // < TRACKS

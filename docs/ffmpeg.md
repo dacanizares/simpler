@@ -71,6 +71,29 @@ grows with the number of entries (measured about 30 MB per entry at 1080p, 72 en
 The `-filter_complex` argument also grows (Linux limits one argument to 128 KiB). Long timelines
 are therefore exported in parts. A stream-copy fast path is not implemented: correctness over speed.
 
+### Clip envelopes (fades and gain)
+
+A clip with `fade_in`, `fade_out` or `gain` gets, right after its `atrim,asetpts`:
+
+```text
+aformat=channel_layouts=stereo,aeval=exprs='val(ch)*G*clip((t+O)/FI,0,1)*clip((L-(t+O))/FO,0,1)':c=same
+```
+
+`L` is the clip length, `O` the offset the stream starts at (0 in the export; the seek position
+inside the clip in the player, whose decoder applies the same filter before any tempo change).
+`aeval` works per sample, so the ramps have no steps; the media file is never changed. The
+`aformat` comes first because `aeval` with `c=same` cannot turn a mono input into the stereo the
+callers ask for (ffmpeg then outputs nothing).
+
+### Sound-only export
+
+An output ending in `.mp3 .m4a .opus .ogg .flac .wav` is a sound file: each piece with sound is
+an input opened with `-vn` (no picture is decoded), the sound chains are the ones above, each
+track is concatenated and the tracks mixed (`amix=normalize=0`) at their volume, then encoded with
+`libmp3lame`, `aac` (`ipod` muxer), `libopus`, `libvorbis`, `flac` or `pcm_s16le`. It is one run,
+never in parts (sound decoders are small: a 4 s test uses about 60 MB, against 1.2 GB for the same
+timeline as 1080p video); at most 200 pieces with sound.
+
 ### Long timelines: parts
 
 When a timeline has more than `max_inputs` entries (`[export]`, default 16), the export runs in

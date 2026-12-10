@@ -2501,9 +2501,8 @@ static void RunAction(EAction action, Rectangle timeline_area)
         if (timeline == NULL) break;
         if (ED.exporting) { SetStatus(true, "An export is already running"); break; }
         {
-            char output[PATH_LEN], relative[PATH_LEN];
-            snprintf(relative, sizeof(relative), "export/%s.mp4", timeline->id);
-            Project_Path(&ED.project, relative, output, sizeof(output));
+            char output[PATH_LEN];
+            Timeline_DefaultExportPath(&ED.project, timeline, output, sizeof(output));
             OpenPrompt(EPrompt_Export, TextFormat("Export '%s' to:", timeline->id), output);
         }
         break;

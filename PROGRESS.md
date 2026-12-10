@@ -196,7 +196,8 @@ sessions (`.aup3`, float32 copies of every edit: 540 MB for a 12 min session) as
       `timeline clip set|trim|split`; per-sample `aeval` in export and in the player's decoder
       (works from any seek offset, before the tempo change). Tests: engine filter text, player
       fade/silence, functional export levels, split/trim/fork, unknown option kept.
-- [ ] Audio-only export (`.mp3` / `.wav` / `.flac` / `.m4a` by extension): no picture encoded.
+- [x] Sound-only export by extension (`.mp3 .m4a .opus .ogg .flac .wav`): `-vn` inputs, tracks
+      mixed, one run; default `export/ID.mp3` for timelines without pictures. 4 s: 62 MB vs 1.2 GB.
 - [ ] GUI: waveform in clips (small peak cache), fade handles, edge trim, split at playhead, gain.
 - [ ] `.aup3` importer (tools/): tracks, clips, gains; tracks whose audio was changed inside
       Audacity extracted once to FLAC; fades estimated from the clip edges.

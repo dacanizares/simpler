@@ -116,6 +116,10 @@ bool    Timeline_TrackSegments(Project *project, const Timeline *timeline, int t
 // Fills an export job: one sequence (segments) for a timeline with only "main", otherwise one
 // layer per track, bottom to top.
 bool    Timeline_PrepareExport(Project *project, const Timeline *timeline, Ffmpeg_Export *job);
+// True when any entry or clip comes from a media with a picture (else export a sound file).
+bool    Timeline_HasPicture(Project *project, const Timeline *timeline);
+// Default export path: export/<id>.mp4, or export/<id>.mp3 for a timeline without pictures.
+void    Timeline_DefaultExportPath(Project *project, const Timeline *timeline, char *out, size_t size);
 int64_t Timeline_EntryStart(Project *project, const Timeline *timeline, int index);
 bool    Timeline_Resolve(Project *project, const Timeline *timeline, int64_t time_ms, Timeline_Position *out);
 bool    Timeline_BuildSegments(Project *project, const Timeline *timeline, Ffmpeg_Segment **out_segments, int *out_count);

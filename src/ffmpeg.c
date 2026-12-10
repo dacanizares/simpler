@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/wait.h>
 #ifdef __linux__
 #include <sys/prctl.h>
@@ -547,6 +548,44 @@ static int BuildGraphArgs(const Ffmpeg_ExportSettings *s, const Ffmpeg_Segment *
 }
 
 // > LAYERS
+// The sound of one segment as [l<layer>a<item>]: exactly its length, stereo float at the output
+// rate, with the clip envelope; silence when `input` is -1 (gaps, files without sound).
+static void AppendSegmentSound(TextBuilder *graph, const Ffmpeg_Segment *segment, int input, int sample_rate, int layer, int item)
+{
+    char duration[32];
+    SecondsText(duration, sizeof(duration), segment->end_ms - segment->start_ms);
+    if (input >= 0) {
+        char envelope[256];
+        Ffmpeg_EnvelopeFilter(segment, 0, envelope, sizeof(envelope));
+        TextAppend(graph, "[%d:a:0]atrim=duration=%s,asetpts=PTS-STARTPTS,%s%saresample=%d,", input, duration,
+                   envelope, envelope[0] ? "," : "", sample_rate);
+    } else {
+        TextAppend(graph, "anullsrc=channel_layout=stereo:sample_rate=%d,", sample_rate);
+    }
+    TextAppend(graph, "aformat=sample_fmts=fltp:sample_rates=%d:channel_layouts=stereo,apad=whole_dur=%s,atrim=duration=%s[l%da%d];",
+               sample_rate, duration, duration, layer, item);
+}
+
+// Unmuted layers at their volume, mixed without normalization, as [aout]; silence when all are muted.
+static void AppendSoundMix(TextBuilder *graph, const Ffmpeg_Layer *layers, int layer_count, int sample_rate, int64_t total_ms)
+{
+    int mixed = 0;
+    for (int l = 0; l < layer_count; l++) {
+        if (layers[l].muted) { TextAppend(graph, "[l%da]anullsink;", l); continue; }
+        TextAppend(graph, "[l%da]volume=%.4f[m%d];", l, (double)layers[l].volume, mixed++);
+    }
+    char total[32];
+    SecondsText(total, sizeof(total), total_ms);
+    if (mixed == 0) {
+        TextAppend(graph, "anullsrc=channel_layout=stereo:sample_rate=%d,atrim=duration=%s[aout]", sample_rate, total);
+    } else if (mixed == 1) {
+        TextAppend(graph, "[m0]anull[aout]");
+    } else {
+        for (int m = 0; m < mixed; m++) TextAppend(graph, "[m%d]", m);
+        TextAppend(graph, "amix=inputs=%d:normalize=0:duration=longest[aout]", mixed);
+    }
+}
+
 // Several tracks in one run. Each track is a full-length sequence of segments (gaps have an empty
 // path) concatenated into one stream; pictures are RGBA-like (yuva420p) and anything without a
 // picture (gaps, audio-only clips) is transparent. The tracks are overlaid bottom to top on
@@ -591,14 +630,7 @@ static int BuildLayeredArgs(const Ffmpeg_Export *job, const char *output_arg, ch
             } else {
                 TextAppend(&graph, "color=c=black@0.0:s=%dx%d:r=%s:d=%s,format=yuva420p,setsar=1[l%dv%d];", s->width, s->height, s->fps, duration, l, i);
             }
-            if (real && segment->has_audio) {
-                char envelope[256];
-                Ffmpeg_EnvelopeFilter(segment, 0, envelope, sizeof(envelope));
-                TextAppend(&graph, "[%d:a:0]atrim=duration=%s,asetpts=PTS-STARTPTS,%s%saresample=%d,", index, duration,
-                           envelope, envelope[0] ? "," : "", s->sample_rate);
-            } else                            TextAppend(&graph, "anullsrc=channel_layout=stereo:sample_rate=%d,", s->sample_rate);
-            TextAppend(&graph, "aformat=sample_fmts=fltp:sample_rates=%d:channel_layouts=stereo,apad=whole_dur=%s,atrim=duration=%s[l%da%d];",
-                s->sample_rate, duration, duration, l, i);
+            AppendSegmentSound(&graph, segment, real && segment->has_audio ? index : -1, s->sample_rate, l, i);
         }
         for (int i = 0; i < layer->count; i++) TextAppend(&graph, "[l%dv%d][l%da%d]", l, i, l, i);
         TextAppend(&graph, "concat=n=%d:v=1:a=1[l%dv][l%da];", layer->count, l, l);
@@ -614,17 +646,7 @@ static int BuildLayeredArgs(const Ffmpeg_Export *job, const char *output_arg, ch
     TextAppend(&graph, "[c%d]format=yuv420p[vout];", job->layer_count);
 
     // Sound: unmuted tracks at their volume, mixed without normalization.
-    int mixed = 0;
-    for (int l = 0; l < job->layer_count; l++) {
-        if (job->layers[l].muted) { TextAppend(&graph, "[l%da]anullsink;", l); continue; }
-        TextAppend(&graph, "[l%da]volume=%.4f[m%d];", l, (double)job->layers[l].volume, mixed++);
-    }
-    if (mixed == 0) {
-        TextAppend(&graph, "anullsrc=channel_layout=stereo:sample_rate=%d,atrim=duration=%s[aout]", s->sample_rate, total);
-    } else {
-        for (int m = 0; m < mixed; m++) TextAppend(&graph, "[m%d]", m);
-        TextAppend(&graph, "amix=inputs=%d:normalize=0:duration=longest[aout]", mixed);
-    }
+    AppendSoundMix(&graph, job->layers, job->layer_count, s->sample_rate, job->total_ms);
 
     ArgPush(&args, "-filter_complex"); ArgPush(&args, graph.text);
     free(graph.text);
@@ -637,6 +659,122 @@ static int BuildLayeredArgs(const Ffmpeg_Export *job, const char *output_arg, ch
     ArgPush(&args, output_arg);
     return FinishArgs(&args, out_argv);
 }
+
+// > AUDIO ONLY
+// Sound files by extension: no picture is decoded or encoded, one ffmpeg run, never in parts.
+typedef struct {
+    const char  *extension;
+    const char  *muxer;
+    const char  *codec;
+    bool        bitrate;    // Lossy: uses audio_bitrate
+} AudioFormat;
+
+static const AudioFormat AUDIO_FORMATS[] = {
+    { ".mp3",  "mp3",  "libmp3lame", true  },
+    { ".m4a",  "ipod", "aac",        true  },
+    { ".opus", "ogg",  "libopus",    true  },
+    { ".ogg",  "ogg",  "libvorbis",  true  },
+    { ".flac", "flac", "flac",       false },
+    { ".wav",  "wav",  "pcm_s16le",  false },
+};
+
+static const AudioFormat *AudioFormatOf(const char *path)
+{
+    size_t length = strlen(path);
+    for (size_t f = 0; f < sizeof(AUDIO_FORMATS) / sizeof(AUDIO_FORMATS[0]); f++) {
+        size_t ext = strlen(AUDIO_FORMATS[f].extension);
+        if (length > ext && strcasecmp(path + length - ext, AUDIO_FORMATS[f].extension) == 0) return &AUDIO_FORMATS[f];
+    }
+    return NULL;
+}
+
+bool Ffmpeg_IsAudioOutput(const char *path)
+{
+    return AudioFormatOf(path) != NULL;
+}
+
+bool Ffmpeg_ExportHasPicture(const Ffmpeg_Export *job)
+{
+    for (int i = 0; i < job->segment_count; i++) if (job->segments[i].has_video) return true;
+    for (int l = 0; l < job->layer_count; l++) {
+        for (int i = 0; i < job->layers[l].count; i++) if (job->layers[l].segments[i].has_video) return true;
+    }
+    return false;
+}
+
+// A plain sequence is one layer at full volume.
+static const Ffmpeg_Layer *SoundLayers(const Ffmpeg_Export *job, Ffmpeg_Layer *single, int *count)
+{
+    if (job->layer_count > 0) { *count = job->layer_count; return job->layers; }
+    *single = (Ffmpeg_Layer){ .segments = job->segments, .count = job->segment_count, .volume = 1.0f };
+    *count  = 1;
+    return single;
+}
+
+static int SoundInputCount(const Ffmpeg_Export *job)
+{
+    Ffmpeg_Layer single;
+    int count = 0, inputs = 0;
+    const Ffmpeg_Layer *layers = SoundLayers(job, &single, &count);
+    for (int l = 0; l < count; l++) {
+        for (int i = 0; i < layers[l].count; i++) inputs += layers[l].segments[i].path[0] != '\0' && layers[l].segments[i].has_audio;
+    }
+    return inputs;
+}
+
+static int BuildAudioArgs(const Ffmpeg_Export *job, const AudioFormat *format, const char *output_arg, char ***out_argv)
+{
+    const Ffmpeg_ExportSettings *s = &job->settings;
+    Ffmpeg_Layer single;
+    int layer_count = 0;
+    const Ffmpeg_Layer *layers = SoundLayers(job, &single, &layer_count);
+    ArgList args = { 0 };
+    PushHead(&args);
+
+    for (int l = 0; l < layer_count; l++) {
+        for (int i = 0; i < layers[l].count; i++) {
+            const Ffmpeg_Segment *segment = &layers[l].segments[i];
+            if (segment->path[0] == '\0' || !segment->has_audio) continue;
+            char start[32], duration[32], path_arg[PATH_LEN + 8];
+            SecondsText(start, sizeof(start), segment->start_ms);
+            SecondsText(duration, sizeof(duration), segment->end_ms - segment->start_ms);
+            Ffmpeg_InputArg(path_arg, sizeof(path_arg), segment->path);
+            ArgPush(&args, "-vn");
+            ArgPush(&args, "-ss"); ArgPush(&args, start);
+            ArgPush(&args, "-t");  ArgPush(&args, duration);
+            ArgPush(&args, "-i");  ArgPush(&args, path_arg);
+        }
+    }
+
+    TextBuilder graph = { 0 };
+    int input = 0;
+    for (int l = 0; l < layer_count; l++) {
+        const Ffmpeg_Layer *layer = &layers[l];
+        for (int i = 0; i < layer->count; i++) {
+            const Ffmpeg_Segment *segment = &layer->segments[i];
+            bool sound = segment->path[0] != '\0' && segment->has_audio;
+            AppendSegmentSound(&graph, segment, sound ? input++ : -1, s->sample_rate, l, i);
+        }
+        for (int i = 0; i < layer->count; i++) TextAppend(&graph, "[l%da%d]", l, i);
+        TextAppend(&graph, "concat=n=%d:v=0:a=1[l%da];", layer->count, l);
+    }
+    AppendSoundMix(&graph, layers, layer_count, s->sample_rate, job->total_ms);
+
+    char bitrate[16], sample_rate[16];
+    snprintf(bitrate, sizeof(bitrate), "%dk", s->audio_bitrate_k);
+    snprintf(sample_rate, sizeof(sample_rate), "%d", s->sample_rate);
+    ArgPush(&args, "-filter_complex"); ArgPush(&args, graph.text);
+    free(graph.text);
+    ArgPush(&args, "-map"); ArgPush(&args, "[aout]");
+    ArgPush(&args, "-c:a"); ArgPush(&args, format->codec);
+    if (format->bitrate) { ArgPush(&args, "-b:a"); ArgPush(&args, bitrate); }
+    ArgPush(&args, "-ar"); ArgPush(&args, sample_rate);
+    if (strcmp(format->muxer, "ipod") == 0) { ArgPush(&args, "-movflags"); ArgPush(&args, "+faststart"); }
+    ArgPush(&args, "-f"); ArgPush(&args, format->muxer);
+    ArgPush(&args, output_arg);
+    return FinishArgs(&args, out_argv);
+}
+// < AUDIO ONLY
 
 static int LayeredInputCount(const Ffmpeg_Export *job)
 {
@@ -651,7 +789,7 @@ static int LayeredInputCount(const Ffmpeg_Export *job)
 // > CHUNKS
 static int ChunkCount(const Ffmpeg_Export *job)
 {
-    if (job->layer_count > 0) return 1;
+    if (job->layer_count > 0 || AudioFormatOf(job->output_path) != NULL) return 1;
     int size = job->settings.max_inputs > 0 ? job->settings.max_inputs : FFMPEG_DEFAULT_MAX_INPUTS;
     return (job->segment_count + size - 1) / size;
 }
@@ -726,7 +864,9 @@ int Ffmpeg_BuildExportStepArgs(const Ffmpeg_Export *job, int step, char ***out_a
     snprintf(final_part, sizeof(final_part), "%s.part", job->output_path);
     Ffmpeg_InputArg(final_arg, sizeof(final_arg), final_part);
 
-    if (job->layer_count > 0) return BuildLayeredArgs(job, final_arg, out_argv);
+    const AudioFormat *audio = AudioFormatOf(job->output_path);
+    if (audio != NULL)         return BuildAudioArgs(job, audio, final_arg, out_argv);
+    if (job->layer_count > 0)  return BuildLayeredArgs(job, final_arg, out_argv);
     int chunks = ChunkCount(job);
     if (chunks <= 1) return BuildGraphArgs(&job->settings, job->segments, job->segment_count, false, final_arg, out_argv);
 
@@ -878,7 +1018,7 @@ bool Ffmpeg_RunExport(Ffmpeg_Export *job, Progress_Callback on_progress, void *u
         // Every layer covers the whole length.
         job->total_ms = 0;
         for (int i = 0; i < job->layers[0].count; i++) job->total_ms += job->layers[0].segments[i].end_ms - job->layers[0].segments[i].start_ms;
-        if (LayeredInputCount(job) > FFMPEG_MAX_INPUTS_LIMIT) {
+        if (AudioFormatOf(job->output_path) == NULL && LayeredInputCount(job) > FFMPEG_MAX_INPUTS_LIMIT) {
             snprintf(job->error, sizeof(job->error), "a layered export uses at most %d clips (this one has %d)", FFMPEG_MAX_INPUTS_LIMIT, LayeredInputCount(job));
             job->state = EFfmpeg_Export_Failed;
             return false;
@@ -890,6 +1030,11 @@ bool Ffmpeg_RunExport(Ffmpeg_Export *job, Progress_Callback on_progress, void *u
 
     if (job->segment_count == 0 && job->layer_count == 0) {
         Util_CopyString(job->error, sizeof(job->error), "nothing to export: the timeline is empty");
+        job->state = EFfmpeg_Export_Failed;
+        return false;
+    }
+    if (AudioFormatOf(job->output_path) != NULL && SoundInputCount(job) > FFMPEG_MAX_INPUTS_LIMIT) {
+        snprintf(job->error, sizeof(job->error), "a sound export uses at most %d pieces with sound (this one has %d)", FFMPEG_MAX_INPUTS_LIMIT, SoundInputCount(job));
         job->state = EFfmpeg_Export_Failed;
         return false;
     }

@@ -128,8 +128,11 @@ video export TIMELINE [OUTPUT] [--width W] [--height H] [--fps F] [--crf N] [--p
              [--max-inputs N] [--memory-limit MB] [--dry-run]
 ```
 
-- Default output: `export/TIMELINE.mp4`. Options override the timeline's `[export]` section for
-  this run only.
+- Default output: `export/TIMELINE.mp4`, or `export/TIMELINE.mp3` when no entry or clip has a
+  picture. Options override the timeline's `[export]` section for this run only.
+- An OUTPUT ending in `.mp3 .m4a .opus .ogg .flac .wav` exports only the sound (all tracks mixed,
+  clip fades and gains applied), in one ffmpeg run without decoding any picture. `audio_bitrate`
+  applies to mp3, m4a, opus and ogg; `sample_rate` to all.
 - Progress is printed to stderr. Ctrl+C cancels: ffmpeg is stopped and no output file is left.
 - The result is written to `OUTPUT.part` and renamed when ffmpeg succeeds, then checked with
   ffprobe before success is reported.

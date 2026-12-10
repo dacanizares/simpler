@@ -87,7 +87,8 @@ static const char *USAGE =
     "\n"
     "export TIMELINE [OUTPUT] [--width W] [--height H] [--fps F] [--crf N]\n"
     "       [--preset P] [--max-inputs N] [--memory-limit MB] [--dry-run]\n"
-    "                                     default OUTPUT: export/TIMELINE.mp4\n"
+    "                                     default OUTPUT: export/TIMELINE.mp4 (.mp3 without pictures)\n"
+    "                                     .mp3 .m4a .opus .ogg .flac .wav: sound only\n"
     "\n"
     "frame TYPE ID TIME                   exact frame info at TIME of a media, block or timeline\n"
     "\n"
@@ -1006,9 +1007,7 @@ static int CmdExport(Project *project, Args *args)
     if (args->count == 2) {
         if (!Util_AbsolutePath(job.output_path, sizeof(job.output_path), args->items[1])) return FailEngine();
     } else {
-        char relative[PATH_LEN];
-        snprintf(relative, sizeof(relative), "export/%s.mp4", timeline->id);
-        Project_Path(project, relative, job.output_path, sizeof(job.output_path));
+        Timeline_DefaultExportPath(project, timeline, job.output_path, sizeof(job.output_path));
     }
     char output_dir[PATH_LEN], cache_dir[PATH_LEN];
     Util_DirName(output_dir, sizeof(output_dir), job.output_path);
@@ -1046,15 +1045,21 @@ static int CmdExport(Project *project, Args *args)
 
     // Verify the result with ffprobe before claiming success.
     Ffmpeg_ProbeInfo info;
-    if (!Ffmpeg_Probe(job.output_path, &info) || !info.has_video) {
+    bool sound_only = Ffmpeg_IsAudioOutput(job.output_path);
+    if (!Ffmpeg_Probe(job.output_path, &info) || (sound_only ? !info.has_audio : !info.has_video)) {
         fprintf(stderr, "video: export produced an unreadable file: %s\n", job.output_path);
         Ffmpeg_FreeExport(&job);
         return CLI_EXPORT_FAILED;
     }
     char duration[32];
     FormatTime(duration, sizeof(duration), info.duration_ms);
-    printf("exported %s (%dx%d, %s, %s; %d ffmpeg run(s), peak %lld MB)\n", job.output_path, info.width, info.height, duration,
-        info.has_audio ? "with audio" : "no audio", job.step_count, (long long)job.peak_memory_mb);
+    if (sound_only) {
+        printf("exported %s (sound only, %s, %s %d Hz; %d ffmpeg run(s), peak %lld MB)\n", job.output_path, duration,
+            info.audio_codec, info.sample_rate, job.step_count, (long long)job.peak_memory_mb);
+    } else {
+        printf("exported %s (%dx%d, %s, %s; %d ffmpeg run(s), peak %lld MB)\n", job.output_path, info.width, info.height, duration,
+            info.has_audio ? "with audio" : "no audio", job.step_count, (long long)job.peak_memory_mb);
+    }
     Ffmpeg_FreeExport(&job);
     return CLI_OK;
 }

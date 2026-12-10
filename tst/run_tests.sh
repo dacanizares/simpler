@@ -569,6 +569,24 @@ check "the unreadable timeline is left as it was" grep -q "wobble=3" "$F/timelin
 sed -i 's/ wobble=3$//' "$F/timelines/main.ini"
 expect_code 0 "faded project validates" "$V" -C "$F" project validate
 
+echo "# sound-only export"
+expect_code 0 "export a sound timeline to FLAC" "$V" -C "$F" export main "$WORK/fades.flac"
+C_A=$(probe "$WORK/fades.flac" a:0 stream=codec_name); C_V=$(probe "$WORK/fades.flac" v stream=codec_name)
+check "FLAC has sound and no picture [$C_A, picture '$C_V']" test "$C_A" = flac -a -z "$C_V"
+check "FLAC lasts as the timeline [$(format_duration "$WORK/fades.flac")]" near "$(format_duration "$WORK/fades.flac")" 4.0 0.02
+S_FADE=$(max_volume "$WORK/fades.flac" 0.0 0.1); S_MID=$(max_volume "$WORK/fades.flac" 0.5 0.2)
+check "FLAC keeps the fade in [$S_FADE vs $S_MID dB]" awk "BEGIN{exit !($S_FADE < $S_MID - 12)}"
+for ext in mp3 m4a opus wav; do
+    expect_code 0 "export to .$ext" "$V" -C "$F" export main "$WORK/fades.$ext"
+done
+CODECS="$(probe "$WORK/fades.mp3" a:0 stream=codec_name) $(probe "$WORK/fades.m4a" a:0 stream=codec_name) $(probe "$WORK/fades.opus" a:0 stream=codec_name) $(probe "$WORK/fades.wav" a:0 stream=codec_name)"
+check "mp3, m4a, opus, wav encoders [$CODECS]" test "$CODECS" = "mp3 aac opus pcm_s16le"
+expect_code 0 "default output of a timeline without pictures" "$V" -C "$F" export main
+check "is export/main.mp3" test -s "$F/export/main.mp3"
+expect_code 0 "sound of a video timeline to WAV" "$V" -C "$T" export main "$WORK/tracks.wav"
+check "WAV of the layered timeline lasts as the video [$(format_duration "$WORK/tracks.wav")]" near "$(format_duration "$WORK/tracks.wav")" 4.5 0.02
+check "nothing left beside the sound exports" sh -c "! ls '$WORK' | grep -q '\.part'"
+
 echo "# albums"
 expect_code 0 "create an album" "$V" -C "$T" album create trip --name "Road trip"
 expect_code 0 "add media to an album" "$V" -C "$T" album add trip song red blue
