@@ -342,6 +342,8 @@ typedef struct {
     EAction     action;
     char        action_arg[ID_LEN];
     bool        quit;
+    bool        quit_confirm;               // "Close the editor?" dialog open
+    int64_t     open_signature;             // Project files when it was opened: changed = edits this session
     bool        modal;
 
     // Library moves dialog (moves.ini replayed on this computer)
@@ -2155,6 +2157,7 @@ static bool OpenUnlockedProject(const char *root)
     ED.fit_pending      = true;
     ED.playhead_ms      = 0;
     AfterEdit();
+    ED.open_signature = ED.signature;
     LoadWorkspace();
     ED.moves_open = false;
     CheckMoves(false);
@@ -2623,6 +2626,7 @@ static void ValidateProject(void)
 
 static float TimeToX(Rectangle area, int64_t ms);
 static void ZoomToClip(void);
+static void RequestQuit(void);
 
 static void ZoomAround(float factor, float anchor_x, Rectangle area)
 {
@@ -2640,7 +2644,7 @@ static void RunAction(EAction action, Rectangle timeline_area)
     case EAction_Reload:            ReloadProject(false); break;
     case EAction_Validate:          if (ED.has_project) ValidateProject(); break;
     case EAction_OpenProject:       OpenPrompt(EPrompt_OpenProject, "Open or create project directory:", ED.has_project ? ED.project.root : GetWorkingDirectory()); break;
-    case EAction_Quit:              ED.quit = true; break;
+    case EAction_Quit:              RequestQuit(); break;
     case EAction_Split:             ActionSplit(); break;
     case EAction_RemoveEntry:       ActionRemoveEntry(); break;
     case EAction_AddTrack:
@@ -6185,6 +6189,54 @@ static void DrawMovesDialog(void)
 }
 // < LIBRARY MOVES
 
+// > QUIT
+// Closing the window or File > Quit: edits are already saved, so the editor closes at once,
+// unless this session changed the project or an export or Audacity import is still running.
+// Then it asks first.
+static bool QuitNeedsConfirm(void)
+{
+    if (ED.exporting || AUP3.running) return true;
+    return ED.has_project && Project_Signature(&ED.project) != ED.open_signature;
+}
+
+static void RequestQuit(void)
+{
+    if (QuitNeedsConfirm()) ED.quit_confirm = true;
+    else                    ED.quit = true;
+}
+
+static void DrawQuitDialog(void)
+{
+    if (!ED.quit_confirm) return;
+    GUI_ThemeColors colors = Colors();
+    float row = RowHeight();
+    DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), ColorAlpha(BLACK, 0.45f));
+    float width  = FloatMin((float)GetScreenWidth() - 40, 900 * Scale());
+    float height = row * 4.6f;
+    Rectangle box = { ((float)GetScreenWidth() - width) / 2, ((float)GetScreenHeight() - height) / 3, width, height };
+    GUI_DrawShadow(box);
+    DrawRectangleRec(box, colors.bg_color_1);
+    DrawRectangleLinesEx(box, 2, colors.bg_color_0);
+    Rectangle area = Inset(box, 8 * Scale());
+    Label("Close the editor?", (Vector2){ area.x, area.y - 4 * Scale() }, colors.tx_color_0, 0.9f);
+    TakeTop(&area, row);
+    bool changed = ED.has_project && Project_Signature(&ED.project) != ED.open_signature;
+    if (changed) {
+        Label("The project changed in this session. Every change is already saved on disk.", (Vector2){ area.x, area.y - 4 * Scale() }, colors.tx_color_1, 0.75f);
+        TakeTop(&area, row * 0.8f);
+    }
+    if (ED.exporting || AUP3.running) {
+        Label(ED.exporting ? "An export is running: it will be cancelled (its output is not kept)." : "An Audacity import is running: it will be stopped (part of it may already be in the project).",
+              (Vector2){ area.x, area.y - 4 * Scale() }, (Color){ 255, 170, 120, 255 }, 0.75f);
+    }
+    Rectangle bottom = TakeBottom(&area, row);
+    bool close = DialogButton(&bottom, 200 * Scale(), "Close", EGUI_ThemeColor_Red) || IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER);
+    bool keep  = DialogButton(&bottom, 220 * Scale(), "Keep editing", EGUI_ThemeColor_Green) || IsKeyPressed(KEY_ESCAPE);
+    if (close)     ED.quit = true;
+    else if (keep) ED.quit_confirm = false;
+}
+// < QUIT
+
 // > PROMPT
 static void DrawPrompt(void)
 {
@@ -6247,7 +6299,7 @@ static void HandleDroppedFiles(void)
 static void HandleShortcuts(void)
 {
     if (ED.drag != EDrag_None && IsKeyPressed(KEY_ESCAPE)) { CancelDrag(); return; }
-    if (ED.prompt != EPrompt_None || ED.moves_open || InputFocused() || !ED.has_project) return;
+    if (ED.prompt != EPrompt_None || ED.moves_open || ED.quit_confirm || InputFocused() || !ED.has_project) return;
     bool ctrl  = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
     bool shift = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
     bool alt   = IsKeyDown(KEY_LEFT_ALT) || IsKeyDown(KEY_RIGHT_ALT);
@@ -6850,6 +6902,9 @@ static bool Autotest_Compositor(int step)
         bool next = ED.playhead_ms == 1500;
         PlayheadToEdge(-1);
         Auto_Check(next && ED.playhead_ms == 0, "E / Q move the playhead to the next / previous clip edge");
+        // The project changed in this session: closing asks first instead of quitting.
+        RequestQuit();
+        Auto_Check(ED.quit_confirm && !ED.quit, "closing after changes asks for confirmation");
         return true;
     }
     return false;
@@ -6968,7 +7023,8 @@ int Editor_Run(const char *project_dir)
     int import_phase = 0, import_frame = 0;     // Autotest: imports with Copy into project
     int compositor_step = -1;                   // Autotest: compositor checks after the imports
 
-    while (!ED.quit && !WindowShouldClose()) {
+    while (!ED.quit) {
+        if (WindowShouldClose()) RequestQuit();     // The close button: asks when needed (raylib reports it for one frame)
         frame_number++;
         if (shot_path != NULL && shot_path[0] != '\0' && ED.has_project) {
             Timeline *timeline = CurrentTimeline();
@@ -7173,7 +7229,7 @@ int Editor_Run(const char *project_dir)
             GUI_SetFont(EDITOR_FONT);
             GUI_SetThemeColors(EGUI_ThemeColor_Gray);
             // While a dialog is open, hide the cursor from Broky so nothing behind it reacts.
-            ED.modal = ED.prompt != EPrompt_None || ED.moves_open;
+            ED.modal = ED.prompt != EPrompt_None || ED.moves_open || ED.quit_confirm;
             Vector2 cursor = GUI_CTX.temp->cursor_current;
             if (ED.modal) GUI_CTX.temp->cursor_current = (Vector2){ -10000, -10000 };
             if (ED.has_project && ED.ws.minimal) DrawMinimalPlayer(screen);
@@ -7185,6 +7241,7 @@ int Editor_Run(const char *project_dir)
             GUI_CTX.temp->cursor_current = cursor;
             DrawMovesDialog();
             DrawPrompt();
+            DrawQuitDialog();
         GUI_EndDraw();
 
         // Ghost of a block being dragged from the library

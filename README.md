@@ -209,7 +209,9 @@ next time ([docs/workspace.md](docs/workspace.md)).
 - `video gui` without a directory opens the project in the current directory, or else the last
   opened one (stored in `~/.config/flat-video-editor/last_project`).
 
-Edits are saved immediately. Trimming or splitting a clip whose block is used elsewhere
+Edits are saved immediately. Closing the editor (window button or File > Quit) asks first when
+the project changed in this session or an export or Audacity import is still running; otherwise it
+closes at once. Trimming or splitting a clip whose block is used elsewhere
 creates a new block, so other uses do not change; editing a block in the inspector with
 **Apply (all uses)** changes every use.
 

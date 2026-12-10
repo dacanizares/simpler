@@ -81,7 +81,8 @@ toggle is saved in the workspace. On that compositor it checks the editing UX th
 functions the mouse and keys use: selecting a clip leaves the playhead, `Esc` puts a dragged
 playhead back, a move without snap is exact and a snapped move lands on another clip's edge
 (with its guide), `A`/`Ctrl+D` move a clip by a frame / a ms (an overlap is refused), `W`/`S`
-change its track, `E`/`Q` jump to clip edges. Snap targets and frame arithmetic are unit tested
+change its track, `E`/`Q` jump to clip edges, and closing after those changes opens the
+confirmation dialog instead of quitting. Snap targets and frame arithmetic are unit tested
 in `tst/test_engine.c` (`TestSnap`).
 
 `make test` fails if any check fails; output lists every check as `ok` or `FAIL`.

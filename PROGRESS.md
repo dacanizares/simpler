@@ -226,6 +226,10 @@ sessions (`.aup3`, float32 copies of every edit: 540 MB for a 12 min session) as
       (`T`). Engine: `snap.c`, `Timeline_ClipFitsAt`, `Timeline_MoveClipToTrack`. Settings in
       `[workspace] snap grid ruler`.
 
+- [x] Close confirmation: the window's close button and File > Quit ask "Close the editor?" when
+      the project changed in this session (its signature differs from when it was opened) or an
+      export / Audacity import is running; nothing to lose otherwise, so it closes at once.
+
 ## Possible follow-ups
 
 - UI scale (F7/F8) is one value for every monitor and is not saved; persist it in the workspace.
