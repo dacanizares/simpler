@@ -46,7 +46,7 @@
 #define EDITOR_FRAME_SNAP_PX    8.0f                    // Frame lines are snap targets from this many px per frame
 #define EDITOR_MIN_PX_PER_MS    0.00002f                // Zoom limits: 1 px = 50 s ...
 #define EDITOR_MAX_PX_PER_MS    10.0f                   // ... 10 px per ms (333 px per frame at 30 fps)
-#define EDITOR_FONT             EGUI_Font_ShareTech     // Smooth TTF atlas shipped with Broky
+#define EDITOR_FONT             EGUI_Font_Default       // Broky's Unifont: Latin-1, € and UTF-8, as its windows
 #define PLAYER_THEME            EGUI_ThemeColor_Abstractica  // Broky's dark theme: players are dark
 #define EDITOR_MAX_PLAYERS      PLAYER_MAX_AUDIO        // One audio slot each (Broky allows 256 windows)
 #define WINDOW_MENU_PRESETS     8                       // Presets listed in the Window menu
@@ -593,14 +593,15 @@ static GUI_ThemeColors PlayerColors(void)
     return GUI_GetThemeColors(PLAYER_THEME);
 }
 
-static void Label(const char *text, Vector2 position, Color tint, float size)
+// One text size: Unifont is a 16 px bitmap font, sharp only at whole scales.
+static void Label(const char *text, Vector2 position, Color tint)
 {
-    GUI_DrawAdjustedTextEx(text, position, tint, Scale() * size, EDITOR_FONT);
+    GUI_DrawAdjustedTextEx(text, position, tint, Scale(), EDITOR_FONT);
 }
 
-static float LabelWidth(const char *text, float size)
+static float LabelWidth(const char *text)
 {
-    return GUI_MeasureText(text, EDITOR_FONT, Scale() * size).x;
+    return GUI_MeasureText(text, EDITOR_FONT, Scale()).x;
 }
 
 static Rectangle TakeTop(Rectangle *area, float height)
@@ -2055,7 +2056,7 @@ static void PlayButtons(Rectangle shape, ESource type, const char *id, bool vert
     Rectangle first = shape, second = shape;
     if (vertical) { first.height = shape.height / 2; second.y += first.height; second.height = first.height; }
     else          { first.width = shape.width / 2;  second.x += first.width;  second.width = first.width; }
-    bool roomy = first.width >= LabelWidth("Play Active", 0.8f) + 16 * Scale();
+    bool roomy = first.width >= LabelWidth("Play Active") + 16 * Scale();
     if (GUI_Button(GUI_MakeBoxColor(Inset(first, 1), EGUI_ThemeColor_Green), roomy ? "Play Active" : "Active", NULL) && enabled) PlaySource(type, id, false);
     if (GUI_Button(GUI_MakeBoxColor(Inset(second, 1), EGUI_ThemeColor_Abstractica), roomy ? "Play New" : "New", NULL) && enabled) PlaySource(type, id, true);
 }
@@ -3245,9 +3246,9 @@ static void DrawMenuBar(Rectangle bar)
 
         float menus_end = strip.x + strip.width + 16;
         const char *title = TextFormat("%s  [%s]", ED.project.name, ED.project.root);
-        float x = FloatMax(menus_end, bar.x + bar.width - LabelWidth(title, 0.85f) - 16 * Scale());
+        float x = FloatMax(menus_end, bar.x + bar.width - LabelWidth(title) - 16 * Scale());
         BeginScissorModeRect((Rectangle){ menus_end, bar.y, bar.width - menus_end, bar.height });
-        Label(title, (Vector2){ x, bar.y + 2 * Scale() }, colors.tx_color_0, 0.85f);
+        Label(title, (Vector2){ x, bar.y + 2 * Scale() }, colors.tx_color_0);
         EndScissorMode();
     }
 }
@@ -3258,8 +3259,8 @@ static void DrawMenuBar(Rectangle bar)
 static void ListHint(Rectangle area, const char *first, const char *second)
 {
     GUI_ThemeColors colors = Colors();
-    Label(first,  (Vector2){ area.x + 8 * Scale(), area.y + 6 * Scale() }, colors.tx_color_1, 0.75f);
-    Label(second, (Vector2){ area.x + 8 * Scale(), area.y + 6 * Scale() + RowHeight() * 0.7f }, colors.tx_color_1, 0.75f);
+    Label(first,  (Vector2){ area.x + 8 * Scale(), area.y + 6 * Scale() }, colors.tx_color_1);
+    Label(second, (Vector2){ area.x + 8 * Scale(), area.y + 6 * Scale() + RowHeight() * 0.7f }, colors.tx_color_1);
 }
 
 static void DrawListHeader(Rectangle *area, const char *title)
@@ -3267,7 +3268,7 @@ static void DrawListHeader(Rectangle *area, const char *title)
     GUI_ThemeColors colors = Colors();
     Rectangle header = TakeTop(area, RowHeight() * 0.8f);
     DrawRectangleRec(header, colors.bg_color_3);
-    Label(title, (Vector2){ header.x + 4 * Scale(), header.y }, colors.tx_color_0, 0.8f);
+    Label(title, (Vector2){ header.x + 4 * Scale(), header.y }, colors.tx_color_0);
 }
 
 static bool ListScroll(Rectangle area, float *scroll, float content_height)
@@ -3373,7 +3374,7 @@ static void DrawMediaList(Rectangle area)
         float text_x = item.x + thumb_w + 2;
         // Text stops before the play buttons.
         BeginScissorModeRect(GetCollisionRec(area, (Rectangle){ item.x, item.y, play.x - item.x - 4 * Scale(), item.height }));
-        Label(block != NULL ? block->name : media->id, (Vector2){ text_x, item.y }, colors.tx_color_0, 0.85f);
+        Label(block != NULL ? block->name : media->id, (Vector2){ text_x, item.y }, colors.tx_color_0);
         char tags[256] = "";
         char (*item_tags)[ID_LEN] = block != NULL ? block->tags : media->tags;
         int item_tag_count = block != NULL ? block->tag_count : media->tag_count;
@@ -3387,7 +3388,7 @@ static void DrawMediaList(Rectangle area)
             media->missing ? "MISSING - relink" :
             !media->has_video ? TextFormat("%s  audio only (%s)%s", duration, media->audio_codec, tags) :
             TextFormat("%s  %dx%d%s%s", duration, media->width, media->height, media->has_audio ? "" : "  no audio", tags);
-        Label(details, (Vector2){ text_x, item.y + item_h * 0.45f }, media->missing ? RED : colors.tx_color_1, 0.7f);
+        Label(details, (Vector2){ text_x, item.y + item_h * 0.45f }, media->missing ? RED : colors.tx_color_1);
         BeginScissorModeRect(area);
     }
     if (ED.project.media_count == 0) {
@@ -3436,7 +3437,7 @@ static void DrawBlockList(Rectangle area)
         FormatShort(duration, sizeof(duration), Block_Duration(block));
         // Name, then duration, both before the play buttons; the name gives way to the duration.
         const char *right = TextFormat("%s", duration);
-        float right_x = play.x - LabelWidth(right, 0.7f) - 8 * Scale();
+        float right_x = play.x - LabelWidth(right) - 8 * Scale();
         BeginScissorModeRect(GetCollisionRec(area, (Rectangle){ item.x, item.y, right_x - item.x - 6 * Scale(), item.height }));
         char tags[256] = "";
         for (int t = 0; t < block->tag_count; t++) {
@@ -3444,9 +3445,9 @@ static void DrawBlockList(Rectangle area)
             strncat(tags, t == 0 ? "  # " : ", ", sizeof(tags) - strlen(tags) - 1);
             strncat(tags, tag != NULL ? tag->name : block->tags[t], sizeof(tags) - strlen(tags) - 1);
         }
-        Label(TextFormat("%s%s", block->name, tags), (Vector2){ item.x + 8 * Scale(), item.y - 2 * Scale() }, colors.tx_color_0, 0.8f);
+        Label(TextFormat("%s%s", block->name, tags), (Vector2){ item.x + 8 * Scale(), item.y - 2 * Scale() }, colors.tx_color_0);
         BeginScissorModeRect(GetCollisionRec(area, (Rectangle){ item.x, item.y, play.x - item.x, item.height }));
-        Label(right, (Vector2){ right_x, item.y }, colors.tx_color_1, 0.7f);
+        Label(right, (Vector2){ right_x, item.y }, colors.tx_color_1);
         BeginScissorModeRect(area);
         PlayButtons(Inset(play, 1), ESource_Block, block->id, false, inside);
         BeginScissorModeRect(area);
@@ -3484,7 +3485,7 @@ static bool TitleButton(GUI_Window *window, int index_from_right, const char *te
     if (button.x < title.x + title.width * 0.45f) return false;    // Keep room for the title
     bool hovered = CheckCollisionPointRec(GetMousePosition(), button) && MouseFree() && GUI_IsCurrentWindowTarget(window->id);
     DrawRectangleRec(button, active ? ColorAlpha(GOLD, 0.85f) : hovered ? ColorAlpha(WHITE, 0.35f) : ColorAlpha(BLACK, 0.35f));
-    Label(text, (Vector2){ button.x + 4 * Scale(), button.y - 4 * Scale() }, active ? BLACK : WHITE, 0.6f);
+    Label(text, (Vector2){ button.x + 4 * Scale(), button.y - 4 * Scale() }, active ? BLACK : WHITE);
     bool pressed = hovered && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
     if (pressed) GUI_CTX.temp->window_current_action = EGUI_WindowAction_None;
     return pressed;
@@ -3573,9 +3574,8 @@ static void PlayerWin_Screen(Editor_Win *win, Ws_Player *p, Rectangle screen)
     win->fsr_drawn = fsr;       // Layered compositors draw without FSR
     // A source without any picture (MP3, WAV...) shows what plays instead of a black screen.
     if (Player_HasSource(win->player) && !SourceHasVideo(win->player)) {
-        float size = FloatMin(1.4f, screen.height / (120 * Scale()));
         const char *text = TextFormat("AUDIO ONLY  %s %s", SourceLabel(p->source_type), p->source);
-        Label(text, (Vector2){ screen.x + (screen.width - LabelWidth(text, size)) / 2, screen.y + screen.height * 0.4f }, GOLD, size);
+        Label(text, (Vector2){ screen.x + (screen.width - LabelWidth(text)) / 2, screen.y + screen.height * 0.4f }, GOLD);
         float progress = Player_Duration(win->player) > 0 ? (float)Player_Position(win->player) / (float)Player_Duration(win->player) : 0;
         Rectangle bar = { screen.x + screen.width * 0.1f, screen.y + screen.height * 0.6f, screen.width * 0.8f, 6 * Scale() };
         DrawRectangleRec(bar, DARKGRAY);
@@ -3626,7 +3626,7 @@ static void PlayerWin_Screen(Editor_Win *win, Ws_Player *p, Rectangle screen)
                 }
             }
         }
-        Label("CROP: drag a rectangle", (Vector2){ screen.x + 6, screen.y + 2 }, GOLD, 0.7f);
+        Label("CROP: drag a rectangle", (Vector2){ screen.x + 6, screen.y + 2 }, GOLD);
     } else if (over && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
         double now = GetTime();
         if (now - win->last_click < 0.3) { View_Reset(&p->view); MarkWorkspaceDirty(); }
@@ -3635,7 +3635,7 @@ static void PlayerWin_Screen(Editor_Win *win, Ws_Player *p, Rectangle screen)
 
     const char *badges = TextFormat("%s%s%s", p->view.zoom != 1.0f ? TextFormat("%.0f%%  ", p->view.zoom * 100) : "",
                                     p->view.crop_enabled ? "CROP  " : "", p->view.fit != EView_Fit_Contain ? View_FitName(p->view.fit) : "");
-    if (badges[0] && !win->crop_mode) Label(badges, (Vector2){ screen.x + 6, screen.y + 2 }, ColorAlpha(GOLD, 0.9f), 0.65f);
+    if (badges[0] && !win->crop_mode) Label(badges, (Vector2){ screen.x + 6, screen.y + 2 }, ColorAlpha(GOLD, 0.9f));
 }
 
 static void PlayerWin_Info(Editor_Win *win, Ws_Player *p, Rectangle info)
@@ -3667,8 +3667,8 @@ static void PlayerWin_Info(Editor_Win *win, Ws_Player *p, Rectangle info)
     const char *right = TextFormat("%s  %s / %s  %.2gx  vol %d%%%s  %s%s%s", frame, now, total, Player_Speed(win->player),
                                    (int)lroundf(p->volume * 100), p->muted ? " MUTED" : "",
                                    p->low_quality ? "LOW-Q" : "HI-Q", p->fsr ? "  FSR ON" : "", cached);
-    Label(left, (Vector2){ info.x + 4, info.y }, p->repeat ? GOLD : colors.tx_color_1, 0.7f);
-    Label(right, (Vector2){ info.x + info.width - LabelWidth(right, 0.7f) - 6, info.y }, colors.tx_color_0, 0.7f);
+    Label(left, (Vector2){ info.x + 4, info.y }, p->repeat ? GOLD : colors.tx_color_1);
+    Label(right, (Vector2){ info.x + info.width - LabelWidth(right) - 6, info.y }, colors.tx_color_0);
 }
 
 static bool RowButton(const char *text, EGUI_ThemeColor color)
@@ -3836,7 +3836,7 @@ static void DrawPlayerWindow(Editor_Win *win, GUI_Window *window)
         Rectangle mark_a = TakeRight(&bar, 44 * Scale());
         char now[32];
         FormatShort(now, sizeof(now), Player_Position(win->player));
-        Rectangle clock = TakeRight(&bar, LabelWidth(now, 0.7f) + 12);
+        Rectangle clock = TakeRight(&bar, LabelWidth(now) + 12);
         PlayerWin_Screen(win, p, area);
         if (GUI_Button(GUI_MakeBoxColor(play, EGUI_ThemeColor_Green), Player_IsPlaying(win->player) ? "Pause" : "Play", NULL)) Player_Toggle(win->player);
         // Making blocks is step 2 of the workflow, so A, B and New block stay visible here too.
@@ -3852,7 +3852,7 @@ static void DrawPlayerWindow(Editor_Win *win, GUI_Window *window)
         }
         BeginScissorModeRect(window->workspace);
         PlayerWin_Scrub(win, p, Inset(bar, 3));
-        Label(now, (Vector2){ clock.x + 4, clock.y }, PlayerColors().tx_color_0, 0.7f);
+        Label(now, (Vector2){ clock.x + 4, clock.y }, PlayerColors().tx_color_0);
         return;
     }
 
@@ -3920,8 +3920,8 @@ static void InspectorLine(Rectangle *area, const char *label, const char *value,
     GUI_ThemeColors colors = Colors();
     Rectangle row = TakeTop(area, RowHeight() * 0.75f);
     ClipPanel(row);
-    Label(label, (Vector2){ row.x + 4, row.y }, colors.tx_color_1, 0.75f);
-    Label(value, (Vector2){ row.x + row.width * 0.32f, row.y }, tint, 0.75f);
+    Label(label, (Vector2){ row.x + 4, row.y }, colors.tx_color_1);
+    Label(value, (Vector2){ row.x + row.width * 0.32f, row.y }, tint);
 }
 
 static Rectangle InspectorField(Rectangle *area, const char *label)
@@ -3929,7 +3929,7 @@ static Rectangle InspectorField(Rectangle *area, const char *label)
     GUI_ThemeColors colors = Colors();
     Rectangle row = TakeTop(area, RowHeight());
     ClipPanel(row);
-    Label(label, (Vector2){ row.x + 4, row.y + 2 * Scale() }, colors.tx_color_1, 0.75f);
+    Label(label, (Vector2){ row.x + 4, row.y + 2 * Scale() }, colors.tx_color_1);
     return (Rectangle){ row.x + row.width * 0.32f, row.y + 1, row.width * 0.68f - 4, row.height - 2 };
 }
 
@@ -4129,7 +4129,7 @@ static float DrawMediaInspector(Rectangle area)
 // (rows line up).
 static bool TrackButton(Rectangle *row, const char *text, EGUI_ThemeColor color, bool shown)
 {
-    Rectangle shape = TakeRight(row, LabelWidth(text, 1.0f) + 12 * Scale());
+    Rectangle shape = TakeRight(row, LabelWidth(text) + 12 * Scale());
     return shown && AtButton(Inset(shape, 1), text, color);
 }
 
@@ -4182,7 +4182,7 @@ static void DrawTrackList(Rectangle *area, Timeline *timeline)
     TakeTop(area, 6);
     Rectangle header = TakeTop(area, RowHeight());
     ClipPanel(header);
-    Label("TRACKS (1 = on top)   volume in dB", (Vector2){ header.x + 4, header.y + 2 * Scale() }, colors.tx_color_1, 0.7f);
+    Label("TRACKS (1 = on top)   volume in dB", (Vector2){ header.x + 4, header.y + 2 * Scale() }, colors.tx_color_1);
     if (AtButton(TakeRight(&header, header.width * 0.25f), "+ Track", EGUI_ThemeColor_Green)) ED.action = EAction_AddTrack;
     int count = timeline->track_count;
     for (int t = 0; t < count; t++) {
@@ -4193,9 +4193,9 @@ static void DrawTrackList(Rectangle *area, Timeline *timeline)
         ClipPanel(line);
         const char *volume = track.muted ? "muted" : TextFormat("%s  (%.0f%%)", VolumeDb(track.volume), (double)track.volume * 100);
         const char *name = TextFormat("%d %s", t + 1, track.name);
-        float name_w = LabelWidth(name, 0.7f);
-        Label(name, (Vector2){ line.x + 4, line.y }, main ? SKYBLUE : track.muted ? GRAY : colors.tx_color_0, 0.7f);
-        Label(volume, (Vector2){ line.x + 4 + name_w + 12 * Scale(), line.y }, track.muted ? RED : colors.tx_color_1, 0.7f);
+        float name_w = LabelWidth(name);
+        Label(name, (Vector2){ line.x + 4, line.y }, main ? SKYBLUE : track.muted ? GRAY : colors.tx_color_0);
+        Label(volume, (Vector2){ line.x + 4 + name_w + 12 * Scale(), line.y }, track.muted ? RED : colors.tx_color_1);
 
         Rectangle row = TakeTop(area, RowHeight());
         bool ok = true, changed = false;
@@ -4210,10 +4210,10 @@ static void DrawTrackList(Rectangle *area, Timeline *timeline)
         if (TrackButton(&row, "Up", EGUI_ThemeColor_Gray, true) && t > 0) { ok = Timeline_MoveTrack(&ED.project, timeline, track.id, t - 1); changed = true; }
         // Left side: the volume field, -1 / +1 dB, Mute.
         Rectangle left = TakeLeft(&row, row.width);
-        Rectangle field = TakeLeft(&left, LabelWidth("-60.0", 1.0f) + 16 * Scale());
-        if (AtButton(Inset(TakeLeft(&left, LabelWidth("-1", 1.0f) + 16 * Scale()), 1), "-1", EGUI_ThemeColor_Gray)) changed = SetTrackVolume(timeline, t, StepDb(track.volume, -1, TIMELINE_MAX_VOLUME), &ok);
-        if (AtButton(Inset(TakeLeft(&left, LabelWidth("+1", 1.0f) + 16 * Scale()), 1), "+1", EGUI_ThemeColor_Gray)) changed = SetTrackVolume(timeline, t, StepDb(track.volume, +1, TIMELINE_MAX_VOLUME), &ok);
-        if (AtButton(Inset(TakeLeft(&left, LabelWidth("Mute", 1.0f) + 12 * Scale()), 1), "Mute", track.muted ? EGUI_ThemeColor_Red : EGUI_ThemeColor_Gray)) {
+        Rectangle field = TakeLeft(&left, LabelWidth("-60.0") + 16 * Scale());
+        if (AtButton(Inset(TakeLeft(&left, LabelWidth("-1") + 16 * Scale()), 1), "-1", EGUI_ThemeColor_Gray)) changed = SetTrackVolume(timeline, t, StepDb(track.volume, -1, TIMELINE_MAX_VOLUME), &ok);
+        if (AtButton(Inset(TakeLeft(&left, LabelWidth("+1") + 16 * Scale()), 1), "+1", EGUI_ThemeColor_Gray)) changed = SetTrackVolume(timeline, t, StepDb(track.volume, +1, TIMELINE_MAX_VOLUME), &ok);
+        if (AtButton(Inset(TakeLeft(&left, LabelWidth("Mute") + 12 * Scale()), 1), "Mute", track.muted ? EGUI_ThemeColor_Red : EGUI_ThemeColor_Gray)) {
             ok = Timeline_SetTrack(&ED.project, timeline, track.id, track.name, track.volume, !track.muted); changed = true;
         }
         if (!changed) changed = TrackVolumeField(Inset(field, 1), timeline, t, &ok);
@@ -4382,7 +4382,7 @@ static const char *ZoomText(void)
 // A toolbar button as wide as its text, taken from the left of `row`.
 static bool ToolButton(Rectangle *row, const char *text, EGUI_ThemeColor color)
 {
-    Rectangle shape = TakeLeft(row, LabelWidth(text, 1.0f) + 24 * Scale());
+    Rectangle shape = TakeLeft(row, LabelWidth(text) + 24 * Scale());
     return GUI_Button(GUI_MakeBoxColor(shape, color), text, NULL);
 }
 
@@ -4404,13 +4404,13 @@ static void DrawToolbar(Rectangle bar)
     if (ToolButton(&row, TextFormat("Grid: %s (G)", Ws_GridName(ED.ws.grid)), ED.ws.grid != EWs_Grid_Off ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray)) ED.action = EAction_CycleGrid;
     if (ToolButton(&row, ED.ws.ruler_frames ? "Ruler: frames (T)" : "Ruler: time (T)", EGUI_ThemeColor_Gray)) ED.action = EAction_ToggleRuler;
     const char *zoom = ZoomText();
-    Label(zoom, (Vector2){ row.x + 10 * Scale(), bar.y + 2 }, colors.tx_color_1, 0.8f);
-    float used_end = row.x + LabelWidth(zoom, 0.8f) + 20 * Scale();
+    Label(zoom, (Vector2){ row.x + 10 * Scale(), bar.y + 2 }, colors.tx_color_1);
+    float used_end = row.x + LabelWidth(zoom) + 20 * Scale();
     Timeline *timeline = CurrentTimeline();
     if (timeline != NULL) {
         const char *text = TextFormat("Compositor: %s  \"%s\"", timeline->id, timeline->name);
-        float x = bar.x + bar.width - LabelWidth(text, 0.8f) - 12;
-        if (x > used_end) Label(text, (Vector2){ x, bar.y + 2 }, SKYBLUE, 0.8f);
+        float x = bar.x + bar.width - LabelWidth(text) - 12;
+        if (x > used_end) Label(text, (Vector2){ x, bar.y + 2 }, SKYBLUE);
     }
 }
 // < TOOLBAR
@@ -4582,14 +4582,14 @@ static void DrawDragLabel(void)
 {
     if (ED.drag_label[0] == '\0') return;
     Vector2 mouse = GetMousePosition();
-    float width = LabelWidth(ED.drag_label, 0.7f) + 14 * Scale(), height = 20 * Scale();
+    float width = LabelWidth(ED.drag_label) + 14 * Scale(), height = 20 * Scale();
     Rectangle box = { mouse.x + 24 * Scale(), mouse.y + 22 * Scale(), width, height };
     if (box.x + width > (float)GetScreenWidth()) box.x = mouse.x - width - 8 * Scale();
     if (box.x < 0) box.x = 0;
     Color edge = ED.drag_refused ? RED : GOLD;
     DrawRectangleRec(box, ColorAlpha(ED.drag_refused ? MAROON : BLACK, 0.88f));
     DrawRectangleLinesEx(box, 1, edge);
-    Label(ED.drag_label, (Vector2){ box.x + 7 * Scale(), box.y }, ED.drag_refused ? (Color){ 255, 190, 180, 255 } : GOLD, 0.7f);
+    Label(ED.drag_label, (Vector2){ box.x + 7 * Scale(), box.y }, ED.drag_refused ? (Color){ 255, 190, 180, 255 } : GOLD);
 }
 
 // Grid lines over the lanes (faint), when a grid is chosen and its lines are a few pixels apart.
@@ -4664,7 +4664,7 @@ static void DrawRuler(Rectangle ruler, bool hot)
             float x = TimeToX(ruler, Snap_GridTime(k, frame_ms));
             if (x < ruler.x) continue;
             DrawLine((int)x, (int)major_y, (int)x, (int)(ruler.y + ruler.height), tick);
-            Label(TextFormat("f %lld", (long long)k), (Vector2){ x + 3, label_y }, colors.tx_color_0, 0.65f);
+            Label(TextFormat("f %lld", (long long)k), (Vector2){ x + 3, label_y }, colors.tx_color_0);
         }
         return;
     }
@@ -4692,7 +4692,7 @@ static void DrawRuler(Rectangle ruler, bool hot)
                            t >= 3600000 ? TextFormat("%lld:%02lld:%02lld", (long long)(t / 3600000), (long long)((t / 60000) % 60), (long long)((t / 1000) % 60)) :
                            t >= 60000 ? TextFormat("%lld:%02lld", (long long)(t / 60000), (long long)((t / 1000) % 60)) :
                                         TextFormat("%llds", (long long)(t / 1000));
-        Label(text, (Vector2){ x + 3, label_y }, colors.tx_color_0, 0.65f);
+        Label(text, (Vector2){ x + 3, label_y }, colors.tx_color_0);
     }
 }
 
@@ -4941,7 +4941,7 @@ static void DrawClipSound(Rectangle shape, Rectangle lane, Rectangle lanes, cons
             if (height >= 0.5f) DrawRectangleRec((Rectangle){ x, middle - height, 1, height * 2 }, ColorAlpha(WHITE, 0.5f));
         }
     } else if (media != NULL && media->has_audio && !media->missing) {
-        Label("waveform...", (Vector2){ x_from + 3, middle - 6 * Scale() }, ColorAlpha(WHITE, 0.5f), 0.55f);
+        Label("waveform...", (Vector2){ x_from + 3, middle - 6 * Scale() }, ColorAlpha(WHITE, 0.5f));
     }
     float top = lane.y, bottom = lane.y + lane.height;
     float in_x  = shape.x + (float)view->fade_in_ms * ED.px_per_ms;
@@ -5048,7 +5048,7 @@ static void DrawTrackLanes(Rectangle lanes, Timeline *timeline, int main_track)
                 BeginScissorModeRect(RectIntersection(shape, lanes));
                 if (block != NULL) DrawClipSound(shape, lane, lanes, &view, media, selected);
                 const char *gain = view.gain != 1.0f ? TextFormat("  %s", VolumeDb(view.gain)) : "";
-                Label(TextFormat("%s%s%s", clip->block, media != NULL && !media->has_video ? "  (audio)" : "", gain), (Vector2){ shape.x + 3, shape.y }, WHITE, 0.65f);
+                Label(TextFormat("%s%s%s", clip->block, media != NULL && !media->has_video ? "  (audio)" : "", gain), (Vector2){ shape.x + 3, shape.y }, WHITE);
                 EndScissorMode();
                 BeginScissorModeRect((Rectangle){ lanes.x, lanes.y, lanes.width, lanes.height });
                 DrawRectangleLinesEx(shape, selected ? 3 : 1, selected ? GOLD : ColorAlpha(BLACK, 0.6f));
@@ -5091,9 +5091,9 @@ static void DrawTrackLanes(Rectangle lanes, Timeline *timeline, int main_track)
         }
         // Label: priority number, name, mute.
         const char *label = TextFormat("%d %s%s", t + 1, track->name, track->muted ? " (muted)" : "");
-        Rectangle tag = { lane.x + 2, lane.y + lane.height - 16 * Scale(), LabelWidth(label, 0.6f) + 8, 15 * Scale() };
+        Rectangle tag = { lane.x + 2, lane.y + lane.height - 16 * Scale(), LabelWidth(label) + 8, 15 * Scale() };
         DrawRectangleRec(tag, ColorAlpha(colors.bg_color_2, 0.85f));
-        Label(label, (Vector2){ tag.x + 4, tag.y }, t == main_track ? SKYBLUE : colors.tx_color_0, 0.6f);
+        Label(label, (Vector2){ tag.x + 4, tag.y }, t == main_track ? SKYBLUE : colors.tx_color_0);
     }
     if (resize_cursor) GUI_CTX.temp->cursor = EGUI_Cursor_Resize;
     if (clip_drag && released) ED.drag = EDrag_None;        // The clip went away meanwhile
@@ -5232,7 +5232,7 @@ static void DrawTimeline(Rectangle area)
         if (block == NULL) {
             Rectangle missing = { x0, track.y, 10 * Scale(), track.height };
             DrawRectangleRec(missing, RED);
-            Label(TextFormat("missing: %s", timeline->entries[i]), (Vector2){ x0 + 12 * Scale(), track.y }, RED, 0.6f);
+            Label(TextFormat("missing: %s", timeline->entries[i]), (Vector2){ x0 + 12 * Scale(), track.y }, RED);
             start += duration;
             continue;
         }
@@ -5257,10 +5257,10 @@ static void DrawTimeline(Rectangle area)
             }
             float text_x = shape.x + 3;
             BeginScissorModeRect(RectIntersection(shape, track));
-            Label(block->name, (Vector2){ text_x, shape.y }, WHITE, 0.75f);
+            Label(block->name, (Vector2){ text_x, shape.y }, WHITE);
             char length[32];
             FormatShort(length, sizeof(length), duration);
-            Label(TextFormat("%s  %s", block->id, length), (Vector2){ text_x, shape.y + 18 * Scale() }, ColorAlpha(WHITE, 0.75f), 0.6f);
+            Label(TextFormat("%s  %s", block->id, length), (Vector2){ text_x, shape.y + 18 * Scale() }, ColorAlpha(WHITE, 0.75f));
             EndScissorMode();
             BeginScissorModeRect(clip_area);
             DrawRectangleLinesEx(shape, selected ? 3 : 1, selected ? GOLD : ColorAlpha(BLACK, 0.6f));
@@ -5582,9 +5582,9 @@ static void WorkspaceTab_General(void)
     Rectangle area = TabArea();
     GUI_ThemeColors colors = Colors();
     float row = RowHeight();
-    Label(TextFormat("%s: %d window(s), %d player(s)", ED.ws.name, ED.ws.window_count, PlayerCount()), (Vector2){ area.x + 4, area.y }, colors.tx_color_0, 0.75f);
+    Label(TextFormat("%s: %d window(s), %d player(s)", ED.ws.name, ED.ws.window_count, PlayerCount()), (Vector2){ area.x + 4, area.y }, colors.tx_color_0);
     TakeTop(&area, row * 0.8f);
-    Label(TextFormat("Mix headroom %.2f  |  saved in %s", ED.mix_gain, "workspace/"), (Vector2){ area.x + 4, area.y }, colors.tx_color_1, 0.65f);
+    Label(TextFormat("Mix headroom %.2f  |  saved in %s", ED.mix_gain, "workspace/"), (Vector2){ area.x + 4, area.y }, colors.tx_color_1);
     TakeTop(&area, row * 0.8f);
 
     Rectangle buttons = TakeTop(&area, row);
@@ -5630,7 +5630,7 @@ static void WorkspaceTab_Monitors(void)
         bool main = strcmp(monitor->id, ED.monitor_id) == 0;
         Label(TextFormat("%s  %s  %.0fx%.0f%s%s", monitor->id, monitor->name, monitor->desktop.width, monitor->desktop.height,
                          monitor->connected ? "" : "  (not connected)", main ? "  (control bar)" : ""),
-              (Vector2){ area.x + 4, area.y }, monitor->connected ? colors.tx_color_0 : colors.tx_color_1, 0.65f);
+              (Vector2){ area.x + 4, area.y }, monitor->connected ? colors.tx_color_0 : colors.tx_color_1);
         TakeTop(&area, row * 0.75f);
         Rectangle line = TakeTop(&area, row);
         GUI_GridReset(line);
@@ -5657,7 +5657,7 @@ static void WorkspaceTab_Presets(void)
     GUI_ThemeColors colors = Colors();
     float row = RowHeight();
     Label(ED.ws.preset[0] ? TextFormat("Current: %s (Save preset overwrites it)", ED.ws.preset) : "None current: Save preset asks for a name",
-          (Vector2){ area.x + 4, area.y }, colors.tx_color_1, 0.7f);
+          (Vector2){ area.x + 4, area.y }, colors.tx_color_1);
     TakeTop(&area, row * 0.8f);
     char **names = NULL;
     int count = Workspace_ListPresets(&ED.project, &names);
@@ -5692,7 +5692,7 @@ static void WorkspaceTab_Presets(void)
         BeginScissorModeRect(area);
     }
     Util_FreeList(names, count);
-    if (count == 0) Label("none yet: Save preset keeps a snapshot", (Vector2){ area.x + 4, area.y }, colors.tx_color_1, 0.65f);
+    if (count == 0) Label("none yet: Save preset keeps a snapshot", (Vector2){ area.x + 4, area.y }, colors.tx_color_1);
 }
 
 static void DrawWorkspacePanel(Rectangle area)
@@ -5788,7 +5788,7 @@ static void DrawMusicAlbums(Rectangle area)
 {
     GUI_ThemeColors colors = Colors();
     float row = RowHeight();
-    Label("ALBUMS", (Vector2){ area.x + 6, area.y + 2 }, colors.tx_color_0, 0.75f);
+    Label("ALBUMS", (Vector2){ area.x + 6, area.y + 2 }, colors.tx_color_0);
     TakeTop(&area, row);
     Rectangle add = TakeBottom(&area, row);
     Rectangle button = TakeRight(&add, 150 * Scale());
@@ -5829,7 +5829,7 @@ static void DrawMusicList(Rectangle area)
     int count = Music_Count();
     Label(album != NULL ? TextFormat("%s - %d item(s); Up/Down reorder, Out takes one out", album->name, count)
                         : TextFormat("All audio - %d file(s)%s", count, target != NULL ? TextFormat("; + adds to '%s'", target->name) : ""),
-          (Vector2){ area.x + 6, area.y + 2 }, colors.tx_color_0, 0.75f);
+          (Vector2){ area.x + 6, area.y + 2 }, colors.tx_color_0);
     TakeTop(&area, row);
     ListScroll(area, &ED.music_scroll, row * (float)count);
     BeginScissorModeRect(area);
@@ -5893,7 +5893,7 @@ static void DrawMusicTransport(Rectangle bar)
     FormatShort(now, sizeof(now), position);
     FormatShort(total, sizeof(total), duration);
     const char *text = TextFormat("%s  %s / %s  vol %.0f%%", ED.music_media[0] ? ED.music_media : "-", now, total, (double)ED.music_volume * 100);
-    Label(text, (Vector2){ bar.x + 8, bar.y + 2 }, colors.tx_color_0, 0.7f);
+    Label(text, (Vector2){ bar.x + 8, bar.y + 2 }, colors.tx_color_0);
     Rectangle seek = { bar.x + 8, bar.y + bar.height * 0.65f, bar.width - 16, 6 * Scale() };
     DrawRectangleRec(seek, DARKGRAY);
     if (duration > 0) DrawRectangleRec((Rectangle){ seek.x, seek.y, seek.width * (float)position / (float)duration, seek.height }, GOLD);
@@ -6002,7 +6002,7 @@ static void DrawWindowManager(Rectangle area)
 {
     GUI_ThemeColors colors = Colors();
     float row = RowHeight();
-    Label("Front to back. Click a name to edit it; the arrows change the order.", (Vector2){ area.x + 4, area.y }, colors.tx_color_1, 0.65f);
+    Label("Front to back. Click a name to edit it; the arrows change the order.", (Vector2){ area.x + 4, area.y }, colors.tx_color_1);
     TakeTop(&area, row * 0.8f);
 
     if (Win_Find(ED.manager_selected) == NULL) {
@@ -6094,8 +6094,8 @@ static void DrawStatusBar(Rectangle bar)
         FormatShort(duration, sizeof(duration), Timeline_Duration(&ED.project, timeline));
         snprintf(right, sizeof(right), "%s / %s", position, duration);
     }
-    float right_w = LabelWidth(right, 0.8f);
-    Label(right, (Vector2){ bar.x + bar.width - right_w - 10, bar.y }, colors.tx_color_0, 0.8f);
+    float right_w = LabelWidth(right);
+    Label(right, (Vector2){ bar.x + bar.width - right_w - 10, bar.y }, colors.tx_color_0);
 
     float status_end = bar.x + bar.width - right_w - 20;
     if (ED.exporting) {
@@ -6104,7 +6104,7 @@ static void DrawStatusBar(Rectangle bar)
         Rectangle progress = { cancel.x - 260 * Scale(), bar.y + 5 * Scale(), 250 * Scale(), bar.height - 10 * Scale() };
         DrawRectangleRec(progress, colors.bg_color_3);
         DrawRectangleRec((Rectangle){ progress.x, progress.y, progress.width * ratio, progress.height }, SKYBLUE);
-        Label(TextFormat("export %d%%", (int)(ratio * 100)), (Vector2){ progress.x + 4, progress.y - 6 * Scale() }, BLACK, 0.6f);
+        Label(TextFormat("export %d%%", (int)(ratio * 100)), (Vector2){ progress.x + 4, progress.y - 6 * Scale() }, BLACK);
         if (GUI_Button(GUI_MakeBoxColor(cancel, EGUI_ThemeColor_Red), "Cancel", NULL)) ED.export_job.cancel = true;
         status_end = progress.x - 10;
     }
@@ -6112,9 +6112,9 @@ static void DrawStatusBar(Rectangle bar)
     if (IsEditDrag(ED.drag)) {
         const char *hint = !ED.ws.snap ? "Snap off (N)  |  Esc: cancel" : NoSnapHeld() ? "Alt held: no snap for this drag  |  Esc: cancel" :
                            "Snap on (N): hold Alt (or Shift) for no snap  |  Esc: cancel";
-        Label(hint, (Vector2){ bar.x + 6, bar.y }, GOLD, 0.8f);
+        Label(hint, (Vector2){ bar.x + 6, bar.y }, GOLD);
     } else {
-        Label(ED.status, (Vector2){ bar.x + 6, bar.y }, ED.status_error ? (Color){ 255, 120, 110, 255 } : colors.tx_color_0, 0.8f);
+        Label(ED.status, (Vector2){ bar.x + 6, bar.y }, ED.status_error ? (Color){ 255, 120, 110, 255 } : colors.tx_color_0);
     }
     EndScissorMode();
 }
@@ -6223,14 +6223,14 @@ static void DrawMovesDialog(void)
 
     const Moves *moves = &ED.moves;
     int missing_media = MissingMediaCount();
-    Label("Library moves (moves.ini)", (Vector2){ area.x, area.y - 4 * Scale() }, colors.tx_color_0, 0.9f);
+    Label("Library moves (moves.ini)", (Vector2){ area.x, area.y - 4 * Scale() }, colors.tx_color_0);
     TakeTop(&area, row);
     Label(TextFormat("%d move(s) in the log; this computer is at move.%d. Moved now: %d. Conflicts: %d, missing: %d, failed: %d. Media without their file: %d.",
                      moves->count, moves->applied, moves->moved_now, moves->conflicts, moves->missing, moves->failed, missing_media),
-          (Vector2){ area.x, area.y - 4 * Scale() }, colors.tx_color_1, 0.7f);
+          (Vector2){ area.x, area.y - 4 * Scale() }, colors.tx_color_1);
     TakeTop(&area, row * 0.8f);
     Label("Files are only renamed, never copied, overwritten or deleted. Fix a problem in the file manager, then Retry; or Mark done.",
-          (Vector2){ area.x, area.y - 4 * Scale() }, colors.tx_color_1, 0.7f);
+          (Vector2){ area.x, area.y - 4 * Scale() }, colors.tx_color_1);
     TakeTop(&area, row * 0.9f);
 
     // Bottom buttons
@@ -6272,24 +6272,24 @@ static void DrawMovesDialog(void)
         if (DialogButton(&buttons, 160 * Scale(), "Open new", EGUI_ThemeColor_Gray)) open_b = entry;
         if (DialogButton(&buttons, 160 * Scale(), "Open old", EGUI_ThemeColor_Gray)) open_a = entry;
         BeginScissorModeRect((Rectangle){ line.x, area.y, buttons.width - line.x + area.x - 6, area.height });
-        Label(TextFormat("%s move.%d  %s: %s", Moves_StateName(entry->state), entry->number, entry->media_id, entry->detail), (Vector2){ line.x + 4, line.y - 4 * Scale() }, tint, 0.75f);
-        Label(TextFormat("old: %s", entry->from), (Vector2){ line.x + 24, line.y + row * 0.75f - 4 * Scale() }, colors.tx_color_1, 0.65f);
-        Label(TextFormat("new: %s", entry->to), (Vector2){ line.x + 24, line.y + row * 1.4f - 4 * Scale() }, colors.tx_color_1, 0.65f);
+        Label(TextFormat("%s move.%d  %s: %s", Moves_StateName(entry->state), entry->number, entry->media_id, entry->detail), (Vector2){ line.x + 4, line.y - 4 * Scale() }, tint);
+        Label(TextFormat("old: %s", entry->from), (Vector2){ line.x + 24, line.y + row * 0.75f - 4 * Scale() }, colors.tx_color_1);
+        Label(TextFormat("new: %s", entry->to), (Vector2){ line.x + 24, line.y + row * 1.4f - 4 * Scale() }, colors.tx_color_1);
         BeginScissorModeRect(area);
         y += row * 2.2f;
     }
     if (missing_media > 0) {
-        Label(TextFormat("Media without their file (%d), also in cache/moves-report.txt:", missing_media), (Vector2){ area.x + 4, y - 4 * Scale() }, colors.tx_color_0, 0.75f);
+        Label(TextFormat("Media without their file (%d), also in cache/moves-report.txt:", missing_media), (Vector2){ area.x + 4, y - 4 * Scale() }, colors.tx_color_0);
         y += row * 0.8f;
         for (int i = 0; i < ED.project.media_count; i++) {
             const Media *media = &ED.project.media[i];
             if (!media->missing) continue;
-            Label(TextFormat("%s  %s", media->id, media->path), (Vector2){ area.x + 24, y - 4 * Scale() }, colors.tx_color_1, 0.65f);
+            Label(TextFormat("%s  %s", media->id, media->path), (Vector2){ area.x + 24, y - 4 * Scale() }, colors.tx_color_1);
             y += row * 0.65f;
         }
     }
     if (moves->conflicts + moves->missing + moves->failed == 0 && missing_media == 0) {
-        Label("Nothing to do: every move of the log is done on this computer.", (Vector2){ area.x + 4, y - 4 * Scale() }, colors.tx_color_0, 0.75f);
+        Label("Nothing to do: every move of the log is done on this computer.", (Vector2){ area.x + 4, y - 4 * Scale() }, colors.tx_color_0);
         y += row;
     }
     EndScissorMode();
@@ -6338,16 +6338,16 @@ static void DrawQuitDialog(void)
     DrawRectangleRec(box, colors.bg_color_1);
     DrawRectangleLinesEx(box, 2, colors.bg_color_0);
     Rectangle area = Inset(box, 8 * Scale());
-    Label("Close the editor?", (Vector2){ area.x, area.y - 4 * Scale() }, colors.tx_color_0, 0.9f);
+    Label("Close the editor?", (Vector2){ area.x, area.y - 4 * Scale() }, colors.tx_color_0);
     TakeTop(&area, row);
     bool changed = ED.has_project && Project_Signature(&ED.project) != ED.open_signature;
     if (changed) {
-        Label("The project changed in this session. Every change is already saved on disk.", (Vector2){ area.x, area.y - 4 * Scale() }, colors.tx_color_1, 0.75f);
+        Label("The project changed in this session. Every change is already saved on disk.", (Vector2){ area.x, area.y - 4 * Scale() }, colors.tx_color_1);
         TakeTop(&area, row * 0.8f);
     }
     if (ED.exporting || AUP3.running) {
         Label(ED.exporting ? "An export is running: it will be cancelled (its output is not kept)." : "An Audacity import is running: it will be stopped (part of it may already be in the project).",
-              (Vector2){ area.x, area.y - 4 * Scale() }, (Color){ 255, 170, 120, 255 }, 0.75f);
+              (Vector2){ area.x, area.y - 4 * Scale() }, (Color){ 255, 170, 120, 255 });
     }
     Rectangle bottom = TakeBottom(&area, row);
     ED.quit_close_rect  = Inset((Rectangle){ bottom.x + bottom.width - 200 * Scale(), bottom.y, 200 * Scale(), bottom.height }, 1);
@@ -6372,7 +6372,7 @@ static void DrawPrompt(void)
     DrawRectangleRec(box, colors.bg_color_1);
     DrawRectangleLinesEx(box, 2, colors.bg_color_0);
     Rectangle area = Inset(box, 8 * Scale());
-    Label(ED.prompt_title, (Vector2){ area.x, area.y - 4 * Scale() }, colors.tx_color_0, 0.85f);
+    Label(ED.prompt_title, (Vector2){ area.x, area.y - 4 * Scale() }, colors.tx_color_0);
     TakeTop(&area, RowHeight() * 0.9f);
     Rectangle input = TakeTop(&area, RowHeight());
     GUI_Input(GUI_MakeBox(input), ED.prompt_text, ED.prompt_text, sizeof(ED.prompt_text), EGUI_Input_Text);
@@ -7063,11 +7063,7 @@ static GUI_Setup LoadBrokySetup(void)
             break;
         }
     }
-    // Broky's optional "Default" font (unifont, 5 MB) is not vendored; silence its load warning.
-    SetTraceLogLevel(LOG_ERROR);
     GUI_Setup setup = GUI_LoadSetupDefault();
-    SetTraceLogLevel(LOG_WARNING);
-    setup.font = EGUI_Font_GUI;     // Broky's default (unifont) is not vendored; windows keep the GUI font
 
     if (original[0] != '\0') ChangeDirectory(original);
     return setup;
@@ -7411,8 +7407,8 @@ int Editor_Run(const char *project_dir)
         if (ED.drag == EDrag_LibraryBlock || ED.drag == EDrag_Entry) {
             Vector2 mouse = GetMousePosition();
             const char *text = ED.drag == EDrag_LibraryBlock ? ED.drag_block : "move";
-            DrawRectangle((int)mouse.x + 10, (int)mouse.y + 10, (int)(LabelWidth(text, 0.75f) + 16), (int)(row * 0.8f), ColorAlpha(GOLD, 0.8f));
-            Label(text, (Vector2){ mouse.x + 14, mouse.y + 8 }, BLACK, 0.75f);
+            DrawRectangle((int)mouse.x + 10, (int)mouse.y + 10, (int)(LabelWidth(text) + 16), (int)(row * 0.8f), ColorAlpha(GOLD, 0.8f));
+            Label(text, (Vector2){ mouse.x + 14, mouse.y + 8 }, BLACK);
         }
         // Release anywhere ends drags that did not land on the timeline. This must run before
         // EndDrawing(): it polls the next frame's input, so a release seen after it would cancel

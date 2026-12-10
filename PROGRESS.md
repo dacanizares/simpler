@@ -250,7 +250,11 @@ sessions (`.aup3`, float32 copies of every edit: 540 MB for a 12 min session) as
       monitor and saved in the workspace; Broky's minimize is kept (not saved: windows open
       shown) and the Windows menu marks a minimized window and brings it back.
       GUI checks: Broky's Maximize, Maximize again, minimize and back.
-- [ ] One font: Broky's default Unifont everywhere (drop `EGUI_Font_GUI` / ShareTech), few sizes.
+- [x] One font: Broky's default Unifont everywhere, windows and editor (was the raylib font in
+      Broky's windows and menus, ShareTech at 9 sizes in the editor). Unifont is a 16 px bitmap
+      font, sharp only at whole scales: `Label` / `LabelWidth` take no size, every text is 16 px.
+- [ ] Next (not started): theme colours instead of raylib colours (GOLD, SKYBLUE, RED... about
+      90 uses), and Broky's grid instead of the hand-made Take*/Inset layout (about 135 uses).
 - [x] Window z-order through Broky's lifecycle API (`GUI_SetWindowZ`, `GUI_RestoreWindow`,
       `GUI_CountWindows`, `GUI_GetWindowZ`), not by editing `z_index` (loading a workspace still
       writes the whole saved order at once).
