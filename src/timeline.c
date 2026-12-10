@@ -60,6 +60,58 @@ static bool IsNumberKey(const char *key)
     return end != key && *end == '\0';
 }
 
+// `BLOCK@START_MS` then optional `fade_in=MS fade_out=MS gain=X`, separated by spaces. Any other
+// option makes the file unreadable rather than being dropped on the next save.
+static bool ParseClip(const char *value, Timeline_Clip *clip)
+{
+    *clip = (Timeline_Clip){ .gain = 1.0f };
+    char text[ID_LEN + 256];
+    if (strlen(value) >= sizeof(text)) { Error_Set("clip value is too long"); return false; }
+    Util_CopyString(text, sizeof(text), value);
+    char *save = NULL;
+    char *head = strtok_r(text, " \t", &save);
+    char *at   = head != NULL ? strrchr(head, '@') : NULL;
+    char *end  = NULL;
+    long long start = at != NULL ? strtoll(at + 1, &end, 10) : -1;
+    if (at == NULL || end == at + 1 || *end != '\0' || start < 0 || at == head || (size_t)(at - head) >= ID_LEN) {
+        Error_Set("must be BLOCK@START_MS [fade_in=MS] [fade_out=MS] [gain=X]");
+        return false;
+    }
+    *at = '\0';
+    Util_CopyString(clip->block, sizeof(clip->block), head);
+    clip->start_ms = start;
+    for (char *option = strtok_r(NULL, " \t", &save); option != NULL; option = strtok_r(NULL, " \t", &save)) {
+        char *equals = strchr(option, '=');
+        if (equals == NULL) { Error_Set("clip option '%s' must be NAME=VALUE", option); return false; }
+        *equals = '\0';
+        const char *name = option, *number = equals + 1;
+        end = NULL;
+        if (strcmp(name, "gain") == 0) {
+            double gain = strtod(number, &end);
+            if (end == number || *end != '\0' || gain < 0 || gain > TIMELINE_MAX_CLIP_GAIN) {
+                Error_Set("clip gain '%s' must be 0..%g", number, (double)TIMELINE_MAX_CLIP_GAIN);
+                return false;
+            }
+            clip->gain = (float)gain;
+            continue;
+        }
+        long long ms = strtoll(number, &end, 10);
+        if (end == number || *end != '\0' || ms < 0) { Error_Set("clip %s '%s' must be milliseconds >= 0", name, number); return false; }
+        if (strcmp(name, "fade_in") == 0)       clip->fade_in_ms = ms;
+        else if (strcmp(name, "fade_out") == 0) clip->fade_out_ms = ms;
+        else { Error_Set("unknown clip option '%s' (fade_in, fade_out, gain)", name); return false; }
+    }
+    return true;
+}
+
+static void FormatClip(const Timeline_Clip *clip, char *out, size_t size)
+{
+    size_t used = (size_t)snprintf(out, size, "%s@%lld", clip->block, (long long)clip->start_ms);
+    if (clip->fade_in_ms > 0 && used < size)  used += (size_t)snprintf(out + used, size - used, " fade_in=%lld", (long long)clip->fade_in_ms);
+    if (clip->fade_out_ms > 0 && used < size) used += (size_t)snprintf(out + used, size - used, " fade_out=%lld", (long long)clip->fade_out_ms);
+    if (clip->gain != 1.0f && used < size)    snprintf(out + used, size - used, " gain=%.4g", (double)clip->gain);
+}
+
 // [timeline] tracks=a,main,b gives the priority order; a [track.<id>] section not listed there
 // is kept (added below the listed ones) so no data is dropped. Clips are `NNNN=block@start_ms`.
 static bool LoadTracks(const Ini *ini, const char *ini_path, Timeline *timeline)
@@ -104,16 +156,11 @@ static bool LoadTracks(const Ini *ini, const char *ini_path, Timeline *timeline)
                 Error_Set("%s: the main track's clips are in [sequence], not [%s]", ini_path, section);
                 return false;
             }
-            const char *at = strrchr(line->value, '@');
-            char *end = NULL;
-            long long start = at != NULL ? strtoll(at + 1, &end, 10) : -1;
-            if (at == NULL || end == at + 1 || *end != '\0' || start < 0 || at == line->value || (size_t)(at - line->value) >= ID_LEN) {
-                Error_Set("%s: [%s] %s=%s must be BLOCK@START_MS", ini_path, section, line->key, line->value);
+            Timeline_Clip clip;
+            if (!ParseClip(line->value, &clip)) {
+                Error_Set("%s: [%s] %s=%s: %s", ini_path, section, line->key, line->value, Error_Get());
                 return false;
             }
-            Timeline_Clip clip = { .start_ms = start };
-            memcpy(clip.block, line->value, (size_t)(at - line->value));
-            clip.block[at - line->value] = '\0';
             ARRAY_RESERVE_ONE(track->clips, track->clip_count, track->clip_cap);
             track->clips[track->clip_count++] = clip;
         }
@@ -156,9 +203,9 @@ static void SaveTracks(Ini *ini, const Timeline *timeline)
             }
         }
         for (int c = 0; c < track->clip_count; c++) {
-            char key[16], value[ID_LEN + 32];
+            char key[16], value[ID_LEN + 128];
             snprintf(key, sizeof(key), "%04d", c + 1);
-            snprintf(value, sizeof(value), "%s@%lld", track->clips[c].block, (long long)track->clips[c].start_ms);
+            FormatClip(&track->clips[c], value, sizeof(value));
             Ini_Set(ini, section, key, value);
         }
     }
@@ -699,7 +746,7 @@ int Timeline_AddClip(Project *project, Timeline *timeline, const char *track_id,
     if (!ClipFits(project, track, -1, start_ms, Block_Duration(block))) return -1;
     ARRAY_RESERVE_ONE(track->clips, track->clip_count, track->clip_cap);
     Timeline_Clip *clip = &track->clips[track->clip_count++];
-    *clip = (Timeline_Clip){ .start_ms = start_ms };
+    *clip = (Timeline_Clip){ .start_ms = start_ms, .gain = 1.0f };
     Util_CopyString(clip->block, sizeof(clip->block), block_id);
     int index = SortTrack(track, track->clip_count - 1);
     return Timeline_Save(project, timeline) ? index : -1;
@@ -735,6 +782,119 @@ bool Timeline_RemoveClip(Project *project, Timeline *timeline, const char *track
     return Timeline_Save(project, timeline);
 }
 
+// > CLIP EDITS
+static bool CheckEnvelope(int64_t length_ms, int64_t fade_in_ms, int64_t fade_out_ms, float gain)
+{
+    if (fade_in_ms < 0 || fade_out_ms < 0) { Error_Set("fades must be >= 0 ms"); return false; }
+    if (fade_in_ms + fade_out_ms > length_ms) {
+        Error_Set("fade in %lld ms + fade out %lld ms are longer than the clip (%lld ms)",
+                  (long long)fade_in_ms, (long long)fade_out_ms, (long long)length_ms);
+        return false;
+    }
+    if (!(gain >= 0 && gain <= TIMELINE_MAX_CLIP_GAIN)) { Error_Set("clip gain must be 0..%g", (double)TIMELINE_MAX_CLIP_GAIN); return false; }
+    return true;
+}
+
+bool Timeline_SetClipEnvelope(Project *project, Timeline *timeline, const char *track_id, int index,
+                              int64_t fade_in_ms, int64_t fade_out_ms, float gain)
+{
+    Timeline_Track *track = TrackOrError(timeline, track_id);
+    if (track == NULL || !CheckClip(track, index)) return false;
+    Timeline_Clip *clip = &track->clips[index];
+    if (!CheckEnvelope(Timeline_ClipEnd(project, clip) - clip->start_ms, fade_in_ms, fade_out_ms, gain)) return false;
+    clip->fade_in_ms  = fade_in_ms;
+    clip->fade_out_ms = fade_out_ms;
+    clip->gain        = gain;
+    return Timeline_Save(project, timeline);
+}
+
+// Fades never longer than the clip: the fade out shrinks first, then the fade in.
+static void FitFades(Timeline_Clip *clip, int64_t length_ms)
+{
+    if (clip->fade_in_ms > length_ms) clip->fade_in_ms = length_ms;
+    if (clip->fade_in_ms + clip->fade_out_ms > length_ms) clip->fade_out_ms = length_ms - clip->fade_in_ms;
+}
+
+bool Timeline_TrimClip(Project *project, Timeline *timeline, const char *track_id, int index,
+                       int64_t source_start_ms, int64_t source_end_ms)
+{
+    Timeline_Track *track = TrackOrError(timeline, track_id);
+    if (track == NULL || !CheckClip(track, index)) return false;
+    Block *found = Block_Find(project, track->clips[index].block);
+    if (found == NULL) { Error_Set("block '%s' not found", track->clips[index].block); return false; }
+    Block block = *found;
+    if (source_start_ms == block.start_ms && source_end_ms == block.end_ms) return true;
+    Media *media = Media_Find(project, block.media_id);
+    int64_t media_ms = media != NULL ? media->duration_ms : 0;
+    if (source_start_ms < 0 || source_end_ms <= source_start_ms || (media_ms > 0 && source_end_ms > media_ms)) {
+        Error_Set("trim range %lld..%lld ms is outside the media (0..%lld ms)", (long long)source_start_ms,
+                  (long long)source_end_ms, (long long)media_ms);
+        return false;
+    }
+    Timeline_Clip clip = track->clips[index];
+    clip.start_ms += source_start_ms - block.start_ms;
+    if (clip.start_ms < 0) { Error_Set("the clip would start before 0 (move it right first)"); return false; }
+    if (!ClipFits(project, track, index, clip.start_ms, source_end_ms - source_start_ms)) return false;
+    FitFades(&clip, source_end_ms - source_start_ms);
+
+    if (Block_ReferenceCount(project, block.id) > 1) {
+        char base[ID_LEN];
+        snprintf(base, sizeof(base), "%.54s_t", block.id);
+        if (!Block_UniqueId(project, base, clip.block, sizeof(clip.block))) return false;
+        if (!Block_Create(project, block.media_id, clip.block, source_start_ms, source_end_ms, block.name)) return false;
+        if (!Block_CopyTags(project, block.id, clip.block)) return false;
+    } else if (!Block_Trim(project, block.id, source_start_ms, source_end_ms)) {
+        return false;
+    }
+    track->clips[index] = clip;
+    SortTrack(track, index);
+    return Timeline_Save(project, timeline);
+}
+
+bool Timeline_SplitClip(Project *project, Timeline *timeline, const char *track_id, int index, int64_t offset_ms)
+{
+    Timeline_Track *track = TrackOrError(timeline, track_id);
+    if (track == NULL || !CheckClip(track, index)) return false;
+    Block *found = Block_Find(project, track->clips[index].block);
+    if (found == NULL) { Error_Set("block '%s' not found", track->clips[index].block); return false; }
+    Block block = *found;
+    int64_t at_ms = block.start_ms + offset_ms;
+    if (offset_ms <= 0 || offset_ms >= Block_Duration(&block)) {
+        Error_Set("split offset %lld ms must be inside the clip (0..%lld ms)", (long long)offset_ms, (long long)Block_Duration(&block));
+        return false;
+    }
+
+    char first[ID_LEN], second[ID_LEN];
+    if (Block_ReferenceCount(project, block.id) > 1) {
+        if (!Block_Split(project, block.id, at_ms, NULL, NULL, first, second)) return false;
+    } else {
+        char base[ID_LEN];
+        snprintf(base, sizeof(base), "%.54s_b", block.id);
+        if (!Block_UniqueId(project, base, second, sizeof(second))) return false;
+        char tail_name[NAME_LEN];
+        snprintf(tail_name, sizeof(tail_name), "%.120s (2)", block.name);
+        if (!Block_Create(project, block.media_id, second, at_ms, block.end_ms, tail_name)) return false;
+        if (!Block_CopyTags(project, block.id, second)) return false;
+        if (!Block_Trim(project, block.id, block.start_ms, at_ms)) return false;
+        Util_CopyString(first, sizeof(first), block.id);
+    }
+    Timeline_Clip head = track->clips[index], tail = head;
+    Util_CopyString(head.block, sizeof(head.block), first);
+    head.fade_out_ms = 0;
+    FitFades(&head, offset_ms);
+    Util_CopyString(tail.block, sizeof(tail.block), second);
+    tail.start_ms   += offset_ms;
+    tail.fade_in_ms  = 0;
+    FitFades(&tail, Block_Duration(&block) - offset_ms);
+    track->clips[index] = head;
+    ARRAY_RESERVE_ONE(track->clips, track->clip_count, track->clip_cap);
+    memmove(&track->clips[index + 2], &track->clips[index + 1], (size_t)(track->clip_count - index - 1) * sizeof(Timeline_Clip));
+    track->clips[index + 1] = tail;
+    track->clip_count++;
+    return Timeline_Save(project, timeline);
+}
+// < CLIP EDITS
+
 int Timeline_TrackClipAt(Project *project, const Timeline *timeline, int track, int64_t time_ms)
 {
     if (track < 0 || track >= timeline->track_count) return -1;
@@ -762,7 +922,7 @@ static void PushGap(SegmentList *list, int64_t length_ms)
     list->items[list->count++] = (Ffmpeg_Segment){ .start_ms = 0, .end_ms = length_ms };
 }
 
-static bool PushBlock(Project *project, SegmentList *list, const char *block_id, bool strict, const char *where)
+static bool PushBlock(Project *project, SegmentList *list, const char *block_id, const Timeline_Clip *clip, bool strict, const char *where)
 {
     Block *block = Block_Find(project, block_id);
     if (block == NULL || Block_Duration(block) <= 0) {
@@ -784,6 +944,12 @@ static bool PushBlock(Project *project, SegmentList *list, const char *block_id,
         segment->has_video = media->has_video;
         segment->has_audio = media->has_audio;
     }
+    if (clip != NULL) {
+        segment->envelope    = true;
+        segment->fade_in_ms  = clip->fade_in_ms;
+        segment->fade_out_ms = clip->fade_out_ms;
+        segment->gain        = clip->gain;
+    }
     return true;
 }
 
@@ -801,7 +967,7 @@ bool Timeline_TrackSegments(Project *project, const Timeline *timeline, int trac
         for (int i = 0; i < timeline->entry_count; i++) {
             snprintf(where, sizeof(where), "timeline '%s' position %d", timeline->id, i + 1);
             int before = list.count;
-            if (!PushBlock(project, &list, timeline->entries[i], strict, where)) { free(list.items); return false; }
+            if (!PushBlock(project, &list, timeline->entries[i], NULL, strict, where)) { free(list.items); return false; }
             if (list.count > before) at += list.items[list.count - 1].end_ms - list.items[list.count - 1].start_ms;
         }
     } else {
@@ -810,7 +976,7 @@ bool Timeline_TrackSegments(Project *project, const Timeline *timeline, int trac
             if (t->clips[c].start_ms < at) continue;          // Overlap written by hand: the earlier clip wins
             PushGap(&list, t->clips[c].start_ms - at);
             int before = list.count;
-            if (!PushBlock(project, &list, t->clips[c].block, strict, where)) { free(list.items); return false; }
+            if (!PushBlock(project, &list, t->clips[c].block, &t->clips[c], strict, where)) { free(list.items); return false; }
             at = t->clips[c].start_ms;
             if (list.count > before) at += list.items[list.count - 1].end_ms - list.items[list.count - 1].start_ms;
         }

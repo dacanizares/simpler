@@ -187,6 +187,21 @@ I/O = A/B, R repeat, M mute, [ ] speed, Ctrl+C copy frame info, 0 reset view, Ct
       third of the available memory), off or GB, in Workspace panel > General; info line shows
       CACHING / CACHED / NOT CACHED.
 
+## Light audio editing (Audacity-like, nothing rendered)
+
+Goal: cut, fade in/out and gain on the compositor's tracks as text, and import the Audacity
+sessions (`.aup3`, float32 copies of every edit: 540 MB for a 12 min session) as a few INI lines.
+
+- [x] Clip envelope: `NNNN=BLOCK@START fade_in=MS fade_out=MS gain=X` in `[track.<id>]`;
+      `timeline clip set|trim|split`; per-sample `aeval` in export and in the player's decoder
+      (works from any seek offset, before the tempo change). Tests: engine filter text, player
+      fade/silence, functional export levels, split/trim/fork, unknown option kept.
+- [ ] Audio-only export (`.mp3` / `.wav` / `.flac` / `.m4a` by extension): no picture encoded.
+- [ ] GUI: waveform in clips (small peak cache), fade handles, edge trim, split at playhead, gain.
+- [ ] `.aup3` importer (tools/): tracks, clips, gains; tracks whose audio was changed inside
+      Audacity extracted once to FLAC; fades estimated from the clip edges.
+- [ ] Optional: still images as clips, `.osp` importer.
+
 ## Possible follow-ups
 
 - UI scale (F7/F8) is one value for every monitor and is not saved; persist it in the workspace.

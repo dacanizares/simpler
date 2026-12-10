@@ -81,6 +81,9 @@ static const char *USAGE =
     "timeline clip ID add TRACK BLOCK START   place a block on a track at START\n"
     "timeline clip ID move TRACK N START\n"
     "timeline clip ID remove TRACK N\n"
+    "timeline clip ID set TRACK N fade_in|fade_out|gain VALUE   sound envelope of a clip\n"
+    "timeline clip ID trim TRACK N SRC_START SRC_END   new source range (sound stays in place)\n"
+    "timeline clip ID split TRACK N OFFSET   cut a clip in two\n"
     "\n"
     "export TIMELINE [OUTPUT] [--width W] [--height H] [--fps F] [--crf N]\n"
     "       [--preset P] [--max-inputs N] [--memory-limit MB] [--dry-run]\n"
@@ -686,7 +689,12 @@ static void InspectTimeline(Project *project, const Timeline *timeline)
             char start[32], end[32];
             FormatTime(start, sizeof(start), clip->start_ms);
             FormatTime(end, sizeof(end), Timeline_ClipEnd(project, clip));
-            printf("  clip %d  %s - %s  %s%s\n", c + 1, start, end, clip->block, Block_Find(project, clip->block) ? "" : "  MISSING BLOCK");
+            char envelope[96] = "";
+            size_t used = 0;
+            if (clip->fade_in_ms > 0)  used += (size_t)snprintf(envelope + used, sizeof(envelope) - used, "  fade in %lld ms", (long long)clip->fade_in_ms);
+            if (clip->fade_out_ms > 0) used += (size_t)snprintf(envelope + used, sizeof(envelope) - used, "  fade out %lld ms", (long long)clip->fade_out_ms);
+            if (clip->gain != 1.0f)    snprintf(envelope + used, sizeof(envelope) - used, "  gain %.2f", (double)clip->gain);
+            printf("  clip %d  %s - %s  %s%s%s\n", c + 1, start, end, clip->block, Block_Find(project, clip->block) ? "" : "  MISSING BLOCK", envelope);
         }
     }
 }
@@ -717,7 +725,8 @@ static bool SetTimelineValue(Timeline *timeline, const char *key, const char *va
 }
 
 #define TRACK_USAGE "timeline track ID add [TRACK] [--name NAME] | remove TRACK [--force] | move TRACK POS | set TRACK name|volume|muted VALUE"
-#define CLIP_USAGE  "timeline clip ID add TRACK BLOCK START | move TRACK N START | remove TRACK N"
+#define CLIP_USAGE  "timeline clip ID add TRACK BLOCK START | move TRACK N START | remove TRACK N |\n" \
+                    "       set TRACK N fade_in|fade_out|gain VALUE | trim TRACK N SRC_START SRC_END | split TRACK N OFFSET"
 
 static int CmdTrack(Project *project, Timeline *timeline, char **params, int count)
 {
@@ -776,6 +785,36 @@ static int CmdClip(Project *project, Timeline *timeline, char **params, int coun
         if (count != 3) return Usage(CLIP_USAGE);
         if (!ParsePosition(params[2], &index)) return CLI_USAGE;
         ok = Timeline_RemoveClip(project, timeline, params[1], index);
+    } else if (strcmp(action, "set") == 0) {
+        if (count != 5) return Usage(CLIP_USAGE);
+        if (!ParsePosition(params[2], &index)) return CLI_USAGE;
+        int track = Timeline_FindTrack(timeline, params[1]);
+        if (track < 0) { Error_Set("timeline '%s' has no track '%s'", timeline->id, params[1]); return FailEngine(); }
+        if (index >= timeline->tracks[track].clip_count) return Usage(CLIP_USAGE);
+        Timeline_Clip clip = timeline->tracks[track].clips[index];
+        const char *key = params[3], *value = params[4];
+        if (strcmp(key, "gain") == 0) {
+            char *end = NULL;
+            double gain = strtod(value, &end);
+            if (end == value || *end != '\0') { fprintf(stderr, "video: invalid gain '%s'\n", value); return CLI_USAGE; }
+            clip.gain = (float)gain;
+        } else if (strcmp(key, "fade_in") == 0) {
+            if (!ParseTime(value, &clip.fade_in_ms)) return CLI_USAGE;
+        } else if (strcmp(key, "fade_out") == 0) {
+            if (!ParseTime(value, &clip.fade_out_ms)) return CLI_USAGE;
+        } else {
+            return Usage(CLIP_USAGE);
+        }
+        ok = Timeline_SetClipEnvelope(project, timeline, params[1], index, clip.fade_in_ms, clip.fade_out_ms, clip.gain);
+    } else if (strcmp(action, "trim") == 0) {
+        int64_t end = 0;
+        if (count != 5) return Usage(CLIP_USAGE);
+        if (!ParsePosition(params[2], &index) || !ParseTime(params[3], &start) || !ParseTime(params[4], &end)) return CLI_USAGE;
+        ok = Timeline_TrimClip(project, timeline, params[1], index, start, end);
+    } else if (strcmp(action, "split") == 0) {
+        if (count != 4) return Usage(CLIP_USAGE);
+        if (!ParsePosition(params[2], &index) || !ParseTime(params[3], &start)) return CLI_USAGE;
+        ok = Timeline_SplitClip(project, timeline, params[1], index, start);
     } else {
         return Usage(CLIP_USAGE);
     }

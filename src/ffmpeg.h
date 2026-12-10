@@ -71,7 +71,16 @@ typedef struct {
     int64_t end_ms;
     bool    has_video;
     bool    has_audio;
+    // Sound envelope (timeline clips): applied only when `envelope` is set.
+    bool    envelope;
+    int64_t fade_in_ms;
+    int64_t fade_out_ms;
+    float   gain;
 } Ffmpeg_Segment;
+
+// Filter that applies a segment's envelope to its sound, for a stream that starts `offset_ms`
+// into the segment (timestamps from 0); the output is stereo. Empty when the segment has no envelope.
+void    Ffmpeg_EnvelopeFilter(const Ffmpeg_Segment *segment, int64_t offset_ms, char *out, size_t size);
 
 // One track of a layered export: segments covering the whole length (gaps have an empty path).
 typedef struct {

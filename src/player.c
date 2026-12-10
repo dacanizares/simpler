@@ -432,14 +432,19 @@ static void TempoFilter(char *out, size_t size, double speed)
 
 static bool SpawnAudioDecoder(const Ffmpeg_Segment *segment, int64_t offset_ms, int64_t length_ms, double speed, Ffmpeg_Process *process)
 {
-    char input[PATH_LEN + 8], seek[32], duration[32], rate[16], channels[8], tempo[128];
+    char input[PATH_LEN + 8], seek[32], duration[32], rate[16], channels[8], tempo[128], envelope[256], filters[512];
     Ffmpeg_InputArg(input, sizeof(input), segment->path);
     SecondsArg(seek, sizeof(seek), (double)(segment->start_ms + offset_ms));
     SecondsArg(duration, sizeof(duration), (double)length_ms);
     snprintf(rate, sizeof(rate), "%d", PLAYER_SAMPLE_RATE);
     snprintf(channels, sizeof(channels), "%d", PLAYER_CHANNELS);
     TempoFilter(tempo, sizeof(tempo), speed);
-    if (fabs(speed - 1.0) < 1e-9) {
+    // The clip envelope works in source time, so it goes before the tempo change.
+    Ffmpeg_EnvelopeFilter(segment, offset_ms, envelope, sizeof(envelope));
+    bool normal_speed = fabs(speed - 1.0) < 1e-9;
+    if (envelope[0] != '\0') snprintf(filters, sizeof(filters), "asetpts=PTS-STARTPTS,%s%s%s", envelope, normal_speed ? "" : ",", normal_speed ? "" : tempo);
+    else                      snprintf(filters, sizeof(filters), "%s", normal_speed ? "" : tempo);
+    if (filters[0] == '\0') {
         const char *argv[] = {
             Ffmpeg_Binary(), "-nostdin", "-v", "error", "-ss", seek, "-t", duration, "-i", input,
             "-vn", "-sn", "-ac", channels, "-ar", rate, "-f", "s16le", "pipe:1", NULL
@@ -448,7 +453,7 @@ static bool SpawnAudioDecoder(const Ffmpeg_Segment *segment, int64_t offset_ms, 
     }
     const char *argv[] = {
         Ffmpeg_Binary(), "-nostdin", "-v", "error", "-ss", seek, "-t", duration, "-i", input,
-        "-vn", "-sn", "-af", tempo, "-ac", channels, "-ar", rate, "-f", "s16le", "pipe:1", NULL
+        "-vn", "-sn", "-af", filters, "-ac", channels, "-ar", rate, "-f", "s16le", "pipe:1", NULL
     };
     return Ffmpeg_Spawn(process, argv, true, NULL);
 }

@@ -16,9 +16,16 @@
 #define TIMELINE_MAIN_TRACK     "main"
 #define TIMELINE_MAX_TRACKS     16
 
+#define TIMELINE_MAX_CLIP_GAIN  4.0f
+
+// A clip's sound envelope is data, never applied to the media: linear fades from silence over the
+// first `fade_in_ms` and to silence over the last `fade_out_ms`, times a constant `gain`.
 typedef struct {
     char    block[ID_LEN];
     int64_t start_ms;           // Timeline time where the clip starts
+    int64_t fade_in_ms;         // 0 = none
+    int64_t fade_out_ms;        // 0 = none
+    float   gain;               // 0..TIMELINE_MAX_CLIP_GAIN, 1 = unchanged
 } Timeline_Clip;
 
 typedef struct {
@@ -90,6 +97,16 @@ int     Timeline_AddClip(Project *project, Timeline *timeline, const char *track
 bool    Timeline_MoveClip(Project *project, Timeline *timeline, const char *track_id, int index, int64_t start_ms);
 bool    Timeline_RemoveClip(Project *project, Timeline *timeline, const char *track_id, int index);
 int64_t Timeline_ClipEnd(Project *project, const Timeline_Clip *clip);
+// Fades and gain of one clip (refused when the fades together are longer than the clip).
+bool    Timeline_SetClipEnvelope(Project *project, Timeline *timeline, const char *track_id, int index,
+                                 int64_t fade_in_ms, int64_t fade_out_ms, float gain);
+// New source range [source_start_ms, source_end_ms) for a clip; its sound stays where it was in
+// time (trimming the start moves the clip start by the same amount). Shared blocks are forked.
+bool    Timeline_TrimClip(Project *project, Timeline *timeline, const char *track_id, int index,
+                          int64_t source_start_ms, int64_t source_end_ms);
+// Cuts a clip in two at `offset_ms` from its start: the first part keeps the fade in, the second
+// the fade out, both the gain. Shared blocks are forked (other uses never change).
+bool    Timeline_SplitClip(Project *project, Timeline *timeline, const char *track_id, int index, int64_t offset_ms);
 // Clip of a track playing at `time_ms` (-1 if none; for "main" the sequence entry).
 int     Timeline_TrackClipAt(Project *project, const Timeline *timeline, int track, int64_t time_ms);
 // One track as playable segments covering [0, total_ms): gaps are segments with an empty path

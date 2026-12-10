@@ -389,6 +389,36 @@ static void SecondsText(char *out, size_t size, int64_t ms)
     snprintf(out, size, "%lld.%03lld", (long long)(ms / 1000), (long long)(ms % 1000));
 }
 
+// > ENVELOPE
+// Per-sample gain (aeval), so fades have no steps: G * ramp in * ramp out, where p is the time
+// inside the segment. Single quotes keep the commas of the expression out of the filter graph.
+// The sound is made stereo first: aeval with c=same cannot negotiate a mono input into a stereo
+// output (ffmpeg then produces nothing), and every caller wants stereo.
+void Ffmpeg_EnvelopeFilter(const Ffmpeg_Segment *segment, int64_t offset_ms, char *out, size_t size)
+{
+    out[0] = '\0';
+    if (!segment->envelope) return;
+    bool fade_in  = segment->fade_in_ms > 0;
+    bool fade_out = segment->fade_out_ms > 0;
+    if (!fade_in && !fade_out && segment->gain == 1.0f) return;
+
+    char position[48], length[32], fade[32];
+    SecondsText(fade, sizeof(fade), offset_ms);
+    snprintf(position, sizeof(position), "(t+%s)", fade);
+    SecondsText(length, sizeof(length), segment->end_ms - segment->start_ms);
+    size_t used = (size_t)snprintf(out, size, "aformat=channel_layouts=stereo,aeval=exprs='val(ch)*%.5f", (double)segment->gain);
+    if (fade_in && used < size) {
+        SecondsText(fade, sizeof(fade), segment->fade_in_ms);
+        used += (size_t)snprintf(out + used, size - used, "*clip(%s/%s,0,1)", position, fade);
+    }
+    if (fade_out && used < size) {
+        SecondsText(fade, sizeof(fade), segment->fade_out_ms);
+        used += (size_t)snprintf(out + used, size - used, "*clip((%s-%s)/%s,0,1)", length, position, fade);
+    }
+    if (used < size) snprintf(out + used, size - used, "':c=same");
+}
+// < ENVELOPE
+
 static void PushHead(ArgList *args)
 {
     ArgPush(args, Ffmpeg_Binary());
@@ -561,8 +591,12 @@ static int BuildLayeredArgs(const Ffmpeg_Export *job, const char *output_arg, ch
             } else {
                 TextAppend(&graph, "color=c=black@0.0:s=%dx%d:r=%s:d=%s,format=yuva420p,setsar=1[l%dv%d];", s->width, s->height, s->fps, duration, l, i);
             }
-            if (real && segment->has_audio) TextAppend(&graph, "[%d:a:0]atrim=duration=%s,asetpts=PTS-STARTPTS,aresample=%d,", index, duration, s->sample_rate);
-            else                            TextAppend(&graph, "anullsrc=channel_layout=stereo:sample_rate=%d,", s->sample_rate);
+            if (real && segment->has_audio) {
+                char envelope[256];
+                Ffmpeg_EnvelopeFilter(segment, 0, envelope, sizeof(envelope));
+                TextAppend(&graph, "[%d:a:0]atrim=duration=%s,asetpts=PTS-STARTPTS,%s%saresample=%d,", index, duration,
+                           envelope, envelope[0] ? "," : "", s->sample_rate);
+            } else                            TextAppend(&graph, "anullsrc=channel_layout=stereo:sample_rate=%d,", s->sample_rate);
             TextAppend(&graph, "aformat=sample_fmts=fltp:sample_rates=%d:channel_layouts=stereo,apad=whole_dur=%s,atrim=duration=%s[l%da%d];",
                 s->sample_rate, duration, duration, l, i);
         }

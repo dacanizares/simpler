@@ -70,6 +70,26 @@ static void TestIni(void)
     Ini_Free(&bad);
 }
 
+static void TestEnvelope(void)
+{
+    char filter[256];
+    Ffmpeg_Segment plain = { .start_ms = 1000, .end_ms = 5000, .has_audio = true };
+    Ffmpeg_EnvelopeFilter(&plain, 0, filter, sizeof(filter));
+    CHECK(filter[0] == '\0', "a segment without an envelope has no filter");
+    Ffmpeg_Segment unity = plain;
+    unity.envelope = true;
+    unity.gain     = 1.0f;
+    Ffmpeg_EnvelopeFilter(&unity, 0, filter, sizeof(filter));
+    CHECK(filter[0] == '\0', "gain 1 without fades has no filter");
+    Ffmpeg_Segment faded = unity;
+    faded.fade_in_ms  = 500;
+    faded.fade_out_ms = 1500;
+    faded.gain        = 0.5f;
+    Ffmpeg_EnvelopeFilter(&faded, 250, filter, sizeof(filter));
+    CHECK(strcmp(filter, "aformat=channel_layouts=stereo,aeval=exprs='val(ch)*0.50000*clip((t+0.250)/0.500,0,1)*clip((4.000-(t+0.250))/1.500,0,1)':c=same") == 0,
+          "envelope filter from an offset: %s", filter);
+}
+
 static void TestUtil(void)
 {
     char out[PATH_LEN];
@@ -660,6 +680,7 @@ int main(int argc, char **argv)
     }
     TestIni();
     TestUtil();
+    TestEnvelope();
     TestProject(argv[1]);
     TestViewport();
     TestLayout(argv[1]);

@@ -304,6 +304,30 @@ int main(int argc, char **argv)
     CHECK(Player_Position(audio) >= 200 && Player_Position(audio) < 700 && looped.peak > 1000, "audio-only repeat stays in [200, 700) (at %lld ms)", (long long)Player_Position(audio));
     Player_Destroy(audio);
 
+    // > CLIP ENVELOPE
+    // Fades and gain of a timeline clip are applied while decoding, from wherever playback starts.
+    Ffmpeg_Segment faded = song;
+    faded.envelope   = true;
+    faded.fade_in_ms = 2000;
+    faded.gain       = 1.0f;
+    Player *envelope = Player_Create();
+    Player_SetSource(envelope, &faded, 1, manual);
+    Player_Seek(envelope, 0);
+    Player_Play(envelope);
+    PullStats early = PullAudio(envelope, 150, 0, 0, 40, 1);
+    Player_Seek(envelope, 1700);
+    Player_Play(envelope);
+    PullStats late = PullAudio(envelope, 150, 0, 0, 40, 1);
+    CHECK(late.peak > 1000 && early.peak < late.peak * 0.35, "fade in: quiet at the start (peak %.0f), loud near its end (peak %.0f)", early.peak, late.peak);
+    faded.fade_in_ms = 0;
+    faded.gain       = 0.0f;
+    Player_SetSource(envelope, &faded, 1, manual);
+    Player_Seek(envelope, 300);
+    Player_Play(envelope);
+    PullStats silent = PullAudio(envelope, 300, 0, 0, 40, 1);
+    CHECK(silent.peak < 50, "clip gain 0 is silent (peak %.0f)", silent.peak);
+    Player_Destroy(envelope);
+
     // > LOOP CACHE
     // [800, 1400) crosses red -> blue (frames 800..960 red, 1000..1360 blue). The first pass is
     // stored; later passes come from memory without ffmpeg, in sync with the audio clock.

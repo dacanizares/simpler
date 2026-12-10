@@ -4134,9 +4134,10 @@ static void DrawTrackLanes(Rectangle lanes, Timeline *timeline, int main_track, 
                 ok = Timeline_MoveClip(&ED.project, timeline, from, index, target_start);
                 if (ok) index = Timeline_TrackClipAt(&ED.project, timeline, source, target_start);
             } else {
-                // Another track: placed there first, removed here only when that worked.
+                // Another track. Placed there first (with its fades and gain), removed here only when that worked.
                 index = Timeline_AddClip(&ED.project, timeline, to, moving.block, target_start);
-                ok = index >= 0 && Timeline_RemoveClip(&ED.project, timeline, from, ED.clip_index);
+                ok = index >= 0 && Timeline_SetClipEnvelope(&ED.project, timeline, to, index, moving.fade_in_ms, moving.fade_out_ms, moving.gain) &&
+                     Timeline_RemoveClip(&ED.project, timeline, from, ED.clip_index);
             }
             if (ok) {
                 AfterEdit();

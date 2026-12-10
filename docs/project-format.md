@@ -202,7 +202,7 @@ muted=false
 [track.music]
 name=Music
 volume=0.6
-0001=song@0
+0001=song@0 fade_in=2000 fade_out=4000
 ```
 
 - `tracks=` lists the track IDs in priority order; `main` is the `[sequence]`. Without `tracks=`
@@ -211,6 +211,11 @@ volume=0.6
 - Clips of the other tracks are placed freely: `NNNN=BLOCK@START_MS`. Keys are renumbered on save;
   clips of a track must not overlap (the editor and CLI refuse it; in a hand-written file the
   later clip is skipped and `validate` reports it). Gaps are empty.
+- A clip may carry a sound envelope after its start, separated by spaces:
+  `0003=voice_04@18300 fade_in=300 fade_out=1500 gain=0.8`. `fade_in` / `fade_out` are
+  milliseconds (linear, from and to silence, at the clip's edges; together at most the clip's
+  length), `gain` is 0..4 (default 1). The envelope is applied while playing and exporting; media
+  files are never changed. Any other option makes the file unreadable (it is never dropped).
 - `[track.<id>]` keys: `name`, `volume` (0..2, default 1), `muted` (default false). `main` may
   have a `[track.main]` section for these keys only.
 - The timeline lasts until the end of its longest track.

@@ -532,6 +532,43 @@ expect_code 0 "an empty track is removed" "$V" -C "$T" timeline track main remov
 check "a removed track leaves no section" sh -c "! grep -q 'track.over' '$T/timelines/main.ini' && grep -q '^tracks=main,music$' '$T/timelines/main.ini'"
 expect_code 0 "layered project validates" "$V" -C "$T" project validate
 
+echo "# clip fades, gain, trim and split"
+F="$WORK/fades project"
+SONG_SUM=$(cksum < "$FX/song.mp3")
+"$V" project create "$F" >/dev/null
+"$V" -C "$F" import "$FX/song.mp3" --id song >/dev/null
+"$V" -C "$F" block create song s 0 2000 >/dev/null
+"$V" -C "$F" timeline track main add music >/dev/null
+"$V" -C "$F" timeline clip main add music s 0 >/dev/null
+expect_code 0 "export an unfaded clip" "$V" -C "$F" export main "$WORK/fades plain.mp4" --width 320 --height 180
+expect_code 0 "fade in a clip" "$V" -C "$F" timeline clip main set music 1 fade_in 1000
+expect_code 0 "fade out a clip" "$V" -C "$F" timeline clip main set music 1 fade_out 500
+expect_code 0 "clip gain" "$V" -C "$F" timeline clip main set music 1 gain 0.5
+expect_code 1 "fades longer than the clip are refused" "$V" -C "$F" timeline clip main set music 1 fade_out 1500
+expect_code 1 "a gain out of range is refused" "$V" -C "$F" timeline clip main set music 1 gain 9
+check "the envelope is one line of text" grep -q "^0001=s@0 fade_in=1000 fade_out=500 gain=0.5$" "$F/timelines/main.ini"
+expect_code 0 "export a faded clip" "$V" -C "$F" export main "$WORK/fades.mp4" --width 320 --height 180
+P_MID=$(max_volume "$WORK/fades plain.mp4" 1.1 0.3); F_START=$(max_volume "$WORK/fades.mp4" 0.0 0.1)
+F_MID=$(max_volume "$WORK/fades.mp4" 1.1 0.3); F_END=$(max_volume "$WORK/fades.mp4" 1.92 0.08)
+check "fade in starts near silence [$F_START dB, full $F_MID dB]" awk "BEGIN{exit !($F_START < $F_MID - 12)}"
+check "gain 0.5 is -6 dB [$F_MID vs $P_MID dB]" near "$F_MID" "$(awk "BEGIN{print $P_MID - 6.02}")" 1
+check "fade out ends near silence [$F_END dB]" awk "BEGIN{exit !($F_END < $F_MID - 12)}"
+check "the media file was not touched" test "$(cksum < "$FX/song.mp3")" = "$SONG_SUM"
+expect_code 0 "split a clip" "$V" -C "$F" timeline clip main split music 1 800
+check "split: fade in stays on the first part, fade out on the second" sh -c "grep -q '^0001=s@0 fade_in=800 gain=0.5$' '$F/timelines/main.ini' && grep -q '^0002=s_b@800 fade_out=500 gain=0.5$' '$F/timelines/main.ini'"
+expect_code 0 "trim the start of a clip" "$V" -C "$F" timeline clip main trim music 2 1000 2000
+check "trimming the start keeps the sound in place" grep -q "^0002=s_b@1000 fade_out=500 gain=0.5$" "$F/timelines/main.ini"
+check "the trimmed clip's block changed (text only)" sh -c "grep -q '^start_ms=1000$' '$F/blocks/s_b.ini'"
+"$V" -C "$F" timeline clip main add music s_b 3000 >/dev/null
+expect_code 0 "trim one use of a shared block" "$V" -C "$F" timeline clip main trim music 3 1500 2000
+check "a shared block is forked, other uses unchanged" sh -c "grep -q '^0002=s_b@1000 ' '$F/timelines/main.ini' && grep -q '^0003=s_b_t@3500$' '$F/timelines/main.ini' && grep -q '^start_ms=1000$' '$F/blocks/s_b.ini'"
+expect_code 1 "trim that would overlap the previous clip is refused" "$V" -C "$F" timeline clip main trim music 2 0 2000
+sed -i 's/^0003=s_b_t@3500$/0003=s_b_t@3500 wobble=3/' "$F/timelines/main.ini"
+expect_code 3 "an unknown clip option makes the timeline unreadable (never dropped)" "$V" -C "$F" project validate
+check "the unreadable timeline is left as it was" grep -q "wobble=3" "$F/timelines/main.ini"
+sed -i 's/ wobble=3$//' "$F/timelines/main.ini"
+expect_code 0 "faded project validates" "$V" -C "$F" project validate
+
 echo "# albums"
 expect_code 0 "create an album" "$V" -C "$T" album create trip --name "Road trip"
 expect_code 0 "add media to an album" "$V" -C "$T" album add trip song red blue

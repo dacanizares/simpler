@@ -117,6 +117,9 @@ Media IDs are derived from file names (`My Camera 01.MP4` → `my_camera_01`) an
 | `timeline track ID remove TRACK [--force]` | Remove a track (`main` cannot be removed); `--force` also drops its clips |
 | `timeline clip ID add TRACK BLOCK START` | Place a block on a track at timeline time START (not on `main`); refused if it would overlap |
 | `timeline clip ID move TRACK N START` / `remove TRACK N` | Move or remove clip N (1-based, in time order) |
+| `timeline clip ID set TRACK N fade_in\|fade_out\|gain VALUE` | Clip sound envelope: fade in/out length (time), gain 0..4 (1 = unchanged). Fades together may not be longer than the clip. Nothing is rendered: it is one line of text |
+| `timeline clip ID trim TRACK N SRC_START SRC_END` | New source range for clip N; the sound stays where it was in time (trimming the start moves the clip start by the same amount). A block used elsewhere is forked (`ID_t`); fades are shortened to fit |
+| `timeline clip ID split TRACK N OFFSET` | Cut clip N in two at `OFFSET` from its start: the fade in stays on the first part, the fade out on the second, both keep the gain. Blocks are forked or cut as for `timeline split` |
 
 ## Export
 
