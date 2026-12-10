@@ -674,6 +674,12 @@ static Rectangle GridRest(float keep)
     return GUI_GridNextY();
 }
 
+// The next `n` cells of a row together (GUI_GridNextXn takes two or more).
+static Rectangle GridNextCells(int n)
+{
+    return n > 1 ? GUI_GridNextXn(n) : GUI_GridNextX();
+}
+
 // Height laid out on the grid since its GUI_GridReset (a row of cells counts once taken).
 static float GridUsed(void)
 {
@@ -3761,10 +3767,11 @@ static bool AtButton(Rectangle shape, const char *text, EGUI_ThemeColor color)
 }
 
 // The two small one-frame buttons of one edge (A or B), taken from the left of `line`.
-static void NudgeButtons(Editor_Win *win, Rectangle *line, float width, bool is_a)
+// A--/A++ (or B--/B++) in the next two cells of the grid.
+static void NudgeButtons(Editor_Win *win, bool is_a)
 {
-    if (AtButton(TakeLeft(line, width), is_a ? "A--" : "B--", EGUI_ThemeColor_Abstractica)) PlayerWin_Nudge(win, is_a, -1);
-    if (AtButton(TakeLeft(line, width), is_a ? "A++" : "B++", EGUI_ThemeColor_Abstractica)) PlayerWin_Nudge(win, is_a, +1);
+    if (AtButton(GUI_GridNextX(), is_a ? "A--" : "B--", EGUI_ThemeColor_Abstractica)) PlayerWin_Nudge(win, is_a, -1);
+    if (AtButton(GUI_GridNextX(), is_a ? "A++" : "B++", EGUI_ThemeColor_Abstractica)) PlayerWin_Nudge(win, is_a, +1);
 }
 
 static void PlayerWin_SetSpeed(Editor_Win *win, Ws_Player *p, double factor)
@@ -3826,11 +3833,8 @@ static void PlayerTab_Playback(void)
     if (state == NULL) return;
     Ws_Player *p = &state->player;
     float row = area.height / 2;
-    Rectangle row1 = TakeTop(&area, row);
-    Rectangle row2 = area;
-
-    GUI_GridReset(row1);
-    GUI_GridForXY(row1.width / 6.0f, row1.height, 0);
+    GUI_GridReset(area);
+    GridCols(6, row);
     if (RowButton("Vol -", PLAYER_THEME)) PlayerWin_SetVolume(win, p, -0.1f);
     if (RowButton("Vol +", PLAYER_THEME)) PlayerWin_SetVolume(win, p, +0.1f);
     if (RowButton(p->muted ? "Unmute" : "Mute", p->muted ? EGUI_ThemeColor_Red : PLAYER_THEME)) PlayerWin_ToggleMute(win, p);
@@ -3838,8 +3842,7 @@ static void PlayerTab_Playback(void)
     if (RowButton("Faster", PLAYER_THEME)) PlayerWin_SetSpeed(win, p, 2.0);
     if (RowButton("Copy info", PLAYER_THEME)) PlayerWin_CopyFrameInfo(win);
 
-    GUI_GridReset(row2);
-    GUI_GridForXY(row2.width / 6.0f, row2.height, 0);
+    GridCols(6, row);
     if (RowButton(TextFormat("Fit: %s", View_FitName(p->view.fit)), PLAYER_THEME)) {
         p->view.fit = (EView_Fit)((p->view.fit + 1) % 3);
         MarkWorkspaceDirty();
@@ -3866,22 +3869,21 @@ static void PlayerTab_Block(void)
     Ws_Window *state = Win_State(win);
     if (state == NULL) return;
     Ws_Player *p = &state->player;
-    Rectangle line = TakeTop(&area, area.height / 2);
+    float row = area.height / 2;
+    GUI_GridReset(area);
 
     // A and B share the line; with A/B repeat or a block, A--/A++ and B--/B++ beside them.
-    bool nudge  = PlayerWin_CanNudge(p);
-    float half  = line.width / 2;
-    float small = nudge ? FloatMin(half / 4, 60 * Scale()) : 0;
-    Rectangle a_side = TakeLeft(&line, half);
-    if (AtButton(TakeLeft(&a_side, a_side.width - 2 * small), "A", PLAYER_THEME)) PlayerWin_Mark(win, true);
-    if (nudge) NudgeButtons(win, &a_side, small, true);
-    if (AtButton(TakeLeft(&line, line.width - 2 * small), "B", PLAYER_THEME)) PlayerWin_Mark(win, false);
-    if (nudge) NudgeButtons(win, &line, small, false);
+    bool nudge = PlayerWin_CanNudge(p);
+    GridCols(nudge ? 8 : 2, row);
+    if (AtButton(GridNextCells(nudge ? 2 : 1), "A", PLAYER_THEME)) PlayerWin_Mark(win, true);
+    if (nudge) NudgeButtons(win, true);
+    if (AtButton(GridNextCells(nudge ? 2 : 1), "B", PLAYER_THEME)) PlayerWin_Mark(win, false);
+    if (nudge) NudgeButtons(win, false);
 
-    float cell = area.width / 4;
-    if (AtButton(TakeLeft(&area, cell), "Repeat", p->repeat ? EGUI_ThemeColor_Green : PLAYER_THEME)) PlayerWin_ToggleRepeat(win);
-    if (AtButton(TakeLeft(&area, cell), "Clear", PLAYER_THEME)) PlayerWin_ClearMarks(win);
-    if (AtButton(area, "Save A..B as new block", EGUI_ThemeColor_Red)) {
+    GridCols(4, row);
+    if (AtButton(GUI_GridNextX(), "Repeat", p->repeat ? EGUI_ThemeColor_Green : PLAYER_THEME)) PlayerWin_ToggleRepeat(win);
+    if (AtButton(GUI_GridNextX(), "Clear", PLAYER_THEME)) PlayerWin_ClearMarks(win);
+    if (AtButton(GUI_GridNextXn(2), "Save A..B as new block", EGUI_ThemeColor_Red)) {
         SetActivePlayer(win->id);
         ED.action = EAction_AddBlock;
     }
@@ -3905,25 +3907,40 @@ static void DrawPlayerWindow(Editor_Win *win, GUI_Window *window)
     float row = RowHeight();
     if (!p->edit_mode) {
         // Minimal: picture, then one row with play, scrub and time, A, B and New block (no tabs).
-        Rectangle bar = TakeBottom(&area, row * 0.9f);
-        Rectangle play = TakeLeft(&bar, 110 * Scale());
+        // The row is cells of about 46 px (narrower when the window is): Play 2, the scrub what
+        // is left, the time as many as its text needs, A 1, A--/A++ 2, B 1, B--/B++ 2, New block 3.
+        GUI_GridReset(area);
+        area = GridRest(row * 0.9f);
+        Rectangle bar = GridRow(row * 0.9f);
         bool nudge = PlayerWin_CanNudge(p);
-        Rectangle make = TakeRight(&bar, 150 * Scale());
-        Rectangle nudge_b = nudge ? TakeRight(&bar, 92 * Scale()) : (Rectangle){ 0 };
-        Rectangle mark_b = TakeRight(&bar, 44 * Scale());
-        Rectangle nudge_a = nudge ? TakeRight(&bar, 92 * Scale()) : (Rectangle){ 0 };
-        Rectangle mark_a = TakeRight(&bar, 44 * Scale());
         char now[32];
         FormatShort(now, sizeof(now), Player_Position(win->player));
-        Rectangle clock = TakeRight(&bar, LabelWidth(now, TEXT_NORMAL) + 12);
+        int clock_cells = (int)FloatMax(2, ceilf((LabelWidth(now, TEXT_NORMAL) + 12) / (46 * Scale())));
+        int fixed       = 2 + clock_cells + 1 + 1 + 3 + (nudge ? 4 : 0);
+        int columns     = (int)FloatMax((float)(fixed + 2), bar.width / (46 * Scale()));     // The scrub: 2 or more
+        GUI_GridReset(bar);
+        GridCols(columns, bar.height);
+        Rectangle play    = GUI_GridNextXn(2);
+        bar               = GUI_GridNextXn(columns - fixed);
+        Rectangle clock   = GridNextCells(clock_cells);
+        Rectangle mark_a  = GUI_GridNextX();
+        Rectangle nudge_a = nudge ? GUI_GridNextXn(2) : (Rectangle){ 0 };
+        Rectangle mark_b  = GUI_GridNextX();
+        Rectangle nudge_b = nudge ? GUI_GridNextXn(2) : (Rectangle){ 0 };
+        Rectangle make    = GUI_GridNextXn(3);
         PlayerWin_Screen(win, p, area);
         if (GUI_Button(GUI_MakeBoxColor(play, EGUI_ThemeColor_Green), Player_IsPlaying(win->player) ? "Pause" : "Play", NULL)) Player_Toggle(win->player);
         // Making blocks is step 2 of the workflow, so A, B and New block stay visible here too.
         if (GUI_Button(GUI_MakeBoxColor(mark_a, PLAYER_THEME), "A", NULL)) PlayerWin_Mark(win, true);
         if (GUI_Button(GUI_MakeBoxColor(mark_b, PLAYER_THEME), "B", NULL)) PlayerWin_Mark(win, false);
         if (nudge) {
-            NudgeButtons(win, &nudge_a, 46 * Scale(), true);
-            NudgeButtons(win, &nudge_b, 46 * Scale(), false);
+            GUI_DrawState saved = GridBegin(nudge_a);
+                GridCols(2, nudge_a.height);
+                NudgeButtons(win, true);
+                GUI_GridReset(nudge_b);
+                GridCols(2, nudge_b.height);
+                NudgeButtons(win, false);
+            GridEnd(saved);
         }
         if (GUI_Button(GUI_MakeBoxColor(make, EGUI_ThemeColor_Red), "New block", NULL)) {
             SetActivePlayer(win->id);
@@ -3939,9 +3956,13 @@ static void DrawPlayerWindow(Editor_Win *win, GUI_Window *window)
     // beside them.
     float strip_h   = GUI_TabStripHeight(EDITOR_FONT);
     float border    = GUI_GetFontSetup(EDITOR_FONT)->border * Scale();
-    Rectangle tabs  = TakeBottom(&area, strip_h + 2 * row + 2 * border);
-    Rectangle scrub = TakeBottom(&area, 14 * Scale());
-    PlayerWin_Info(win, p, TakeTop(&area, row * 0.75f));
+    float tabs_h    = strip_h + 2 * row + 2 * border;
+    GUI_GridReset(area);
+    Rectangle info  = GridRow(row * 0.75f);
+    area            = GridRest(14 * Scale() + tabs_h);
+    Rectangle scrub = GridRow(14 * Scale());
+    Rectangle tabs  = GridRow(tabs_h);
+    PlayerWin_Info(win, p, info);
     PlayerWin_Screen(win, p, Inset(area, 2));
     PlayerWin_Scrub(win, p, Inset(scrub, 1));
 
@@ -3954,15 +3975,20 @@ static void DrawPlayerWindow(Editor_Win *win, GUI_Window *window)
 
     // Transport on the strip, right of the tabs: always at hand while marking A and B.
     BeginScissorModeRect(window->workspace);
-    Rectangle transport = { tabs.x, tabs.y, tabs.width, strip_h - border };
-    TakeLeft(&transport, (90 + 120) * Scale());     // The tabs: Playback, Block
-    float cell = FloatMin(transport.width / 5.0f, 110 * Scale());
-    transport = TakeRight(&transport, cell * 5);
-    if (AtButton(TakeLeft(&transport, cell), "|<", PLAYER_THEME)) Player_Seek(win->player, p->a_ms >= 0 && p->repeat ? p->a_ms : 0);
-    if (AtButton(TakeLeft(&transport, cell), "<", PLAYER_THEME))  Player_StepFrame(win->player, -1);
-    if (AtButton(TakeLeft(&transport, cell), Player_IsPlaying(win->player) ? "Pause" : "Play", EGUI_ThemeColor_Green)) Player_Toggle(win->player);
-    if (AtButton(TakeLeft(&transport, cell), ">", PLAYER_THEME))  Player_StepFrame(win->player, +1);
-    if (AtButton(TakeLeft(&transport, cell), ">|", PLAYER_THEME)) Player_Seek(win->player, Player_Duration(win->player));
+    // The strip is cells of at most 110 px; the last five hold the transport, and the ones before
+    // them leave room for the tabs (Playback, Block: 210 px).
+    Rectangle strip = { tabs.x, tabs.y, tabs.width, strip_h - border };
+    int columns = (int)FloatMax(5 + 2, ceilf(strip.width / (110 * Scale())));
+    while (columns < 64 && strip.width * (float)(columns - 5) / (float)columns < (90 + 120) * Scale()) columns++;
+    GUI_DrawState saved = GridBegin(strip);
+        GridCols(columns, strip.height);
+        GUI_GridNextXn(columns - 5);
+        if (AtButton(GUI_GridNextX(), "|<", PLAYER_THEME)) Player_Seek(win->player, p->a_ms >= 0 && p->repeat ? p->a_ms : 0);
+        if (AtButton(GUI_GridNextX(), "<", PLAYER_THEME))  Player_StepFrame(win->player, -1);
+        if (AtButton(GUI_GridNextX(), Player_IsPlaying(win->player) ? "Pause" : "Play", EGUI_ThemeColor_Green)) Player_Toggle(win->player);
+        if (AtButton(GUI_GridNextX(), ">", PLAYER_THEME))  Player_StepFrame(win->player, +1);
+        if (AtButton(GUI_GridNextX(), ">|", PLAYER_THEME)) Player_Seek(win->player, Player_Duration(win->player));
+    GridEnd(saved);
 }
 
 // < PLAYER WINDOW
