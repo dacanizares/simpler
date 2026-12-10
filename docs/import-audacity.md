@@ -35,7 +35,7 @@ float samples, and every effect (Fade In, Fade Out, Amplify, ...) writes new sam
 | Audacity | Here |
 |---|---|
 | Track (mono or stereo) | Track of the timeline, same order (first on top) |
-| Track gain | Track `volume` (limited to 2) |
+| Track gain | Track `volume` (limited to 2; the inspector shows it in % and dB) |
 | Track mute | Track `muted` |
 | Clip | Block (range of a source file) placed with `BLOCK@START_MS` |
 | Fade In / Fade Out written into the samples | Clip `fade_in` / `fade_out`, measured |

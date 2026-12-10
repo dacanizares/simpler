@@ -187,8 +187,10 @@ next time ([docs/workspace.md](docs/workspace.md)).
 - **Tracks**: **+ Track** adds a track on top. Each track is a lane; the top one covers the ones
   below where it has a picture, and every unmuted track is heard. Drop a block on a lane to place
   it at that time, drag clips in time or to another lane, `Del` removes the selected clip. The
-  compositor inspector lists the tracks: **Up/Down** (priority), **Mute**, **Vol-/+**, **Place**
-  (selected block at the playhead), **Del** (empty track). The compositor's player plays all tracks.
+  compositor inspector lists the tracks (scroll the inspector to reach them): name and volume in
+  dB, the **volume in %** to type (0..200; `Enter` or a click elsewhere saves it), **Mute**,
+  **Up/Down** (priority), **Place** (selected block at the playhead), **Del** (empty track). A
+  clip's gain multiplies its track's volume. The compositor's player plays all tracks.
 - **Sound editing** (Audacity-like, nothing is rendered): track clips show their waveform as it
   will be heard. Drag the white squares on a clip's top edge to set its **fade in / fade out**,
   drag its left/right edge to **trim** it (the sound stays in place), **Split clip** cuts the
