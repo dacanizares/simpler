@@ -97,3 +97,9 @@ specification on the test project, with the real monitors:
    media files did not change.
 
 The report is `tst/work/acceptance.txt`. With one monitor, step 2–3 fails (it needs two).
+
+`VIDEO_GUI_SHOT=shot.png bin/video gui PROJECT` (developer aid) selects the first clip of a layered
+track, saves a screenshot of the window after about five seconds (waveforms are built
+meanwhile) and quits. It reads the framebuffer, so it works with the screen locked. Set
+`XDG_CONFIG_HOME` to a scratch folder so the last opened project is not replaced.
+

@@ -155,6 +155,14 @@ next time ([docs/workspace.md](docs/workspace.md)).
   it at that time, drag clips in time or to another lane, `Del` removes the selected clip. The
   compositor inspector lists the tracks: **Up/Down** (priority), **Mute**, **Vol-/+**, **Place**
   (selected block at the playhead), **Del** (empty track). The compositor's player plays all tracks.
+- **Sound editing** (Audacity-like, nothing is rendered): track clips show their waveform as it
+  will be heard. Drag the white squares on a clip's top edge to set its **fade in / fade out**,
+  drag its left/right edge to **trim** it (the sound stays in place), **Split clip** cuts the
+  selected track clip at the playhead (the fades go to the outer parts), **Dup. clip** repeats it
+  right after itself. Clicking a track clip opens its fields in the compositor inspector: fade in,
+  fade out, gain (`-1 dB` / `+1 dB`, **No fades**). An export to `.mp3 .m4a .opus .ogg .flac .wav`
+  writes only the sound. Audacity sessions: `python3 tools/import_aup3.py SESSION.aup3 PROJECT`
+  ([docs/import-audacity.md](docs/import-audacity.md)).
 - **Export**: Export > Export (`Ctrl+E`); progress and Cancel are in the status bar.
 - **Zoom**: `Ctrl`+wheel or `+`/`-`; wheel scrolls; **Fit** shows the whole compositor. Zoom and
   scroll are saved.

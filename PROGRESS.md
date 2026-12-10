@@ -198,7 +198,12 @@ sessions (`.aup3`, float32 copies of every edit: 540 MB for a 12 min session) as
       fade/silence, functional export levels, split/trim/fork, unknown option kept.
 - [x] Sound-only export by extension (`.mp3 .m4a .opus .ogg .flac .wav`): `-vn` inputs, tracks
       mixed, one run; default `export/ID.mp3` for timelines without pictures. 4 s: 62 MB vs 1.2 GB.
-- [ ] GUI (next): waveform in clips (small peak cache), fade handles, edge trim, split at playhead, gain.
+- [x] GUI: waveform in track clips (engine `peaks.c`: 1 byte per 10 ms in cache/peaks/, built by a
+      background worker, redone when the media file changes), drawn with the envelope applied on a
+      48 dB scale; fade handles on the top edge, edge trim (sound stays in place, clamped to the
+      neighbours and the media), Split clip / Dup. clip on the selected track clip, clip
+      inspector (fade in/out, gain, -1/+1 dB, No fades). `VIDEO_GUI_SHOT=shot.png` screenshot aid.
+      Checked on the imported Sesion3-Remake (11 lanes). Drags are interactive: not automated.
 - [x] `.aup3` importer (`tools/import_aup3.py`, docs/import-audacity.md): tracks, clips, gains,
       mute; clips matched to the audio files sample by sample, baked fades/gain measured back
       into `fade_in`/`fade_out`/`gain`, pasted copies via shared blocks; only unexplained sound

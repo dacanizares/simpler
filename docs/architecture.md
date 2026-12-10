@@ -41,6 +41,7 @@ a small engine that edits those files, a CLI and a GUI that call the engine, and
 | `project.c` | Create/open/reload a project directory, validation, change signature, passkey check |
 | `ffmpeg.c` | Subprocess spawning, ffprobe parsing, frame extraction, export compiler and runner (parts, memory sentinel) |
 | `source.c` | What a player shows (media, block, timeline): segments, time resolution, blocks from A/B ranges |
+| `peaks.c` | Waveform peaks of a media's sound (1 byte per 10 ms) cached in `cache/peaks/` for the compositor |
 | `frames.c` | Exact frame index from packet timestamps, shared background cache, frame info text |
 | `viewport.c` | Player picture placement: fit, zoom, pan, crop (pure math) |
 | `layout.c` | Monitors, desktop/canvas coordinates, monitor matching, layouts and slots (pure geometry) |
@@ -52,7 +53,7 @@ a small engine that edits those files, a CLI and a GUI that call the engine, and
 | `fsr.h` | AMD FidelityFX FSR 1 (EASU, RCAS) as GLSL shaders for player pictures; included only by `gui.c` |
 | `main.c` | `video gui ...` opens the GUI, anything else is the CLI |
 
-The engine (`util ini media block timeline project ffmpeg source frames viewport layout
+The engine (`util ini media block timeline project ffmpeg source frames peaks viewport layout
 workspace`) does not depend on raylib and is linked on its own into `bin/test_engine`. The GUI
 feeds monitor geometry and mouse positions into `layout.c` and `viewport.c`, so all of that math
 is tested without a display.

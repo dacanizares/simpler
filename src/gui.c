@@ -21,6 +21,7 @@
 #include "fsr.h"
 #include "ini.h"
 #include "moves.h"
+#include "peaks.h"
 #include "gui.h"
 #include "player.h"
 #include "project.h"
@@ -84,6 +85,10 @@ typedef enum {
     EDrag_LibraryBlock,     // Dragging a block from the library into the timeline
     EDrag_ClipPending,      // Pressed on a clip of a layered track
     EDrag_Clip,             // Moving that clip (in time, or to another track)
+    EDrag_ClipFadeIn,       // Dragging the fade in handle of the selected track clip
+    EDrag_ClipFadeOut,
+    EDrag_ClipTrimStart,    // Dragging an edge of a track clip (its sound stays in place)
+    EDrag_ClipTrimEnd,
     EDrag_Playhead
 } EDrag;
 
@@ -259,6 +264,9 @@ typedef struct {
     char        clip_track[ID_LEN];         // Selected clip of a layered track ("" = none)...
     int         clip_index;                 // ...and its index in that track
     int64_t     clip_grab_ms;               // Where the clip was grabbed, from its start
+    float       clip_fade_in_s;             // Inspector fields of the selected track clip
+    float       clip_fade_out_s;
+    float       clip_gain;
     int64_t     drag_delta_ms;
 
     // Inspector fields
@@ -323,6 +331,109 @@ typedef struct {
 
 static Editor ED;
 // < TYPES
+
+// > WAVEFORMS
+// Peaks of each media's sound for the compositor's clips (engine: peaks.c). A background worker
+// builds missing cache files; the main thread loads them once and keeps them per media file.
+#define EDITOR_WAVE_MAX 256
+
+typedef enum { EWave_Pending, EWave_Working, EWave_OnDisk, EWave_Ready, EWave_Failed } EWave;
+
+typedef struct {
+    char    media_path[PATH_LEN];
+    char    peaks_path[PATH_LEN];
+    EWave   state;
+    bool    built;      // Made by the worker in this session (a failed load then is final)
+    Peaks   peaks;
+} Editor_Wave;
+
+static struct {
+    Editor_Wave     items[EDITOR_WAVE_MAX];
+    int             count;
+    pthread_mutex_t lock;
+    pthread_cond_t  wake;
+    pthread_t       thread;
+    bool            quit;
+    bool            started;
+} WAVES;
+
+static void *WaveWorkerMain(void *data)
+{
+    (void)data;
+    pthread_mutex_lock(&WAVES.lock);
+    while (!WAVES.quit) {
+        Editor_Wave *job = NULL;
+        for (int i = 0; i < WAVES.count && job == NULL; i++) {
+            if (WAVES.items[i].state == EWave_Pending) job = &WAVES.items[i];
+        }
+        if (job == NULL) {
+            pthread_cond_wait(&WAVES.wake, &WAVES.lock);
+            continue;
+        }
+        job->state = EWave_Working;
+        char media_path[PATH_LEN], peaks_path[PATH_LEN];
+        Util_CopyString(media_path, sizeof(media_path), job->media_path);
+        Util_CopyString(peaks_path, sizeof(peaks_path), job->peaks_path);
+        pthread_mutex_unlock(&WAVES.lock);
+
+        bool ok = Peaks_Build(media_path, peaks_path);
+
+        pthread_mutex_lock(&WAVES.lock);
+        job->state = ok ? EWave_OnDisk : EWave_Failed;
+        job->built = true;
+    }
+    pthread_mutex_unlock(&WAVES.lock);
+    return NULL;
+}
+
+static void Waves_Start(void)
+{
+    pthread_mutex_init(&WAVES.lock, NULL);
+    pthread_cond_init(&WAVES.wake, NULL);
+    WAVES.started = pthread_create(&WAVES.thread, NULL, WaveWorkerMain, NULL) == 0;
+}
+
+static void Waves_Stop(void)
+{
+    if (!WAVES.started) return;
+    pthread_mutex_lock(&WAVES.lock);
+    WAVES.quit = true;
+    pthread_cond_broadcast(&WAVES.wake);
+    pthread_mutex_unlock(&WAVES.lock);
+    pthread_join(WAVES.thread, NULL);
+    for (int i = 0; i < WAVES.count; i++) Peaks_Free(&WAVES.items[i].peaks);
+    WAVES.count = 0;
+}
+
+// The media's peaks when ready; otherwise they are loaded or queued, and NULL is returned.
+static const Peaks *Waves_Get(Project *project, const Media *media)
+{
+    if (media == NULL || media->missing || !media->has_audio || !WAVES.started) return NULL;
+    pthread_mutex_lock(&WAVES.lock);
+    Editor_Wave *found = NULL;
+    for (int i = 0; i < WAVES.count && found == NULL; i++) {
+        if (strcmp(WAVES.items[i].media_path, media->path) == 0) found = &WAVES.items[i];
+    }
+    if (found == NULL && WAVES.count < EDITOR_WAVE_MAX) {
+        found = &WAVES.items[WAVES.count++];
+        *found = (Editor_Wave){ .state = EWave_OnDisk };       // Try the cache file first
+        Util_CopyString(found->media_path, sizeof(found->media_path), media->path);
+        Peaks_Path(project, media, found->peaks_path, sizeof(found->peaks_path));
+    }
+    const Peaks *result = NULL;
+    if (found != NULL && found->state == EWave_OnDisk) {
+        if (Peaks_Load(found->peaks_path, found->media_path, &found->peaks)) found->state = EWave_Ready;
+        else if (found->built) found->state = EWave_Failed;
+        else {
+            found->state = EWave_Pending;       // Missing or made from another file: build it
+            pthread_cond_broadcast(&WAVES.wake);
+        }
+    }
+    if (found != NULL && found->state == EWave_Ready) result = &found->peaks;
+    pthread_mutex_unlock(&WAVES.lock);
+    return result;
+}
+// < WAVEFORMS
 
 // > THUMBNAILS
 // A tiny background worker turns thumbnail requests into PNG files in cache/thumbs/.
@@ -2109,10 +2220,35 @@ static void SelectEntry(int index)
     }
 }
 
+// The selected clip of a layered track, or NULL.
+static Timeline_Clip *SelectedTrackClip(Timeline *timeline, int *out_track)
+{
+    if (timeline == NULL || ED.clip_track[0] == '\0') return NULL;
+    int track = Timeline_FindTrack(timeline, ED.clip_track);
+    if (track < 0 || ED.clip_index < 0 || ED.clip_index >= timeline->tracks[track].clip_count) return NULL;
+    if (out_track != NULL) *out_track = track;
+    return &timeline->tracks[track].clips[ED.clip_index];
+}
+
 static void ActionSplit(void)
 {
     Timeline *timeline = CurrentTimeline();
     if (timeline == NULL) return;
+    // A selected track clip is cut at the playhead (its fades go to the outer parts).
+    Timeline_Clip *clip = SelectedTrackClip(timeline, NULL);
+    if (clip != NULL) {
+        int64_t offset = ED.playhead_ms - clip->start_ms;
+        char track[ID_LEN];
+        Util_CopyString(track, sizeof(track), ED.clip_track);
+        if (!Timeline_SplitClip(&ED.project, timeline, track, ED.clip_index, offset)) {
+            SetStatus(true, "Split: put the playhead inside the selected clip (%s)", Error_Get());
+            return;
+        }
+        AfterEdit();
+        ED.clip_index++;
+        SetStatus(false, "Split the clip at %.2f s (track '%s')", (double)ED.playhead_ms / 1000.0, track);
+        return;
+    }
     int index = EntryUnderPlayhead(timeline);
     if (index < 0) { SetStatus(true, "Split: put the compositor playhead inside a clip"); return; }
     int64_t offset = ED.playhead_ms - Timeline_EntryStart(&ED.project, timeline, index);
@@ -2144,6 +2280,23 @@ static void ActionRemoveEntry(void)
 static void ActionDuplicateEntry(void)
 {
     Timeline *timeline = CurrentTimeline();
+    // A selected track clip is repeated right after itself, with its fades and gain.
+    Timeline_Clip *clip = SelectedTrackClip(timeline, NULL);
+    if (clip != NULL) {
+        Timeline_Clip copy = *clip;
+        char track[ID_LEN];
+        Util_CopyString(track, sizeof(track), ED.clip_track);
+        int64_t end = Timeline_ClipEnd(&ED.project, clip);
+        int index = Timeline_AddClip(&ED.project, timeline, track, copy.block, end);
+        if (index < 0 || !Timeline_SetClipEnvelope(&ED.project, timeline, track, index, copy.fade_in_ms, copy.fade_out_ms, copy.gain)) {
+            SetStatus(true, "Duplicate: %s", Error_Get());
+            return;
+        }
+        AfterEdit();
+        ED.clip_index = index;
+        SetStatus(false, "Repeated '%s' at %.2f s", copy.block, (double)end / 1000.0);
+        return;
+    }
     if (timeline == NULL || ED.selected_entry < 0) { SetStatus(true, "Select a clip in the compositor first"); return; }
     if (!Timeline_DuplicateEntry(&ED.project, timeline, ED.selected_entry)) { SetStatus(true, "%s", Error_Get()); return; }
     AfterEdit();
@@ -3835,11 +3988,62 @@ static void DrawTrackList(Rectangle area, Timeline *timeline)
     }
 }
 
+// The selected track clip: fades in seconds and gain (applied with Apply), then clip tools.
+static void DrawClipInspector(Rectangle *area, Timeline *timeline)
+{
+    GUI_ThemeColors colors = Colors();
+    int track = -1;
+    Timeline_Clip *clip = SelectedTrackClip(timeline, &track);
+    if (clip == NULL) return;
+    void *focus = GUI_CTX.temp->control_focus_ptr;
+    bool editing = focus == &ED.clip_fade_in_s || focus == &ED.clip_fade_out_s || focus == &ED.clip_gain;
+    if (!editing) {
+        ED.clip_fade_in_s  = (float)clip->fade_in_ms / 1000.0f;
+        ED.clip_fade_out_s = (float)clip->fade_out_ms / 1000.0f;
+        ED.clip_gain       = clip->gain;
+    }
+    float length_s = (float)(Timeline_ClipEnd(&ED.project, clip) - clip->start_ms) / 1000.0f;
+    InspectorLine(area, "Clip", TextFormat("%d on %s", ED.clip_index + 1, timeline->tracks[track].name), GOLD);
+    InspectorLine(area, "Block", clip->block, colors.tx_color_0);
+    InspectorLine(area, "Starts", TextFormat("%.3f s  (%.3f s long)", (double)clip->start_ms / 1000.0, (double)length_s), colors.tx_color_0);
+    GUI_Float(GUI_MakeBox(InspectorField(area, "Fade in (s)")), &ED.clip_fade_in_s, 0, length_s);
+    GUI_Float(GUI_MakeBox(InspectorField(area, "Fade out (s)")), &ED.clip_fade_out_s, 0, length_s);
+    GUI_Float(GUI_MakeBox(InspectorField(area, "Gain (0..4)")), &ED.clip_gain, 0, TIMELINE_MAX_CLIP_GAIN);
+    Rectangle row = TakeTop(area, RowHeight());
+    float cell = row.width / 4.0f;
+    bool apply = AtButton(Inset(TakeLeft(&row, cell), 1), "Apply", EGUI_ThemeColor_Green);
+    float gain = ED.clip_gain;
+    if (AtButton(Inset(TakeLeft(&row, cell), 1), "-1 dB", EGUI_ThemeColor_Gray)) { gain = ClampFloat(gain * 0.891251f, 0, TIMELINE_MAX_CLIP_GAIN); apply = true; }
+    if (AtButton(Inset(TakeLeft(&row, cell), 1), "+1 dB", EGUI_ThemeColor_Gray)) { gain = ClampFloat(gain * 1.122018f, 0, TIMELINE_MAX_CLIP_GAIN); apply = true; }
+    if (AtButton(Inset(row, 1), "No fades", EGUI_ThemeColor_Gray)) { ED.clip_fade_in_s = ED.clip_fade_out_s = 0; apply = true; }
+    if (apply) {
+        char track_id[ID_LEN];
+        Util_CopyString(track_id, sizeof(track_id), timeline->tracks[track].id);
+        GUI_CTX.temp->control_focus_ptr = NULL;
+        int64_t fade_in = llroundf(ED.clip_fade_in_s * 1000.0f), fade_out = llroundf(ED.clip_fade_out_s * 1000.0f);
+        if (Timeline_SetClipEnvelope(&ED.project, timeline, track_id, ED.clip_index, fade_in, fade_out, gain)) {
+            AfterEdit();
+            SetStatus(false, "Clip: fade in %.2f s, fade out %.2f s, gain %.2f (%+.1f dB)", (double)fade_in / 1000.0, (double)fade_out / 1000.0,
+                      (double)gain, gain > 0 ? 20.0 * log10((double)gain) : -INFINITY);
+        } else {
+            SetStatus(true, "%s", Error_Get());
+        }
+        return;
+    }
+    row = TakeTop(area, RowHeight());
+    cell = row.width / 3.0f;
+    if (AtButton(Inset(TakeLeft(&row, cell), 1), "Split at playhead", EGUI_ThemeColor_Abstractica)) ED.action = EAction_Split;
+    if (AtButton(Inset(TakeLeft(&row, cell), 1), "Repeat after", EGUI_ThemeColor_Gray)) ED.action = EAction_DuplicateEntry;
+    if (AtButton(Inset(row, 1), "Remove", EGUI_ThemeColor_Red)) ED.action = EAction_RemoveEntry;
+    TakeTop(area, 8);
+}
+
 static void DrawTimelineInspector(Rectangle area)
 {
     GUI_ThemeColors colors = Colors();
     Timeline *timeline = CurrentTimeline();
     if (timeline == NULL) return;
+    DrawClipInspector(&area, timeline);
     bool editing = GUI_CTX.temp->control_focus_ptr == ED.field_tl_name || GUI_CTX.temp->control_focus_ptr == ED.field_width ||
                    GUI_CTX.temp->control_focus_ptr == ED.field_height || GUI_CTX.temp->control_focus_ptr == ED.field_fps ||
                    GUI_CTX.temp->control_focus_ptr == ED.field_crf;
@@ -4046,8 +4250,163 @@ static int LaneAt(Rectangle lanes, int count, float y)
     return index < count ? index : count - 1;
 }
 
+// > CLIP EDITING
+// What a track clip looks like while it is edited: start, source range and envelope, with the
+// drag in progress applied (the engine is only called when the mouse is released).
+typedef struct {
+    int64_t start_ms;
+    int64_t src_start;
+    int64_t src_end;
+    int64_t fade_in_ms;
+    int64_t fade_out_ms;
+    float   gain;
+} ClipView;
+
+static ClipView ClipViewOf(const Timeline_Clip *clip, const Block *block)
+{
+    return (ClipView){ clip->start_ms, block->start_ms, block->end_ms, clip->fade_in_ms, clip->fade_out_ms, clip->gain };
+}
+
+static int64_t ClipViewLength(const ClipView *view) { return view->src_end - view->src_start; }
+
+// The selected clip with the current fade or trim drag applied, kept inside its media and its
+// neighbours on the track.
+static ClipView ClipDragView(const Timeline_Track *track, int index, const Block *block, Rectangle lanes)
+{
+    const Timeline_Clip *clip = &track->clips[index];
+    ClipView view = ClipViewOf(clip, block);
+    Vector2 mouse = GetMousePosition();
+    int64_t delta = (int64_t)lroundf((mouse.x - ED.drag_start.x) / ED.px_per_ms);
+    int64_t length = ClipViewLength(&view);
+    if (ED.drag == EDrag_ClipFadeIn || ED.drag == EDrag_ClipFadeOut) {
+        int64_t at = XToTime(lanes, mouse.x) - view.start_ms;
+        int64_t snap = (int64_t)(4 * Scale() / ED.px_per_ms);       // Near the edge: no fade
+        if (ED.drag == EDrag_ClipFadeIn) {
+            int64_t fade = at < snap ? 0 : at;
+            view.fade_in_ms = fade < length - view.fade_out_ms ? fade : length - view.fade_out_ms;
+        } else {
+            int64_t fade = length - at < snap ? 0 : length - at;
+            if (fade < 0) fade = 0;
+            view.fade_out_ms = fade < length - view.fade_in_ms ? fade : length - view.fade_in_ms;
+        }
+        return view;
+    }
+    int64_t previous_end = index > 0 ? Timeline_ClipEnd(&ED.project, &track->clips[index - 1]) : 0;
+    int64_t next_start   = index + 1 < track->clip_count ? track->clips[index + 1].start_ms : INT64_MAX / 2;
+    if (ED.drag == EDrag_ClipTrimStart) {
+        int64_t src = view.src_start + delta;
+        int64_t lowest = view.src_start - (view.start_ms - previous_end);
+        if (src < lowest) src = lowest;
+        if (src < 0) src = 0;
+        if (src > view.src_end - EDITOR_MIN_BLOCK_MS) src = view.src_end - EDITOR_MIN_BLOCK_MS;
+        view.start_ms += src - view.src_start;
+        view.src_start = src;
+    } else if (ED.drag == EDrag_ClipTrimEnd) {
+        Media *media = Media_Find(&ED.project, block->media_id);
+        int64_t src = view.src_end + delta;
+        int64_t highest = view.src_end + (next_start - (view.start_ms + length));
+        if (src > highest) src = highest;
+        if (media != NULL && media->duration_ms > 0 && src > media->duration_ms) src = media->duration_ms;
+        if (src < view.src_start + EDITOR_MIN_BLOCK_MS) src = view.src_start + EDITOR_MIN_BLOCK_MS;
+        view.src_end = src;
+    }
+    length = ClipViewLength(&view);
+    if (view.fade_in_ms > length) view.fade_in_ms = length;
+    if (view.fade_in_ms + view.fade_out_ms > length) view.fade_out_ms = length - view.fade_in_ms;
+    return view;
+}
+
+// Gain of the clip's envelope at `offset_ms` from its start (fades and clip gain).
+static float ClipEnvelopeAt(const ClipView *view, int64_t offset_ms)
+{
+    int64_t length = ClipViewLength(view);
+    float gain = view->gain;
+    if (view->fade_in_ms > 0 && offset_ms < view->fade_in_ms) gain *= (float)offset_ms / (float)view->fade_in_ms;
+    if (view->fade_out_ms > 0 && length - offset_ms < view->fade_out_ms) gain *= (float)(length - offset_ms) / (float)view->fade_out_ms;
+    return gain > 0 ? gain : 0;
+}
+
+// Bar height (0..1) for a linear amplitude, on a 48 dB scale so quiet voices stay visible.
+static float WaveHeight(float amplitude)
+{
+    if (amplitude <= 0.0f) return 0;
+    return ClampFloat(1.0f + 20.0f * log10f(amplitude) / 48.0f, 0, 1);
+}
+
+// raylib draws only counter-clockwise triangles: orders the vertices for it.
+static void FillTriangle(Vector2 a, Vector2 b, Vector2 c, Color color)
+{
+    float cross = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    if (cross < 0) DrawTriangle(a, b, c, color);
+    else           DrawTriangle(a, c, b, color);
+}
+
+// Waveform of the sound as it will be heard (envelope applied), then the fades shaded.
+static void DrawClipSound(Rectangle shape, Rectangle lane, Rectangle lanes, const ClipView *view, const Media *media, bool selected)
+{
+    const Peaks *peaks = Waves_Get(&ED.project, media);
+    float x_from = FloatMax(shape.x, lanes.x), x_to = FloatMin(shape.x + shape.width, lanes.x + lanes.width);
+    float middle = lane.y + lane.height * 0.5f, half = lane.height * 0.5f - 2;
+    if (peaks != NULL) {
+        float ms_per_px = 1.0f / ED.px_per_ms;
+        for (float x = x_from; x < x_to; x += 1.0f) {
+            int64_t offset = (int64_t)((x - shape.x) * ms_per_px);
+            int64_t src = view->src_start + offset;
+            int peak = Peaks_Max(peaks, src, src + (int64_t)FloatMax(ms_per_px, 10));
+            float height = WaveHeight((float)peak / 255.0f * ClipEnvelopeAt(view, offset)) * half;
+            if (height >= 0.5f) DrawRectangleRec((Rectangle){ x, middle - height, 1, height * 2 }, ColorAlpha(WHITE, 0.5f));
+        }
+    } else if (media != NULL && media->has_audio && !media->missing) {
+        Label("waveform...", (Vector2){ x_from + 3, middle - 6 * Scale() }, ColorAlpha(WHITE, 0.5f), 0.55f);
+    }
+    float top = lane.y, bottom = lane.y + lane.height;
+    float in_x  = shape.x + (float)view->fade_in_ms * ED.px_per_ms;
+    float out_x = shape.x + shape.width - (float)view->fade_out_ms * ED.px_per_ms;
+    Color shade = ColorAlpha(BLACK, 0.45f), line = selected ? GOLD : ColorAlpha(WHITE, 0.8f);
+    if (view->fade_in_ms > 0) {
+        FillTriangle((Vector2){ shape.x, top }, (Vector2){ in_x, top }, (Vector2){ shape.x, bottom }, shade);
+        DrawLineEx((Vector2){ shape.x, bottom }, (Vector2){ in_x, top }, 2, line);
+    }
+    if (view->fade_out_ms > 0) {
+        FillTriangle((Vector2){ out_x, top }, (Vector2){ shape.x + shape.width, top }, (Vector2){ shape.x + shape.width, bottom }, shade);
+        DrawLineEx((Vector2){ out_x, top }, (Vector2){ shape.x + shape.width, bottom }, 2, line);
+    }
+}
+
+// Fade handles: small squares on the top edge, where each fade reaches full level.
+static Rectangle FadeHandle(Rectangle shape, Rectangle lane, int64_t fade_ms, bool fade_in)
+{
+    float size = 10 * Scale();
+    float x = fade_in ? shape.x + (float)fade_ms * ED.px_per_ms : shape.x + shape.width - (float)fade_ms * ED.px_per_ms;
+    return (Rectangle){ x - size / 2, lane.y, size, size };
+}
+
+// Releasing a fade or trim drag: the engine checks and saves it.
+static void ApplyClipDrag(Timeline *timeline, const Timeline_Track *track, const ClipView *view, const Timeline_Clip *clip)
+{
+    char track_id[ID_LEN];
+    Util_CopyString(track_id, sizeof(track_id), track->id);
+    int index = ED.clip_index;
+    bool ok, trim = ED.drag == EDrag_ClipTrimStart || ED.drag == EDrag_ClipTrimEnd;
+    if (trim) {
+        Block *block = Block_Find(&ED.project, clip->block);
+        if (block != NULL && block->start_ms == view->src_start && block->end_ms == view->src_end) return;
+        ok = Timeline_TrimClip(&ED.project, timeline, track_id, index, view->src_start, view->src_end);
+    } else {
+        if (clip->fade_in_ms == view->fade_in_ms && clip->fade_out_ms == view->fade_out_ms) return;
+        ok = Timeline_SetClipEnvelope(&ED.project, timeline, track_id, index, view->fade_in_ms, view->fade_out_ms, view->gain);
+    }
+    if (!ok) { SetStatus(true, "%s", Error_Get()); return; }
+    AfterEdit();
+    if (trim) SetStatus(false, "Trimmed the clip to %.2f..%.2f s of its source", (double)view->src_start / 1000.0, (double)view->src_end / 1000.0);
+    else      SetStatus(false, "Fade in %.2f s, fade out %.2f s", (double)view->fade_in_ms / 1000.0, (double)view->fade_out_ms / 1000.0);
+}
+// < CLIP EDITING
+
 // Clips of the layered tracks: click selects (and seeks), drag moves in time or to another
-// track, Delete removes (ActionRemoveEntry). The main track's lane only gets its label here.
+// track, Delete removes (ActionRemoveEntry). The squares on a clip's top edge drag its fades; its
+// left and right edges trim it (the sound stays in place). The main track's lane only gets its
+// label here.
 static void DrawTrackLanes(Rectangle lanes, Timeline *timeline, int main_track, int64_t total)
 {
     GUI_ThemeColors colors = Colors();
@@ -4058,7 +4417,8 @@ static void DrawTrackLanes(Rectangle lanes, Timeline *timeline, int main_track, 
     int target_lane = LaneAt(lanes, timeline->track_count, mouse.y);
     int64_t target_start = XToTime(lanes, mouse.x) - ED.clip_grab_ms;
     if (target_start < 0) target_start = 0;
-    bool hit_clip = false;
+    bool hit_clip = false, resize_cursor = false;
+    bool clip_drag = ED.drag == EDrag_ClipFadeIn || ED.drag == EDrag_ClipFadeOut || ED.drag == EDrag_ClipTrimStart || ED.drag == EDrag_ClipTrimEnd;
 
     for (int t = 0; t < timeline->track_count; t++) {
         Timeline_Track *track = &timeline->tracks[t];
@@ -4068,31 +4428,71 @@ static void DrawTrackLanes(Rectangle lanes, Timeline *timeline, int main_track, 
             for (int c = 0; c < track->clip_count; c++) {
                 Timeline_Clip *clip = &track->clips[c];
                 Block *block = Block_Find(&ED.project, clip->block);
-                int64_t end = Timeline_ClipEnd(&ED.project, clip);
-                Rectangle shape = { TimeToX(lanes, clip->start_ms), lane.y, FloatMax(4, (float)(end - clip->start_ms) * ED.px_per_ms - 1), lane.height };
+                bool selected = strcmp(ED.clip_track, track->id) == 0 && ED.clip_index == c;
+                ClipView view = block != NULL ? ClipViewOf(clip, block) : (ClipView){ clip->start_ms, 0, 0, 0, 0, 1 };
+                if (selected && clip_drag && block != NULL) view = ClipDragView(track, c, block, lanes);
+                int64_t length = ClipViewLength(&view);
+                Rectangle shape = { TimeToX(lanes, view.start_ms), lane.y, FloatMax(4, (float)length * ED.px_per_ms - 1), lane.height };
+                if (shape.x > lanes.x + lanes.width || shape.x + shape.width < lanes.x) continue;
                 Media *media = block != NULL ? Media_Find(&ED.project, block->media_id) : NULL;
                 Color base = block == NULL ? MAROON : media != NULL && !media->has_video ? ColorBrightness(MediaColor(block->media_id), -0.4f) : MediaColor(block->media_id);
                 DrawRectangleRec(shape, base);
                 BeginScissorModeRect(RectIntersection(shape, lanes));
-                Label(TextFormat("%s%s", clip->block, media != NULL && !media->has_video ? "  (audio)" : ""), (Vector2){ shape.x + 3, shape.y }, WHITE, 0.65f);
+                if (block != NULL) DrawClipSound(shape, lane, lanes, &view, media, selected);
+                const char *gain = view.gain != 1.0f ? TextFormat("  x%.2f", (double)view.gain) : "";
+                Label(TextFormat("%s%s%s", clip->block, media != NULL && !media->has_video ? "  (audio)" : "", gain), (Vector2){ shape.x + 3, shape.y }, WHITE, 0.65f);
                 EndScissorMode();
                 BeginScissorModeRect((Rectangle){ lanes.x, lanes.y, lanes.width, lanes.height });
-                bool selected = strcmp(ED.clip_track, track->id) == 0 && ED.clip_index == c;
                 DrawRectangleLinesEx(shape, selected ? 3 : 1, selected ? GOLD : ColorAlpha(BLACK, 0.6f));
-                if (pressed && CheckCollisionPointRec(mouse, shape)) {
+
+                // Fade handles (selected or under the mouse) and trim edges.
+                bool inside = over && CheckCollisionPointRec(mouse, shape);
+                Rectangle in_handle = FadeHandle(shape, lane, view.fade_in_ms, true);
+                Rectangle out_handle = FadeHandle(shape, lane, view.fade_out_ms, false);
+                bool on_in = over && CheckCollisionPointRec(mouse, Inset(in_handle, -3));
+                bool on_out = over && CheckCollisionPointRec(mouse, Inset(out_handle, -3)) && !on_in;
+                bool below_handles = mouse.y > lane.y + in_handle.height + 3;
+                bool wide = shape.width > 4 * EDITOR_TRIM_HANDLE;
+                bool on_start = inside && wide && below_handles && mouse.x - shape.x <= EDITOR_TRIM_HANDLE;
+                bool on_end = inside && wide && below_handles && shape.x + shape.width - mouse.x <= EDITOR_TRIM_HANDLE;
+                if (block != NULL && (selected || inside || on_in || on_out)) {
+                    DrawRectangleRec(in_handle, on_in ? GOLD : WHITE);
+                    DrawRectangleRec(out_handle, on_out ? GOLD : WHITE);
+                    DrawRectangleLinesEx(in_handle, 1, BLACK);
+                    DrawRectangleLinesEx(out_handle, 1, BLACK);
+                }
+                if (ED.drag == EDrag_None && block != NULL && (on_in || on_out || on_start || on_end)) resize_cursor = true;
+                if (pressed && block != NULL && (inside || on_in || on_out) && !hit_clip) {
                     hit_clip = true;
                     ED.selected_entry = -1;
                     Util_CopyString(ED.clip_track, sizeof(ED.clip_track), track->id);
                     ED.clip_index   = c;
                     ED.clip_grab_ms = XToTime(lanes, mouse.x) - clip->start_ms;
                     ED.drag_start   = mouse;
-                    ED.drag         = EDrag_ClipPending;
-                    if (block != NULL) {
-                        Util_CopyString(ED.selected_block, sizeof(ED.selected_block), block->id);
-                        Util_CopyString(ED.selected_media, sizeof(ED.selected_media), block->media_id);
-                        ED.inspector = EInspector_Block;
+                    Util_CopyString(ED.selected_block, sizeof(ED.selected_block), block->id);
+                    Util_CopyString(ED.selected_media, sizeof(ED.selected_media), block->media_id);
+                    if (on_in)         ED.drag = EDrag_ClipFadeIn;
+                    else if (on_out)   ED.drag = EDrag_ClipFadeOut;
+                    else if (on_start) ED.drag = EDrag_ClipTrimStart;
+                    else if (on_end)   ED.drag = EDrag_ClipTrimEnd;
+                    else {
+                        ED.drag = EDrag_ClipPending;
+                        ED.inspector = EInspector_Timeline;     // The clip's fades and gain are there
+                        SeekTimeline(XToTime(lanes, mouse.x));
                     }
-                    SeekTimeline(XToTime(lanes, mouse.x));
+                }
+                if (selected && clip_drag && block != NULL) {
+                    resize_cursor = true;
+                    const char *text = ED.drag == EDrag_ClipFadeIn  ? TextFormat("fade in %.2f s", (double)view.fade_in_ms / 1000.0) :
+                                       ED.drag == EDrag_ClipFadeOut ? TextFormat("fade out %.2f s", (double)view.fade_out_ms / 1000.0) :
+                                       TextFormat("%.2f..%.2f s of the source", (double)view.src_start / 1000.0, (double)view.src_end / 1000.0);
+                    Label(text, (Vector2){ mouse.x + 12 * Scale(), lane.y + lane.height * 0.5f }, GOLD, 0.7f);
+                    if (released) {
+                        ApplyClipDrag(timeline, track, &view, clip);
+                        ED.drag = EDrag_None;
+                        EndScissorMode();
+                        return;         // The project was reloaded: draw it next frame
+                    }
                 }
             }
         }
@@ -4102,6 +4502,8 @@ static void DrawTrackLanes(Rectangle lanes, Timeline *timeline, int main_track, 
         DrawRectangleRec(tag, ColorAlpha(colors.bg_color_2, 0.85f));
         Label(label, (Vector2){ tag.x + 4, tag.y }, t == main_track ? SKYBLUE : colors.tx_color_0, 0.6f);
     }
+    if (resize_cursor) GUI_CTX.temp->cursor = EGUI_Cursor_Resize;
+    if (clip_drag && released) ED.drag = EDrag_None;        // The clip went away meanwhile
 
     // Pressing an empty part of a track lane seeks and clears the clip selection.
     bool on_other_lane = target_lane >= 0 && target_lane != main_track;
@@ -4345,6 +4747,11 @@ static void DrawTimeline(Rectangle area)
         if (released) ED.drag = EDrag_None;
         break;
     }
+    case EDrag_ClipFadeIn:          // Track clips: handled by DrawTrackLanes
+    case EDrag_ClipFadeOut:
+    case EDrag_ClipTrimStart:
+    case EDrag_ClipTrimEnd:
+        break;
     case EDrag_EntryPending:
         if (Vector2Distance(mouse, ED.drag_start) > EDITOR_DRAG_THRESHOLD) ED.drag = EDrag_Entry;
         if (released) ED.drag = EDrag_None;
@@ -5760,6 +6167,7 @@ int Editor_Run(const char *project_dir)
         ED.region = (Rectangle){ 0, row, (float)GetScreenWidth(), (float)GetScreenHeight() - row - row * 0.9f };
     }
     Thumbs_Start();
+    Waves_Start();
 
     char found[PATH_LEN];
     if (project_dir != NULL)                       OpenProject(project_dir);
@@ -5778,8 +6186,30 @@ int Editor_Run(const char *project_dir)
     ACC.report = getenv("VIDEO_GUI_REPORT");
     ACC.phase  = acceptance != NULL && ACC.report != NULL ? atoi(acceptance) : 0;
 
+    // VIDEO_GUI_SHOT=shot.png (developer aid): select the first clip of a layered track, take a
+    // screenshot of the window after a few seconds (waveforms are built meanwhile), quit.
+    const char *shot_path = getenv("VIDEO_GUI_SHOT");
+
     while (!ED.quit && !WindowShouldClose()) {
         frame_number++;
+        if (shot_path != NULL && shot_path[0] != '\0' && ED.has_project) {
+            Timeline *timeline = CurrentTimeline();
+            for (int t = 0; frame_number == 30 && timeline != NULL && t < timeline->track_count; t++) {
+                if (timeline->tracks[t].clip_count == 0) continue;
+                Util_CopyString(ED.clip_track, sizeof(ED.clip_track), timeline->tracks[t].id);
+                ED.clip_index = 0;
+                ED.inspector  = EInspector_Timeline;
+                break;
+            }
+            if (frame_number == 300) {
+                Image shot = LoadImageFromScreen();
+                int shot_w = GetRenderWidth(), shot_h = GetRenderHeight();
+                if (shot.width > shot_w || shot.height > shot_h) ImageCrop(&shot, (Rectangle){ 0, (float)(shot.height - shot_h), (float)shot_w, (float)shot_h });
+                ExportImage(shot, shot_path);
+                UnloadImage(shot);
+                ED.quit = true;
+            }
+        }
         if (autotest != NULL && autotest[0] != '\0') {
             if (frame_number == 20 && ED.has_project) {
                 ED.selected_entry = -1;
@@ -5957,6 +6387,7 @@ int Editor_Run(const char *project_dir)
     if (ED.has_ws) Workspace_Free(&ED.ws);
     Frame_CacheShutdown();
     Thumbs_Stop();
+    Waves_Stop();
     if (ED.has_project) Project_Free(&ED.project);
     Fsr_Unload();
     GUI_UnloadSetup(&gui_setup);

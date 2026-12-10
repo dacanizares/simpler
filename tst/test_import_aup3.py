@@ -218,6 +218,8 @@ def main():
           "a pasted copy references the file twice, nothing extracted [%s]" % bell_clips)
     check("muted=true" in timeline.split("[track.bell]", 1)[1].split("\n[", 1)[0], "a muted track stays muted")
 
+    project_ini = open(os.path.join(project, "project.ini"), encoding="utf-8").read()
+    check("default_timeline=session" in project_ini, "a project made by the import opens on the imported timeline")
     validate = subprocess.run([video, "-C", project, "project", "validate"], capture_output=True, text=True)
     check(validate.returncode == 0, "imported project validates")
     out = os.path.join(work, "audacity import.wav")

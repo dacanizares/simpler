@@ -14,7 +14,7 @@ Commit and push every completed change (after `make test` passes), in small focu
 
 ## Layout
 
-- `src/` engine (`util ini media moves tag block timeline project ffmpeg source frames viewport layout workspace`),
+- `src/` engine (`util ini media moves tag block timeline project ffmpeg source frames peaks viewport layout workspace`),
   `player.c`, `x11win.c`, `cli.c`, `gui.c`, `main.c`
 - `tst/` `test_engine.c`, `test_player.c`, `run_tests.sh` (functional, verifies exports with ffprobe)
 - `lib/broky/` vendored Broky GUI (Broky-s-Toolkit/gui), unchanged. Only `src/gui.c` includes it

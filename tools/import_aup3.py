@@ -684,11 +684,13 @@ def main():
     if os.path.exists(os.path.join(project, "timelines", timeline + ".ini")):
         sys.exit("import_aup3: timeline '%s' already exists in %s (use --timeline OTHER_ID, or delete it)" % (timeline, project))
     writer = Writer(video, project, args.dry_run)
+    created_project = [False]
     if not os.path.exists(os.path.join(project, "project.ini")):
         if args.dry_run:
             print("  $ %s project create %s" % (video, project))
         else:
             subprocess.run([video, "project", "create", project, "--name", stem], check=True, capture_output=True)
+            created_project[0] = True
 
     imported_dir = os.path.join(project, "imported", make_id(stem))
     known_media = set()
@@ -831,6 +833,18 @@ def main():
                     gain = 4
                 writer.run("timeline", "clip", timeline, "set", track_id, number, "gain", "%.3f" % gain)
             clip_total += 1
+
+    # A project made by this import opens on the imported timeline.
+    if created_project[0] and not args.dry_run:
+        ini_path = os.path.join(project, "project.ini")
+        with open(ini_path, encoding="utf-8") as ini:
+            lines = ini.read().splitlines()
+        lines = [line for line in lines if not line.strip().startswith("default_timeline=")]
+        at = next((i + 1 for i, line in enumerate(lines) if line.strip() == "[project]"), len(lines))
+        lines.insert(at, "default_timeline=%s" % timeline)
+        with open(ini_path + ".tmp", "w", encoding="utf-8") as ini:
+            ini.write("\n".join(lines) + "\n")
+        os.replace(ini_path + ".tmp", ini_path)
 
     # Report.
     lines = ["Imported %s into timeline '%s' (%d tracks, %d clips)" % (session_path, timeline, len(plan), clip_total), ""]

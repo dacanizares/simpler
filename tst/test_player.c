@@ -9,6 +9,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "player.h"
+#include "peaks.h"
 #include "util.h"
 
 static int FAILURES = 0;
@@ -327,6 +328,20 @@ int main(int argc, char **argv)
     PullStats silent = PullAudio(envelope, 300, 0, 0, 40, 1);
     CHECK(silent.peak < 50, "clip gain 0 is silent (peak %.0f)", silent.peak);
     Player_Destroy(envelope);
+
+    // > WAVEFORM PEAKS
+    // One byte per 10 ms of the song, cached with the media file's size and time.
+    char peaks_path[PATH_LEN + 16];
+    snprintf(peaks_path, sizeof(peaks_path), "%s.peaks", argv[3]);
+    unlink(peaks_path);
+    CHECK(Peaks_Build(argv[3], peaks_path), "peaks of an MP3 are built (%s)", Error_Get());
+    Peaks peaks;
+    CHECK(Peaks_Load(peaks_path, argv[3], &peaks), "peaks load back");
+    CHECK(peaks.count >= 290 && peaks.count <= 310, "100 peaks per second of a 3 s song (got %lld)", (long long)peaks.count);
+    CHECK(Peaks_Max(&peaks, 500, 1500) > 20, "the song is loud in its peaks (%d)", Peaks_Max(&peaks, 500, 1500));
+    CHECK(Peaks_Max(&peaks, 100000, 101000) == 0, "peaks after the end are 0");
+    Peaks_Free(&peaks);
+    CHECK(!Peaks_Load(peaks_path, argv[1], &peaks), "peaks made from another file are stale");
 
     // > LOOP CACHE
     // [800, 1400) crosses red -> blue (frames 800..960 red, 1000..1360 blue). The first pass is
