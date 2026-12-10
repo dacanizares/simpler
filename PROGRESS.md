@@ -239,6 +239,17 @@ sessions (`.aup3`, float32 copies of every edit: 540 MB for a 12 min session) as
       controls outside windows while the cursor is over one, so the window list is hidden from
       that check while dialogs draw. GUI check: the Close button takes the mouse over a window.
 
+## Broky GUI as a submodule, latest version, one font (user request: "fuentes raras y estilos")
+
+- [x] `lib/broky` is a submodule of equilaterus/imKairos (was a vendored copy of
+      Broky-s-Toolkit/gui 9728d83), pinned at the same commit; only its `art/broky` submodule is
+      fetched, not its `3rd/raylib`.
+- [ ] Move the submodule to imKairos `main` (centered text in buttons and tabs, window lifecycle,
+      window bar and manager) and adapt the editor.
+- [ ] One font: Broky's default Unifont everywhere (drop `EGUI_Font_GUI` / ShareTech), few sizes.
+- [ ] Window z-order through Broky's lifecycle API (`GUI_SetWindowZ`, `GUI_RaiseWindow`,
+      `GUI_CountWindows`), not by editing `z_index`.
+
 ## Possible follow-ups
 
 - UI scale (F7/F8) is one value for every monitor and is not saved; persist it in the workspace.

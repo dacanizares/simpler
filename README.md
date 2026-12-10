@@ -12,13 +12,20 @@ Everything works from the command line, from the GUI, or by editing the files wi
 editor, a script or an AI agent. The GUI reloads external changes automatically.
 
 Written in C99 with [raylib](https://www.raylib.com) and
-[Broky's Toolkit](https://github.com/Broky-s-Toolkit/gui) for the GUI. FFmpeg and FFprobe are
+[imKairos](https://github.com/equilaterus/imKairos) (Broky's GUI) for the GUI. FFmpeg and FFprobe are
 used as subprocesses.
 
 ## Build
 
 Requirements: a C compiler, `make`, raylib 5.5 (found via `pkg-config`, see
 [lib/raylib](lib/raylib/README.md) for other options), and `ffmpeg` + `ffprobe` in `PATH`.
+
+The GUI library is the `lib/broky` submodule; fetch it and its art (not its own raylib copy):
+
+```sh
+git submodule update --init lib/broky
+git -C lib/broky submodule update --init art/broky
+```
 
 ```sh
 make            # builds bin/video
@@ -238,4 +245,4 @@ undo (use Git: the project is plain text).
 
 ## License
 
-Broky (vendored in `lib/broky`) is MIT-licensed source with CC BY 4.0 artwork; see its files.
+Broky's GUI (the `lib/broky` submodule) is MIT-licensed source with CC BY 4.0 artwork; see its files.

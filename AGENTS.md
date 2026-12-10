@@ -17,7 +17,8 @@ Commit and push every completed change (after `make test` passes), in small focu
 - `src/` engine (`util ini media moves tag block timeline snap project ffmpeg source frames peaks viewport layout workspace`),
   `player.c`, `x11win.c`, `cli.c`, `gui.c`, `main.c`
 - `tst/` `test_engine.c`, `test_player.c`, `run_tests.sh` (functional, verifies exports with ffprobe)
-- `lib/broky/` vendored Broky GUI (Broky-s-Toolkit/gui), unchanged. Only `src/gui.c` includes it
+- `lib/broky/` Broky GUI, submodule of equilaterus/imKairos (with its `art/broky` submodule, not its
+  `3rd/raylib`), unchanged. Only `src/gui.c` includes it
 - `docs/` details: architecture, project-format, ffmpeg, playback, player, workspace,
   workspace-format, monitor-layouts, cli, testing, import-audacity
 - `tools/import_aup3.py` Audacity session importer (Python stdlib; writes through the CLI),
@@ -39,6 +40,7 @@ Commit and push every completed change (after `make test` passes), in small focu
 - Engine functions return `bool` and set `Error_Set(...)`.
 - Style follows Broky: `Module_Function`, `lower_snake_case` variables, brace on its own line for
   functions, `// > SECTION` / `// < SECTION` markers, readable step-by-step code.
-- Do not invent Broky APIs: read `lib/broky/src/*.h` (upstream: github.com/Broky-s-Toolkit/gui). Do not modify Broky.
+- Do not invent Broky APIs: read `lib/broky/src/*.h` (upstream: github.com/equilaterus/imKairos). Do not modify Broky:
+  fix it upstream, then move the submodule.
 - Update `docs/project-format.md` and `docs/cli.md` when the format or commands change, and
   `docs/workspace-format.md` when workspace files change.

@@ -84,7 +84,7 @@ is tested without a display.
   arranging the screen never changes the video. The GUI keeps saved state in `Workspace` and
   runtime state (Broky window, player, texture) in its own table, matched by window id.
 - **Broky usage.** Standard controls (buttons, inputs, menus/overlays, grid layout) are Broky's
-  (github.com/Broky-s-Toolkit/gui), unchanged and vendored in `lib/broky`. The video image, scrub
+  (github.com/equilaterus/imKairos), unchanged, in the `lib/broky` submodule. The video image, scrub
   bar and timeline are drawn with raylib directly. Dialogs disable the controls behind them by setting Broky's "window action in
   progress" flag, which every Broky control already respects.
 
