@@ -233,6 +233,9 @@ sessions (`.aup3`, float32 copies of every edit: 540 MB for a 12 min session) as
 - [x] Inspector scrolls (Broky window scroll: the tabs measure their contents; drawing stays
       clipped to the window). Track list: volume typed in % (Enter / click elsewhere saves),
       volume in dB under the name, Mute, Up/Down, Place, Del sized to their text.
+- [x] Dialogs (Close, prompts, media moves) take clicks over windows: Broky refuses clicks on
+      controls outside windows while the cursor is over one, so the window list is hidden from
+      that check while dialogs draw. GUI check: the Close button takes the mouse over a window.
 
 ## Possible follow-ups
 

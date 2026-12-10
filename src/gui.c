@@ -347,6 +347,8 @@ typedef struct {
     char        action_arg[ID_LEN];
     bool        quit;
     bool        quit_confirm;               // "Close the editor?" dialog open
+    Rectangle   quit_close_rect;            // Its Close button (autotest: the mouse goes there)
+    bool        quit_close_hover;           // Broky takes the cursor over Close as over the button
     int64_t     open_signature;             // Project files when it was opened: changed = edits this session
     bool        modal;
 
@@ -6317,6 +6319,8 @@ static void DrawQuitDialog(void)
               (Vector2){ area.x, area.y - 4 * Scale() }, (Color){ 255, 170, 120, 255 }, 0.75f);
     }
     Rectangle bottom = TakeBottom(&area, row);
+    ED.quit_close_rect  = Inset((Rectangle){ bottom.x + bottom.width - 200 * Scale(), bottom.y, 200 * Scale(), bottom.height }, 1);
+    ED.quit_close_hover = GUI_CheckCollisionCursorControl(ED.quit_close_rect, NULL);
     bool close = DialogButton(&bottom, 200 * Scale(), "Close", EGUI_ThemeColor_Red) || IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER);
     bool keep  = DialogButton(&bottom, 220 * Scale(), "Keep editing", EGUI_ThemeColor_Green) || IsKeyPressed(KEY_ESCAPE);
     if (close)     ED.quit = true;
@@ -6992,6 +6996,17 @@ static bool Autotest_Compositor(int step)
         // The project changed in this session: closing asks first instead of quitting.
         RequestQuit();
         Auto_Check(ED.quit_confirm && !ED.quit, "closing after changes asks for confirmation");
+    }
+    // The mouse over the dialog's Close button, with a window under it: the button takes it.
+    if (step == 24) SetMousePosition((int)(ED.quit_close_rect.x + ED.quit_close_rect.width / 2), (int)(ED.quit_close_rect.y + ED.quit_close_rect.height / 2));
+    if (step == 28) {
+        Vector2 at = { ED.quit_close_rect.x + ED.quit_close_rect.width / 2, ED.quit_close_rect.y + ED.quit_close_rect.height / 2 };
+        bool over_window = false;
+        for (int z = 0; z < GUI_MAX_OPEN_WINS && GUI_CTX.state->z_index[z] != 0; z++) {
+            GUI_Window *window = GUI_GetWindow(GUI_CTX.state->z_index[z]);
+            over_window = over_window || (window != NULL && CheckCollisionPointRec(at, window->shape));
+        }
+        Auto_Check(over_window && ED.quit_close_hover, "the Close button of the dialog takes the mouse over a window");
         return true;
     }
     return false;
@@ -7326,9 +7341,16 @@ int Editor_Run(const char *project_dir)
             GUI_GridReset(menu);
             DrawMenuBar(menu);
             GUI_CTX.temp->cursor_current = cursor;
+            // Broky refuses clicks on controls outside windows while the cursor is over a window
+            // (windows cover them). Dialogs are drawn over the windows: hide the windows from
+            // that check while they draw.
+            int z_index[GUI_MAX_OPEN_WINS];
+            memcpy(z_index, GUI_CTX.state->z_index, sizeof(z_index));
+            if (ED.modal) memset(GUI_CTX.state->z_index, 0, sizeof(z_index));
             DrawMovesDialog();
             DrawPrompt();
             DrawQuitDialog();
+            memcpy(GUI_CTX.state->z_index, z_index, sizeof(z_index));
         GUI_EndDraw();
 
         // Ghost of a block being dragged from the library
