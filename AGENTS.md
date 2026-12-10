@@ -22,7 +22,8 @@ Commit and push every completed change (after `make test` passes), in small focu
   workspace-format, monitor-layouts, cli, testing, import-audacity
 - `tools/import_aup3.py` Audacity session importer (Python stdlib; writes through the CLI),
   tested by `tst/test_import_aup3.py` from `make test`
-- `PROGRESS.md` status of the multi-player workspace work; update it with each step
+- `PROGRESS.md` status of the work; update it with each step. Pending tasks are listed there and
+  specified in `docs/task-*.md` (e.g. `docs/task-compositor-ux.md`)
 
 ## Rules
 

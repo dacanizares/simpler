@@ -215,6 +215,12 @@ sessions (`.aup3`, float32 copies of every edit: 540 MB for a 12 min session) as
       then the new compositor opens). `make test-gui` checks both imports copy into media/.
 - [ ] Optional: still images as clips, `.osp` importer.
 
+## Pending tasks for the next agent
+
+- [ ] Compositor editing UX: zoom, snap on/off, playhead that never jumps on clip clicks, target
+      position in ms and frames while dragging, alignment guides across tracks, Esc to cancel,
+      nudges. Full spec and checklist: [docs/task-compositor-ux.md](docs/task-compositor-ux.md).
+
 ## Possible follow-ups
 
 - UI scale (F7/F8) is one value for every monitor and is not saved; persist it in the workspace.
