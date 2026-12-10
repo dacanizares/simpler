@@ -442,8 +442,11 @@ static bool SpawnAudioDecoder(const Ffmpeg_Segment *segment, int64_t offset_ms, 
     // The clip envelope works in source time, so it goes before the tempo change.
     Ffmpeg_EnvelopeFilter(segment, offset_ms, envelope, sizeof(envelope));
     bool normal_speed = fabs(speed - 1.0) < 1e-9;
+    // The envelope starts with the mono upmix (full level on both sides) itself.
     if (envelope[0] != '\0') snprintf(filters, sizeof(filters), "asetpts=PTS-STARTPTS,%s%s%s", envelope, normal_speed ? "" : ",", normal_speed ? "" : tempo);
-    else                      snprintf(filters, sizeof(filters), "%s", normal_speed ? "" : tempo);
+    else                      snprintf(filters, sizeof(filters), "%s%s", Ffmpeg_MonoUpmix(segment), normal_speed ? "" : tempo);
+    size_t length = strlen(filters);
+    if (length > 0 && filters[length - 1] == ',') filters[length - 1] = '\0';     // Upmix alone
     if (filters[0] == '\0') {
         const char *argv[] = {
             Ffmpeg_Binary(), "-nostdin", "-v", "error", "-ss", seek, "-t", duration, "-i", input,

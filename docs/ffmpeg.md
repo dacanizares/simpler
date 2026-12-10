@@ -59,7 +59,7 @@ How the requirements are met:
 | Different resolutions / aspect ratios | `scale` with `force_original_aspect_ratio=decrease` + centred `pad`, `setsar=1` |
 | Different frame rates, VFR sources | `fps` converts each clip to the output rate using real timestamps |
 | Exact clip length | `trim` after `fps`, plus `tpad` (clones the last frame) for sources that end early: each clip is exactly `round(D × fps)` frames |
-| Different sample rates / channel counts | `aresample` + `aformat` to stereo fltp at the output rate |
+| Different sample rates / channel counts | `aresample` + `aformat` to stereo fltp at the output rate; a mono source is first copied to both sides at full level (`pan=stereo\|c0=c0\|c1=c0`; ffmpeg's own upmix would put it at -3 dB), as Audacity and other editors play it. The player does the same |
 | Missing audio tracks | `anullsrc` silence of the same length replaces `[i:a]` |
 | Missing video tracks | `color=black` of the same length replaces `[i:v]` |
 | A/V sync | every clip's audio is padded/trimmed to exactly its video length, so `concat` never drifts |

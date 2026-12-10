@@ -19,7 +19,9 @@ Commit and push every completed change (after `make test` passes), in small focu
 - `tst/` `test_engine.c`, `test_player.c`, `run_tests.sh` (functional, verifies exports with ffprobe)
 - `lib/broky/` vendored Broky GUI (Broky-s-Toolkit/gui), unchanged. Only `src/gui.c` includes it
 - `docs/` details: architecture, project-format, ffmpeg, playback, player, workspace,
-  workspace-format, monitor-layouts, cli, testing
+  workspace-format, monitor-layouts, cli, testing, import-audacity
+- `tools/import_aup3.py` Audacity session importer (Python stdlib; writes through the CLI),
+  tested by `tst/test_import_aup3.py` from `make test`
 - `PROGRESS.md` status of the multi-player workspace work; update it with each step
 
 ## Rules

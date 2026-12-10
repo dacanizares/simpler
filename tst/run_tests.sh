@@ -551,6 +551,8 @@ expect_code 0 "export a faded clip" "$V" -C "$F" export main "$WORK/fades.mp4" -
 P_MID=$(max_volume "$WORK/fades plain.mp4" 1.1 0.3); F_START=$(max_volume "$WORK/fades.mp4" 0.0 0.1)
 F_MID=$(max_volume "$WORK/fades.mp4" 1.1 0.3); F_END=$(max_volume "$WORK/fades.mp4" 1.92 0.08)
 check "fade in starts near silence [$F_START dB, full $F_MID dB]" awk "BEGIN{exit !($F_START < $F_MID - 12)}"
+S_SRC=$(max_volume "$FX/song.mp3" 1.1 0.3)
+check "a mono source plays at full level on both sides [$P_MID vs source $S_SRC dB]" near "$P_MID" "$S_SRC" 1
 check "gain 0.5 is -6 dB [$F_MID vs $P_MID dB]" near "$F_MID" "$(awk "BEGIN{print $P_MID - 6.02}")" 1
 check "fade out ends near silence [$F_END dB]" awk "BEGIN{exit !($F_END < $F_MID - 12)}"
 check "the media file was not touched" test "$(cksum < "$FX/song.mp3")" = "$SONG_SUM"
@@ -586,6 +588,15 @@ check "is export/main.mp3" test -s "$F/export/main.mp3"
 expect_code 0 "sound of a video timeline to WAV" "$V" -C "$T" export main "$WORK/tracks.wav"
 check "WAV of the layered timeline lasts as the video [$(format_duration "$WORK/tracks.wav")]" near "$(format_duration "$WORK/tracks.wav")" 4.5 0.02
 check "nothing left beside the sound exports" sh -c "! ls '$WORK' | grep -q '\.part'"
+
+echo "# Audacity import"
+if command -v python3 >/dev/null 2>&1; then
+    python3 "$ROOT/tst/test_import_aup3.py" "$V" "$WORK" > "$WORK/aup3.log" 2>&1
+    sed -n 's/^\(ok  \|FAIL\) /&/p' "$WORK/aup3.log" | while IFS= read -r line; do echo "$line"; done
+    grep -q "^aup3 import: all passed" "$WORK/aup3.log" && ok "Audacity session import" || bad "Audacity session import (see $WORK/aup3.log)"
+else
+    echo "skip Audacity import: python3 not found"
+fi
 
 echo "# albums"
 expect_code 0 "create an album" "$V" -C "$T" album create trip --name "Road trip"

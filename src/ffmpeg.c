@@ -395,6 +395,11 @@ static void SecondsText(char *out, size_t size, int64_t ms)
 // inside the segment. Single quotes keep the commas of the expression out of the filter graph.
 // The sound is made stereo first: aeval with c=same cannot negotiate a mono input into a stereo
 // output (ffmpeg then produces nothing), and every caller wants stereo.
+const char *Ffmpeg_MonoUpmix(const Ffmpeg_Segment *segment)
+{
+    return segment->channels == 1 ? "pan=stereo|c0=c0|c1=c0," : "";
+}
+
 void Ffmpeg_EnvelopeFilter(const Ffmpeg_Segment *segment, int64_t offset_ms, char *out, size_t size)
 {
     out[0] = '\0';
@@ -407,7 +412,8 @@ void Ffmpeg_EnvelopeFilter(const Ffmpeg_Segment *segment, int64_t offset_ms, cha
     SecondsText(fade, sizeof(fade), offset_ms);
     snprintf(position, sizeof(position), "(t+%s)", fade);
     SecondsText(length, sizeof(length), segment->end_ms - segment->start_ms);
-    size_t used = (size_t)snprintf(out, size, "aformat=channel_layouts=stereo,aeval=exprs='val(ch)*%.5f", (double)segment->gain);
+    size_t used = (size_t)snprintf(out, size, "%saformat=channel_layouts=stereo,aeval=exprs='val(ch)*%.5f",
+                                   Ffmpeg_MonoUpmix(segment), (double)segment->gain);
     if (fade_in && used < size) {
         SecondsText(fade, sizeof(fade), segment->fade_in_ms);
         used += (size_t)snprintf(out + used, size - used, "*clip(%s/%s,0,1)", position, fade);
@@ -516,7 +522,8 @@ static int BuildGraphArgs(const Ffmpeg_ExportSettings *s, const Ffmpeg_Segment *
         // Audio: cut, resample to the common format and pad/cut to the exact segment length,
         // so every segment's audio and video have the same duration and stay in sync.
         if (segment->has_audio) {
-            TextAppend(&graph, "[%d:a:0]atrim=duration=%s,asetpts=PTS-STARTPTS,aresample=%d,", i, duration, s->sample_rate);
+            TextAppend(&graph, "[%d:a:0]atrim=duration=%s,asetpts=PTS-STARTPTS,%saresample=%d,", i, duration,
+                       Ffmpeg_MonoUpmix(&segments[i]), s->sample_rate);
         } else {
             TextAppend(&graph, "anullsrc=channel_layout=stereo:sample_rate=%d,", s->sample_rate);
         }
@@ -557,8 +564,9 @@ static void AppendSegmentSound(TextBuilder *graph, const Ffmpeg_Segment *segment
     if (input >= 0) {
         char envelope[256];
         Ffmpeg_EnvelopeFilter(segment, 0, envelope, sizeof(envelope));
+        // The envelope starts with the mono upmix itself.
         TextAppend(graph, "[%d:a:0]atrim=duration=%s,asetpts=PTS-STARTPTS,%s%saresample=%d,", input, duration,
-                   envelope, envelope[0] ? "," : "", sample_rate);
+                   envelope[0] ? envelope : Ffmpeg_MonoUpmix(segment), envelope[0] ? "," : "", sample_rate);
     } else {
         TextAppend(graph, "anullsrc=channel_layout=stereo:sample_rate=%d,", sample_rate);
     }

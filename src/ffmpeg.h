@@ -71,6 +71,7 @@ typedef struct {
     int64_t end_ms;
     bool    has_video;
     bool    has_audio;
+    int     channels;           // Of the source sound; 1 = mono, played on both sides at full level
     // Sound envelope (timeline clips): applied only when `envelope` is set.
     bool    envelope;
     int64_t fade_in_ms;
@@ -78,6 +79,9 @@ typedef struct {
     float   gain;
 } Ffmpeg_Segment;
 
+// "pan=stereo|c0=c0|c1=c0," for a mono segment (ffmpeg's own upmix puts mono at -3 dB on each
+// side; editors such as Audacity play it at full level on both), else "".
+const char *Ffmpeg_MonoUpmix(const Ffmpeg_Segment *segment);
 // Filter that applies a segment's envelope to its sound, for a stream that starts `offset_ms`
 // into the segment (timestamps from 0); the output is stereo. Empty when the segment has no envelope.
 // Sound-only outputs, by extension (.mp3 .m4a .opus .ogg .flac .wav): no picture, one ffmpeg run.

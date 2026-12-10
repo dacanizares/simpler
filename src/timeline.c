@@ -574,6 +574,7 @@ bool Timeline_BuildSegments(Project *project, const Timeline *timeline, Ffmpeg_S
         segment->end_ms    = block->end_ms;
         segment->has_video = media->has_video;
         segment->has_audio = media->has_audio;
+        segment->channels  = media->channels;
     }
     *out_segments = segments;
     *out_count    = timeline->entry_count;
@@ -943,6 +944,7 @@ static bool PushBlock(Project *project, SegmentList *list, const char *block_id,
         Util_CopyString(segment->path, sizeof(segment->path), media->path);
         segment->has_video = media->has_video;
         segment->has_audio = media->has_audio;
+        segment->channels  = media->channels;
     }
     if (clip != NULL) {
         segment->envelope    = true;

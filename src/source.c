@@ -49,6 +49,7 @@ static Ffmpeg_Segment SegmentFor(const Media *media, int64_t start_ms, int64_t e
     Util_CopyString(segment.path, sizeof(segment.path), media->path);
     segment.has_video = media->has_video && !media->missing;
     segment.has_audio = media->has_audio && !media->missing;
+    segment.channels  = media->channels;
     return segment;
 }
 

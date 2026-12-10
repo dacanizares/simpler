@@ -198,9 +198,13 @@ sessions (`.aup3`, float32 copies of every edit: 540 MB for a 12 min session) as
       fade/silence, functional export levels, split/trim/fork, unknown option kept.
 - [x] Sound-only export by extension (`.mp3 .m4a .opus .ogg .flac .wav`): `-vn` inputs, tracks
       mixed, one run; default `export/ID.mp3` for timelines without pictures. 4 s: 62 MB vs 1.2 GB.
-- [ ] GUI: waveform in clips (small peak cache), fade handles, edge trim, split at playhead, gain.
-- [ ] `.aup3` importer (tools/): tracks, clips, gains; tracks whose audio was changed inside
-      Audacity extracted once to FLAC; fades estimated from the clip edges.
+- [ ] GUI (next): waveform in clips (small peak cache), fade handles, edge trim, split at playhead, gain.
+- [x] `.aup3` importer (`tools/import_aup3.py`, docs/import-audacity.md): tracks, clips, gains,
+      mute; clips matched to the audio files sample by sample, baked fades/gain measured back
+      into `fade_in`/`fade_out`/`gain`, pasted copies via shared blocks; only unexplained sound
+      extracted to FLAC. Sesion3-Remake.aup3: 540.7 MB -> 18 MB, export matches Audacity's
+      within 1 dB in 1454/1460 half-seconds (the rest: a curved fade made linear).
+- [x] Mono sources play at full level on both sides (was -3 dB: ffmpeg's upmix), export + player.
 - [ ] Optional: still images as clips, `.osp` importer.
 
 ## Possible follow-ups

@@ -36,6 +36,13 @@ Requirements: `ffmpeg` and `ffprobe` in `PATH`. Everything is generated under `t
    - **content**: average colour of frames at given timestamps (red / blue / red);
    - **audio placement**: tone where the source has audio, silence (< -60 dB) for blocks without
      audio, and the tone returning after them.
+   - **clip envelopes**: fade in/out levels, gain -6 dB, a mono source at full level on both
+     sides, split/trim/fork of track clips, unknown clip options kept; sound-only exports (FLAC,
+     MP3, M4A, Opus, WAV) have no picture and the timeline's length.
+   - **Audacity import** (`tst/test_import_aup3.py`, needs python3): writes a small `.aup3` the
+     way Audacity does (SQLite, binary XML, float blocks) with a fade baked into the samples, a
+     recording without a source file, a pasted copy and a muted track; checks the references,
+     the measured fade, the single FLAC extraction, validation and export.
 6. **Missing media and relink**: validate exits 3, `media list` shows MISSING, export is refused,
    relink keeps the ID and restores validity.
 7. **External edits**: hand-edited block range is used; hand-added sequence entry is used; hand
