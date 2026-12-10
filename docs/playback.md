@@ -56,12 +56,21 @@ independent:
   growing across passes and audio counts samples per pass with cumulative targets, so there is
   no drift however many times it loops. A frame belongs to the loop when it starts before B.
   `Player_SetLoop` refuses ranges shorter than a frame or outside the source.
+- **Loop cache.** With repeat on, a player reserves memory for one whole pass over `[A, B)`
+  (frames at the preview size, and the audio at the current speed) when it fits in the limit all
+  players share (`Player_SetCacheLimit`; the GUI sets it from the workspace `loop_cache`). The
+  first pass from A stores every frame and sample it decodes; later passes, and seeks inside
+  `[A, B)`, are copied from memory: no ffmpeg, no disk reads, no seek at the B → A jump. The
+  cache is dropped when A/B, the speed or the source (and so the preview size) change, and when
+  the player is destroyed. A range that does not fit is decoded every pass, as without cache.
 - **Clock.** Stream time: audio frames played, or wall time while playing without audio. Play
   after Pause continues the same clock.
 
 `tst/test_player.c` checks independence (two players on the same file at different positions,
-pausing one), volume ratio and mute, loop frames and wrap count at 1× and 2×, duplication, and
-that 12 create/destroy cycles leave no file descriptors open.
+pausing one), volume ratio and mute, loop frames and wrap count at 1× and 2×, the loop cache
+(off, too big, filled after one pass, later passes without ffmpeg and in sync, seeks inside the
+range, freed on destroy), duplication, and that 12 create/destroy cycles leave no file
+descriptors open.
 
 ## Preview settings
 

@@ -438,6 +438,8 @@ static void TestSourcesAndWorkspace(const char *work_dir)
     Workspace_LayoutsDir(&project, layouts, sizeof(layouts));
     Workspace ws;
     CHECK(Workspace_Load(&ws, dir, layouts) && ws.window_count == 0 && ws.layout_count == Layout_BuiltinCount(), "missing workspace loads empty");
+    CHECK(ws.loop_cache_gb == WS_LOOP_CACHE_AUTO, "the A/B loop cache defaults to auto");
+    ws.loop_cache_gb = 8;
     Ws_Window *a = Workspace_Add(&ws, EWs_Player, NULL);
     a->player.source_type = ESource_Timeline;
     Util_CopyString(a->player.source, sizeof(a->player.source), "main");
@@ -497,6 +499,7 @@ static void TestSourcesAndWorkspace(const char *work_dir)
           !Workspace_Find(&again, "player002")->player.fsr, "video quality (HQ/LQ) and FSR round trip");
     CHECK(rt != NULL && Near(rt->timeline.px_per_second, 120) && rt->timeline.scroll_ms == 5000 && rt->timeline.playhead_ms == 12500,
           "timeline zoom, scroll and playhead round trip");
+    CHECK(again.loop_cache_gb == 8, "A/B loop cache limit round trip (8 GB)");
     CHECK(again.desktop_mode && again.monitor_count == 1 && strcmp(again.monitors[0].layout, "grid_2x2") == 0, "monitor layout round trip");
     CHECK(strcmp(again.windows[0].id, "player001") == 0 && strcmp(again.windows[2].id, "timeline001") == 0, "window order restored");
 

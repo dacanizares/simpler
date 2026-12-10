@@ -20,6 +20,7 @@ milliseconds. Rectangles are normalized (0..1) to the window's monitor area.
 name=Workspace
 desktop_mode=false
 restore_playback=false
+loop_cache=auto
 normal_x=100
 normal_y=80
 normal_width=1600
@@ -41,6 +42,7 @@ height=1440
 | `name` | Workspace | Display name |
 | `desktop_mode` | false | One window over all used monitors ([workspace.md](workspace.md#desktop-mode)) |
 | `restore_playback` | false | Players that were playing start again on open |
+| `loop_cache` | auto | Memory for A/B loops of all players together: `auto` (a quarter of the RAM, at most a third of what is available), `off`, or a number of GB ([player.md](player.md#performance)) |
 | `minimal` | false | Open the minimal audio player (albums and a music player) instead of the editor windows |
 | `normal_x/y/width/height` | none | Editor window geometry in normal mode (desktop pixels) |
 | `preset` | empty | Current preset: the last one loaded or saved; **Save preset** overwrites it |

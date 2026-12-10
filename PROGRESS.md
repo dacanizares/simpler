@@ -182,6 +182,11 @@ I/O = A/B, R repeat, M mute, [ ] speed, Ctrl+C copy frame info, 0 reset view, Ct
 
 - [x] HQ: no shared pixel budget; every HQ player decodes at its own size on screen (max 1440p).
 
+- [x] A/B loop cache: the first pass over A..B stays in memory (frames and audio); later passes
+      and seeks inside it run without ffmpeg. Shared limit `loop_cache` = auto (RAM/4, at most a
+      third of the available memory), off or GB, in Workspace panel > General; info line shows
+      CACHING / CACHED / NOT CACHED.
+
 ## Possible follow-ups
 
 - UI scale (F7/F8) is one value for every monitor and is not saved; persist it in the workspace.

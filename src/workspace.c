@@ -104,6 +104,7 @@ void Workspace_Init(Workspace *ws)
     *ws = (Workspace){ 0 };
     Util_CopyString(ws->name, sizeof(ws->name), "Workspace");
     ws->restore_playback = false;
+    ws->loop_cache_gb    = WS_LOOP_CACHE_AUTO;
     for (int i = 0; i < Layout_BuiltinCount(); i++) {
         ARRAY_RESERVE_ONE(ws->layouts, ws->layout_count, ws->layout_cap);
         ws->layouts[ws->layout_count++] = *Layout_Builtin(i);
@@ -296,6 +297,12 @@ bool Workspace_Load(Workspace *ws, const char *dir, const char *layouts_dir)
     Util_CopyString(ws->name, sizeof(ws->name), Ini_GetOr(&ini, "workspace", "name", "Workspace"));
     ws->desktop_mode         = ParseBool(Ini_Get(&ini, "workspace", "desktop_mode"), false);
     ws->restore_playback     = ParseBool(Ini_Get(&ini, "workspace", "restore_playback"), false);
+    // loop_cache=auto|off|<GB>; anything else is auto.
+    const char *loop_cache   = Ini_GetOr(&ini, "workspace", "loop_cache", "auto");
+    int loop_cache_gb        = 0;
+    if (strcmp(loop_cache, "off") == 0)                                     ws->loop_cache_gb = 0;
+    else if (Util_ParseInt(loop_cache, &loop_cache_gb) && loop_cache_gb > 0) ws->loop_cache_gb = loop_cache_gb;
+    else                                                                    ws->loop_cache_gb = WS_LOOP_CACHE_AUTO;
     ws->minimal              = ParseBool(Ini_Get(&ini, "workspace", "minimal"), false);
     ws->normal_window.x      = GetFloatOr(&ini, "workspace", "normal_x", 0);
     ws->normal_window.y      = GetFloatOr(&ini, "workspace", "normal_y", 0);
@@ -458,6 +465,11 @@ bool Workspace_Save(const Workspace *ws, const char *dir)
     Ini_Set(&ini, "workspace", "name", ws->name);
     SetBool(&ini, "workspace", "desktop_mode", ws->desktop_mode);
     SetBool(&ini, "workspace", "restore_playback", ws->restore_playback);
+    char loop_cache[16];
+    if (ws->loop_cache_gb == WS_LOOP_CACHE_AUTO) Util_CopyString(loop_cache, sizeof(loop_cache), "auto");
+    else if (ws->loop_cache_gb <= 0)             Util_CopyString(loop_cache, sizeof(loop_cache), "off");
+    else                                         snprintf(loop_cache, sizeof(loop_cache), "%d", ws->loop_cache_gb);
+    Ini_Set(&ini, "workspace", "loop_cache", loop_cache);
     SetBool(&ini, "workspace", "minimal", ws->minimal);
     SetFloat(&ini, "workspace", "normal_x", ws->normal_window.x);
     SetFloat(&ini, "workspace", "normal_y", ws->normal_window.y);

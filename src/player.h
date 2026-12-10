@@ -13,6 +13,7 @@
 // Nothing here blocks the GUI thread; seeking restarts the decoders at the new time.
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "ffmpeg.h"
 
@@ -62,6 +63,22 @@ void        Player_SetMixGain(Player *player, float gain);
 // for an invalid range. Disabling keeps the range stored.
 bool        Player_SetLoop(Player *player, int64_t a_ms, int64_t b_ms, bool enabled);
 bool        Player_LoopEnabled(Player *player);
+
+// Loop cache: with A/B repeat, the first whole pass over A..B keeps its frames and audio in
+// memory, and later passes (or a seek inside A..B) are served from there without ffmpeg or the
+// disk. All players share one limit in bytes (0 = off); a range that does not fit is decoded on
+// every pass as before. The cache is dropped when A/B, the speed or the source change.
+typedef enum {
+    EPlayer_Cache_None,         // No repeat, or the cache is off
+    EPlayer_Cache_TooBig,       // Repeat on, but the range does not fit in the limit left
+    EPlayer_Cache_Filling,      // Storing the first pass
+    EPlayer_Cache_Ready         // Every pass comes from memory
+} EPlayer_Cache;
+
+void        Player_SetCacheLimit(size_t bytes);
+size_t      Player_CacheLimit(void);
+size_t      Player_CacheUsed(void);             // Reserved by every player
+EPlayer_Cache Player_CacheState(Player *player);
 
 // Call once per GUI frame. Returns true when a new frame is ready in Player_Frame().
 bool        Player_Update(Player *player);

@@ -1772,8 +1772,78 @@ static void PlayerWin_FollowSize(Editor_Win *win)
     PlayerWin_Apply(win, Player_Position(win->player), Player_IsPlaying(win->player));
 }
 
+// > LOOP CACHE
+// The A/B loop cache of every player shares one limit (workspace `loop_cache`). Auto: a quarter
+// of the RAM, and at most a third of what is available now (counting what the cache already holds,
+// since it is part of what is in use).
+static size_t MeminfoBytes(const char *text, const char *key)
+{
+    const char *at = strstr(text, key);
+    if (at == NULL) return 0;
+    unsigned long long kb = 0;
+    if (sscanf(at + strlen(key), " %llu", &kb) != 1) return 0;
+    return (size_t)kb * 1024;
+}
+
+static size_t LoopCacheAuto(void)
+{
+    char *text = Util_ReadFile("/proc/meminfo", NULL);
+    if (text == NULL) return (size_t)2 << 30;
+    size_t total     = MeminfoBytes(text, "MemTotal:");
+    size_t available = MeminfoBytes(text, "MemAvailable:");
+    free(text);
+    size_t quarter = total / 4;
+    size_t third   = (available + Player_CacheUsed()) / 3;
+    return quarter < third ? quarter : third;
+}
+
+static size_t LoopCacheLimit(void)
+{
+    if (ED.ws.loop_cache_gb == WS_LOOP_CACHE_AUTO) return LoopCacheAuto();
+    return ED.ws.loop_cache_gb > 0 ? (size_t)ED.ws.loop_cache_gb << 30 : 0;
+}
+
+static double LOOP_CACHE_CHECKED = -100;
+
+// Every 2 s (Auto follows the free memory), or right away after the setting changed: then the
+// players whose loop did not fit, or that hold a cache, start their range again with the new limit.
+static void UpdateLoopCache(bool changed)
+{
+    double now = GetTime();
+    if (!changed && now - LOOP_CACHE_CHECKED < 2.0) return;
+    LOOP_CACHE_CHECKED = now;
+    Player_SetCacheLimit(LoopCacheLimit());
+    if (!changed) return;
+    for (int i = 0; i < GUI_MAX_OPEN_WINS; i++) {
+        Editor_Win *win = &ED.wins[i];
+        if (!win->used || win->player == NULL || !Player_HasSource(win->player)) continue;
+        EPlayer_Cache state = Player_CacheState(win->player);
+        if (state != EPlayer_Cache_None) Player_Seek(win->player, Player_Position(win->player));
+    }
+}
+
+static const char *GigabytesText(size_t bytes)
+{
+    return TextFormat("%.1f GB", (double)bytes / (double)(1u << 30));
+}
+
+// Auto -> Off -> 1 -> 2 -> 4 -> 8 -> 16 -> 32 GB -> Auto
+static void CycleLoopCache(void)
+{
+    int gb = ED.ws.loop_cache_gb;
+    if (gb == WS_LOOP_CACHE_AUTO) gb = 0;
+    else if (gb == 0)             gb = 1;
+    else if (gb >= 32)            gb = WS_LOOP_CACHE_AUTO;
+    else                          gb *= 2;
+    ED.ws.loop_cache_gb = gb;
+    MarkWorkspaceDirty();
+    UpdateLoopCache(true);
+}
+// < LOOP CACHE
+
 static void UpdatePlayers(void)
 {
+    UpdateLoopCache(false);
     int audible = 0;
     for (int i = 0; i < GUI_MAX_OPEN_WINS; i++) {
         Editor_Win *win = &ED.wins[i];
@@ -3288,9 +3358,13 @@ static void PlayerWin_Info(Editor_Win *win, Ws_Player *p, Rectangle info)
     }
     const char *left = TextFormat("A %s  B %s%s", a, b, p->repeat ? "  REPEAT" : "");
     // Beside the volume: how the picture is decoded (HI-Q / LOW-Q) and drawn (FSR when on).
-    const char *right = TextFormat("%s  %s / %s  %.2gx  vol %d%%%s  %s%s", frame, now, total, Player_Speed(win->player),
+    // ...and whether the A/B loop plays from memory (see LOOP CACHE).
+    EPlayer_Cache cache = Player_CacheState(win->player);
+    const char *cached  = cache == EPlayer_Cache_Ready ? "  CACHED" : cache == EPlayer_Cache_Filling ? "  CACHING" :
+                          cache == EPlayer_Cache_TooBig ? "  NOT CACHED" : "";
+    const char *right = TextFormat("%s  %s / %s  %.2gx  vol %d%%%s  %s%s%s", frame, now, total, Player_Speed(win->player),
                                    (int)lroundf(p->volume * 100), p->muted ? " MUTED" : "",
-                                   p->low_quality ? "LOW-Q" : "HI-Q", p->fsr ? "  FSR ON" : "");
+                                   p->low_quality ? "LOW-Q" : "HI-Q", p->fsr ? "  FSR ON" : "", cached);
     Label(left, (Vector2){ info.x + 4, info.y }, p->repeat ? GOLD : colors.tx_color_1, 0.7f);
     Label(right, (Vector2){ info.x + info.width - LabelWidth(right, 0.7f) - 6, info.y }, colors.tx_color_0, 0.7f);
 }
@@ -4354,6 +4428,17 @@ static void WorkspaceTab_General(void)
         ED.ws.restore_playback = !ED.ws.restore_playback;
         MarkWorkspaceDirty();
     }
+    BeginScissorModeRect(area);
+
+    // A/B loops kept in memory: Auto, Off or a fixed limit for all players.
+    Rectangle cache_line = TakeTop(&area, row);
+    size_t limit = Player_CacheLimit(), used = Player_CacheUsed();
+    const char *setting = ED.ws.loop_cache_gb == WS_LOOP_CACHE_AUTO ? TextFormat("Auto (%s)", GigabytesText(limit)) :
+                          ED.ws.loop_cache_gb == 0 ? "Off" : TextFormat("%d GB", ED.ws.loop_cache_gb);
+    char used_text[32];
+    Util_CopyString(used_text, sizeof(used_text), GigabytesText(used));
+    if (GUI_Button(GUI_MakeBoxColor(cache_line, ED.ws.loop_cache_gb == 0 ? EGUI_ThemeColor_Gray : EGUI_ThemeColor_Green),
+                   TextFormat("A/B loop cache: %s, in use %s", setting, used_text), NULL)) CycleLoopCache();
     BeginScissorModeRect(area);
 
     Rectangle desktop = TakeTop(&area, row);

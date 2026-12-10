@@ -71,10 +71,13 @@ typedef struct {
     Ws_Timeline timeline;
 } Ws_Window;
 
+#define WS_LOOP_CACHE_AUTO  (-1)
+
 typedef struct {
     char            name[NAME_LEN];
     bool            desktop_mode;
     bool            restore_playback;   // Resume players that were playing when saved
+    int             loop_cache_gb;      // Loop cache limit for all players: WS_LOOP_CACHE_AUTO, 0 = off, or GB
     bool            minimal;            // Minimal audio player instead of the editor windows
     View_Rect       normal_window;      // Desktop geometry of the normal window (0 size: default)
     char            preset[ID_LEN];     // Preset last loaded or saved ("" = none): Save overwrites it

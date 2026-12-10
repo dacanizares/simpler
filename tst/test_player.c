@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include "player.h"
 #include "util.h"
 
@@ -61,6 +62,30 @@ static int OpenFileCount(void)
     if (dir == NULL) return -1;
     int count = 0;
     while (readdir(dir) != NULL) count++;
+    closedir(dir);
+    return count;
+}
+
+// Child processes of this test (running ffmpeg decoders).
+static int ChildCount(void)
+{
+    DIR *dir = opendir("/proc");
+    if (dir == NULL) return -1;
+    int count = 0;
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL) {
+        if (entry->d_name[0] < '0' || entry->d_name[0] > '9') continue;
+        char path[300], text[512];
+        snprintf(path, sizeof(path), "/proc/%s/stat", entry->d_name);
+        FILE *file = fopen(path, "r");
+        if (file == NULL) continue;
+        size_t got = fread(text, 1, sizeof(text) - 1, file);
+        fclose(file);
+        text[got] = '\0';
+        const char *close = strrchr(text, ')');        // comm may contain spaces
+        int ppid = 0;
+        if (close != NULL && sscanf(close + 1, " %*c %d", &ppid) == 1 && ppid == (int)getpid()) count++;
+    }
     closedir(dir);
     return count;
 }
@@ -278,6 +303,51 @@ int main(int argc, char **argv)
     PullStats looped = PullAudio(audio, 1200, 0, 0, 40, 1);
     CHECK(Player_Position(audio) >= 200 && Player_Position(audio) < 700 && looped.peak > 1000, "audio-only repeat stays in [200, 700) (at %lld ms)", (long long)Player_Position(audio));
     Player_Destroy(audio);
+
+    // > LOOP CACHE
+    // [800, 1400) crosses red -> blue (frames 800..960 red, 1000..1360 blue). The first pass is
+    // stored; later passes come from memory without ffmpeg, in sync with the audio clock.
+    Ffmpeg_Segment with_audio[3] = { segments[0], segments[1], segments[2] };
+    with_audio[0].has_audio = with_audio[2].has_audio = true;
+    Player *cached = Player_Create();
+    Player_SetSource(cached, with_audio, 3, manual);
+    Player_SetCacheLimit(0);
+    CHECK(Player_SetLoop(cached, 800, 1400, true) && Player_CacheState(cached) == EPlayer_Cache_None, "cache off: no loop cache");
+    Player_SetCacheLimit(4 * 64 * 36 * 4);
+    Player_Seek(cached, 800);
+    CHECK(Player_CacheState(cached) == EPlayer_Cache_TooBig && Player_CacheUsed() == 0, "a range larger than the limit is not cached");
+    Player_SetCacheLimit(256u << 20);
+    Player_Seek(cached, 800);
+    CHECK(Player_CacheState(cached) == EPlayer_Cache_Filling && Player_CacheUsed() >= 15 * 64 * 36 * 4,
+          "repeat reserves the range in the cache (%zu bytes)", Player_CacheUsed());
+    Player_Play(cached);
+    PullStats first = PullAudio(cached, 1300, 800, 600, 40, 1);
+    CHECK(Player_CacheState(cached) == EPlayer_Cache_Ready, "after the first pass the range is cached");
+    int children = 0;
+    PullStats later = { 0, 0, INT64_MAX, -1, 0, 0 };
+    for (int i = 0; i < 6; i++) {
+        PullStats part = PullAudio(cached, 300, 800, 600, 40, 1);
+        int now = ChildCount();
+        if (now > children) children = now;
+        later.wraps += part.wraps;
+        later.clock_mismatches += part.clock_mismatches;
+        if (part.min_time < later.min_time) later.min_time = part.min_time;
+        if (part.max_time > later.max_time) later.max_time = part.max_time;
+    }
+    CHECK(children == 0, "cached passes run no ffmpeg (%d decoder(s) seen)", children);
+    CHECK(first.clock_mismatches == 0 && later.clock_mismatches == 0, "cached passes stay in sync with the audio clock (%d + %d mismatches)",
+          first.clock_mismatches, later.clock_mismatches);
+    CHECK(later.min_time == 800 && later.max_time == 1360 && later.wraps >= 2, "cached passes cover [800, 1400) (saw %lld..%lld, %d wraps)",
+          (long long)later.min_time, (long long)later.max_time, later.wraps);
+    Player_Pause(cached);
+    Player_Seek(cached, 1200);
+    CHECK(WaitFrame(cached, &time_ms) && time_ms == 1200 && FrameColor(cached) == 'b', "seek inside the cached range: 1200 ms, blue (got %lld)", (long long)time_ms);
+    Player_Seek(cached, 880);
+    CHECK(WaitFrame(cached, &time_ms) && time_ms == 880 && FrameColor(cached) == 'r', "seek inside the cached range: 880 ms, red (got %lld)", (long long)time_ms);
+    CHECK(Player_SetLoop(cached, 800, 1200, true) && Player_CacheState(cached) == EPlayer_Cache_Filling, "a new A/B range starts a new cache");
+    Player_Destroy(cached);
+    CHECK(Player_CacheUsed() == 0, "destroying the player frees its cache (%zu bytes left)", Player_CacheUsed());
+    Player_SetCacheLimit(0);
 
     // > LIFETIME
     int files_before = OpenFileCount();

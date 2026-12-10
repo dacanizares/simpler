@@ -30,6 +30,27 @@ typedef struct {
     double  stream_start_ms;
 } Pass;
 
+// Frames and audio of one whole pass over A..B (see Player_SetCacheLimit). Filled by the decoder
+// threads (video and audio parts each by its own thread); set up and dropped by the main thread
+// only while they are stopped. `*_complete` is written under the player lock.
+typedef struct {
+    bool            active;             // Memory reserved for [a_ms, b_ms) at `speed`
+    int64_t         a_ms;
+    int64_t         b_ms;
+    double          speed;
+    size_t          reserved;           // Bytes counted in CACHE_USED
+
+    int             frame_count;        // Frames of one pass
+    unsigned char   *pixels;            // frame_count * frame_bytes
+    double          *times;             // Player time of each frame
+    bool            video_complete;
+
+    unsigned char   *audio;             // s16 stereo of one pass from A
+    size_t          audio_size;
+    size_t          audio_cap;
+    bool            audio_complete;
+} LoopCache;
+
 struct Player {
     // Source
     Ffmpeg_Segment  *segments;
@@ -96,6 +117,9 @@ struct Player {
     AudioStream     stream;
     bool            stream_ready;
     int             audio_slot;
+
+    bool            cache_wanted;       // Repeat is on for the running threads
+    LoopCache       cache;
 };
 
 // > AUDIO SLOTS
@@ -146,6 +170,51 @@ static void ReleaseAudioSlot(int slot)
     pthread_mutex_unlock(&AUDIO_SLOTS_LOCK);
 }
 // < AUDIO SLOTS
+
+// > LOOP CACHE BUDGET
+static pthread_mutex_t  CACHE_LOCK  = PTHREAD_MUTEX_INITIALIZER;
+static size_t           CACHE_LIMIT = 0;
+static size_t           CACHE_USED  = 0;
+
+static bool CacheReserve(size_t bytes)
+{
+    pthread_mutex_lock(&CACHE_LOCK);
+    bool fits = CACHE_USED + bytes <= CACHE_LIMIT;
+    if (fits) CACHE_USED += bytes;
+    pthread_mutex_unlock(&CACHE_LOCK);
+    return fits;
+}
+
+static void CacheRelease(size_t bytes)
+{
+    pthread_mutex_lock(&CACHE_LOCK);
+    CACHE_USED = CACHE_USED > bytes ? CACHE_USED - bytes : 0;
+    pthread_mutex_unlock(&CACHE_LOCK);
+}
+
+void Player_SetCacheLimit(size_t bytes)
+{
+    pthread_mutex_lock(&CACHE_LOCK);
+    CACHE_LIMIT = bytes;
+    pthread_mutex_unlock(&CACHE_LOCK);
+}
+
+size_t Player_CacheLimit(void)
+{
+    pthread_mutex_lock(&CACHE_LOCK);
+    size_t limit = CACHE_LIMIT;
+    pthread_mutex_unlock(&CACHE_LOCK);
+    return limit;
+}
+
+size_t Player_CacheUsed(void)
+{
+    pthread_mutex_lock(&CACHE_LOCK);
+    size_t used = CACHE_USED;
+    pthread_mutex_unlock(&CACHE_LOCK);
+    return used;
+}
+// < LOOP CACHE BUDGET
 
 // > HELPERS
 static int SegmentAt(const Player *player, int64_t time_ms)
@@ -260,10 +329,44 @@ static void CommitVideoSlot(Player *player)
     pthread_mutex_unlock(&player->lock);
 }
 
-// Decodes one pass. Returns false when asked to stop.
+// A pass inside A..B served from the loop cache: from the first stored frame at or after the
+// pass start. Returns false when asked to stop.
+static bool ReplayVideoPass(Player *player, const Pass *pass)
+{
+    const LoopCache *cache = &player->cache;
+    double frame_ms = 1000.0 / player->config.fps;
+    int first = 0;
+    while (first < cache->frame_count && cache->times[first] < (double)pass->from_ms - frame_ms * 0.5) first++;
+    for (int k = first; k < cache->frame_count; k++) {
+        VideoSlot *slot = WaitForVideoSlot(player);
+        if (slot == NULL) return false;
+        memcpy(slot->pixels, cache->pixels + (size_t)k * player->frame_bytes, player->frame_bytes);
+        slot->time_ms   = cache->times[k];
+        slot->stream_ms = pass->stream_start_ms + (slot->time_ms - (double)pass->from_ms) / player->thread_speed;
+        if (slot->stream_ms < pass->stream_start_ms) slot->stream_ms = pass->stream_start_ms;
+        CommitVideoSlot(player);
+    }
+    return true;
+}
+
+static bool CacheVideoReady(Player *player)
+{
+    pthread_mutex_lock(&player->lock);
+    bool ready = player->cache.active && player->cache.video_complete;
+    pthread_mutex_unlock(&player->lock);
+    return ready;
+}
+
+// Decodes one pass (or replays it from the loop cache). A whole pass from A, with the cache
+// reserved, stores every frame it decodes. Returns false when asked to stop.
 static bool DecodeVideoPass(Player *player, const Pass *pass)
 {
     double frame_ms = 1000.0 / player->config.fps;
+    LoopCache *cache = &player->cache;
+    bool inside = cache->active && pass->from_ms >= cache->a_ms && pass->to_ms == cache->b_ms;
+    if (inside && CacheVideoReady(player)) return ReplayVideoPass(player, pass);
+    bool record = inside && pass->from_ms == cache->a_ms;
+    int stored = 0;
     for (int index = SegmentAt(player, pass->from_ms); index < player->segment_count; index++) {
         int64_t from = 0, to = 0;
         if (player->segment_starts[index] >= pass->to_ms) break;
@@ -283,10 +386,19 @@ static bool DecodeVideoPass(Player *player, const Pass *pass)
             if (!decoding) FillBlack(slot->pixels, player->frame_bytes);
             slot->time_ms   = (double)from + n * frame_ms;
             slot->stream_ms = pass->stream_start_ms + (slot->time_ms - (double)pass->from_ms) / player->thread_speed;
+            if (record && stored < cache->frame_count) {
+                memcpy(cache->pixels + (size_t)stored * player->frame_bytes, slot->pixels, player->frame_bytes);
+                cache->times[stored++] = slot->time_ms;
+            }
             CommitVideoSlot(player);
         }
         if (process.pid > 0) ForgetProcess(player, &player->video_pid, &process);
         if (stopped || ShouldStop(player)) return false;
+    }
+    if (record && stored == cache->frame_count) {
+        pthread_mutex_lock(&player->lock);
+        cache->video_complete = true;
+        pthread_mutex_unlock(&player->lock);
     }
     return true;
 }
@@ -365,12 +477,47 @@ static bool PushAudio(Player *player, const unsigned char *bytes, size_t size)
     return true;
 }
 
+static bool CacheAudioReady(Player *player)
+{
+    pthread_mutex_lock(&player->lock);
+    bool ready = player->cache.active && player->cache.audio_complete;
+    pthread_mutex_unlock(&player->lock);
+    return ready;
+}
+
+// A pass inside A..B from the loop cache: the samples from the pass start, exactly as many as
+// the pass needs in stream time (silence past what was stored).
+static bool ReplayAudioPass(Player *player, const Pass *pass, int64_t *produced_frames)
+{
+    const LoopCache *cache = &player->cache;
+    double end_stream_ms = pass->stream_start_ms + (double)(pass->to_ms - pass->from_ms) / player->thread_speed;
+    int64_t target       = llround(end_stream_ms * PLAYER_SAMPLE_RATE / 1000.0);
+    size_t total         = (size_t)((target - *produced_frames) * AUDIO_FRAME_BYTES);
+    *produced_frames     = target;
+    size_t offset = (size_t)llround((double)(pass->from_ms - cache->a_ms) / player->thread_speed * PLAYER_SAMPLE_RATE / 1000.0) * AUDIO_FRAME_BYTES;
+    size_t have   = offset < cache->audio_size ? cache->audio_size - offset : 0;
+    size_t take   = have < total ? have : total;
+    if (take > 0 && !PushAudio(player, cache->audio + offset, take)) return false;
+    unsigned char silence[AUDIO_CHUNK_FRAMES * AUDIO_FRAME_BYTES] = { 0 };
+    for (size_t left = total - take; left > 0; ) {
+        size_t chunk = left < sizeof(silence) ? left : sizeof(silence);
+        if (!PushAudio(player, silence, chunk)) return false;
+        left -= chunk;
+    }
+    return true;
+}
+
 // Every piece produces exactly the samples that bring the total to its end in stream time
 // (computed from the cumulative position, never from per-piece rounding), so audio cannot drift
 // from video, however many segments or loop passes are played.
 static bool DecodeAudioPass(Player *player, const Pass *pass, int64_t *produced_frames)
 {
     unsigned char chunk[AUDIO_CHUNK_FRAMES * AUDIO_FRAME_BYTES];
+    LoopCache *cache = &player->cache;
+    bool inside = cache->active && pass->from_ms >= cache->a_ms && pass->to_ms == cache->b_ms;
+    if (inside && CacheAudioReady(player)) return ReplayAudioPass(player, pass, produced_frames);
+    bool record = inside && pass->from_ms == cache->a_ms;
+    if (record) cache->audio_size = 0;
     for (int index = SegmentAt(player, pass->from_ms); index < player->segment_count; index++) {
         int64_t from = 0, to = 0;
         if (player->segment_starts[index] >= pass->to_ms) break;
@@ -399,11 +546,22 @@ static bool DecodeAudioPass(Player *player, const Pass *pass, int64_t *produced_
                 got -= got % AUDIO_FRAME_BYTES;
             }
             if (got == 0) { memset(chunk, 0, want); got = want; }
+            if (record) {
+                size_t room = cache->audio_cap - cache->audio_size;
+                size_t keep = got < room ? got : room;
+                memcpy(cache->audio + cache->audio_size, chunk, keep);
+                cache->audio_size += keep;
+            }
             stopped = !PushAudio(player, chunk, got);
             total_bytes -= (int64_t)got;
         }
         if (process.pid > 0) ForgetProcess(player, &player->audio_pid, &process);
         if (stopped) return false;
+    }
+    if (record) {
+        pthread_mutex_lock(&player->lock);
+        cache->audio_complete = true;
+        pthread_mutex_unlock(&player->lock);
     }
     return true;
 }
@@ -481,6 +639,70 @@ static bool LoopValid(const Player *player, int64_t a_ms, int64_t b_ms)
     return a_ms >= 0 && b_ms <= player->duration_ms && (double)(b_ms - a_ms) >= frame_ms;
 }
 
+// Frames a whole pass over [a_ms, b_ms) produces (as DecodeVideoPass counts them).
+static int PassFrameCount(const Player *player, int64_t a_ms, int64_t b_ms)
+{
+    double frame_ms = 1000.0 / player->config.fps;
+    Pass pass = { a_ms, b_ms, 0 };
+    int count = 0;
+    for (int index = SegmentAt(player, a_ms); index < player->segment_count; index++) {
+        int64_t from = 0, to = 0;
+        if (player->segment_starts[index] >= b_ms) break;
+        if (PassPiece(player, &pass, index, &from, &to)) count += (int)ceil((double)(to - from) / frame_ms - 1e-6);
+    }
+    return count;
+}
+
+static void DropCache(Player *player)
+{
+    LoopCache *cache = &player->cache;
+    if (cache->reserved > 0) CacheRelease(cache->reserved);
+    free(cache->pixels);
+    free(cache->times);
+    free(cache->audio);
+    memset(cache, 0, sizeof(*cache));
+}
+
+// Threads stopped: keeps the cache of the same range and speed, otherwise drops it and, with
+// repeat on, reserves one for the new range when it fits in what the limit leaves.
+static void PrepareCache(Player *player)
+{
+    LoopCache *cache = &player->cache;
+    bool same = cache->active && cache->a_ms == player->thread_a_ms && cache->b_ms == player->thread_b_ms &&
+                fabs(cache->speed - player->thread_speed) < 1e-9;
+    if (same && Player_CacheUsed() <= Player_CacheLimit()) return;
+    DropCache(player);
+    if (!player->cache_wanted || Player_CacheLimit() == 0) return;
+
+    int frames = PassFrameCount(player, player->thread_a_ms, player->thread_b_ms);
+    double pass_ms = (double)(player->thread_b_ms - player->thread_a_ms) / player->thread_speed;
+    size_t audio = player->decode_audio ? ((size_t)(pass_ms * PLAYER_SAMPLE_RATE / 1000.0) + PLAYER_SAMPLE_RATE / 10) * AUDIO_FRAME_BYTES : 0;
+    size_t bytes = (size_t)frames * (player->frame_bytes + sizeof(double)) + audio;
+    if (frames <= 0 || !CacheReserve(bytes)) return;
+    cache->pixels = malloc((size_t)frames * player->frame_bytes);       // Pages are touched only when stored
+    cache->times  = malloc((size_t)frames * sizeof(double));
+    cache->audio  = audio > 0 ? malloc(audio) : NULL;
+    cache->reserved = bytes;
+    if (cache->pixels == NULL || cache->times == NULL || (audio > 0 && cache->audio == NULL)) { DropCache(player); return; }
+    cache->active      = true;
+    cache->a_ms        = player->thread_a_ms;
+    cache->b_ms        = player->thread_b_ms;
+    cache->speed       = player->thread_speed;
+    cache->frame_count = frames;
+    cache->audio_cap   = audio;
+    cache->audio_complete = audio == 0;
+}
+
+EPlayer_Cache Player_CacheState(Player *player)
+{
+    pthread_mutex_lock(&player->lock);
+    EPlayer_Cache state = EPlayer_Cache_None;
+    if (player->cache.active)               state = player->cache.video_complete && player->cache.audio_complete ? EPlayer_Cache_Ready : EPlayer_Cache_Filling;
+    else if (player->cache_wanted && Player_CacheLimit() > 0) state = EPlayer_Cache_TooBig;
+    pthread_mutex_unlock(&player->lock);
+    return state;
+}
+
 static void StartThreads(Player *player, int64_t from_ms)
 {
     player->thread_start_ms = from_ms;
@@ -488,6 +710,8 @@ static void StartThreads(Player *player, int64_t from_ms)
     player->thread_loop     = player->loop_enabled && LoopValid(player, player->loop_a_ms, player->loop_b_ms);
     player->thread_a_ms     = player->loop_a_ms;
     player->thread_b_ms     = player->loop_b_ms;
+    player->cache_wanted    = player->thread_loop;
+    PrepareCache(player);
     player->video_head      = 0;
     player->video_count     = 0;
     player->video_done      = false;
@@ -549,6 +773,8 @@ void Player_Clear(Player *player)
     player->duration_ms     = 0;
     player->position_ms     = 0;
     player->decode_audio    = false;
+    player->cache_wanted    = false;
+    DropCache(player);
     FreeFrames(player);
 }
 

@@ -41,8 +41,8 @@ The title-bar button (**Advanced** / **Minimal**) or `Tab` switches between (sav
 
 - **Minimal** (new players): picture and one bar with play/pause, position bar, time, and A,
   B (with their nudges), New block. For watching and cutting blocks.
-- **Advanced**: adds the info line (A/B, exact frame number, time, speed, volume, `HI-Q` or `LOW-Q`, and
-  `FSR ON` when on), and under the picture the
+- **Advanced**: adds the info line (A/B, exact frame number, time, speed, volume, `HI-Q` or `LOW-Q`,
+  `FSR ON` when on, and the loop cache: `CACHING`, `CACHED` or `NOT CACHED`), and under the picture the
   transport beside two tabs, **Playback** and **Block** (the tab shown is kept per player):
 
 | Transport (beside the tabs) | |
@@ -157,6 +157,14 @@ Workspace panel shows the current factor.
   HiDPI pixels), never above the source, at most 2560×1440; each player on its own, with no
   shared limit (a 720p source costs about a third of a CPU core to decode). After a resize the
   player decodes again at the new size once it has changed by 15 % for half a second.
+- **A/B loop cache**: with repeat on, the first pass over A..B is kept in memory (frames at the
+  decoded size and the audio); later passes and seeks inside A..B play from memory, without
+  ffmpeg or the disk. All players share one limit, set in Workspace panel > General (**A/B loop
+  cache**: Auto, Off, 1–32 GB; saved as `loop_cache`). **Auto** is a quarter of the RAM and at
+  most a third of the memory available, checked every 2 s. A loop that does not fit in what is
+  left shows `NOT CACHED` and is decoded every pass. Memory per second of loop at 25 fps:
+  ~92 MB at 1280×720, ~52 MB at 960×540, ~23 MB at 640×360. A/B, speed, HQ/LQ or a resize start
+  a new cache.
 - **LQ** decodes at most at 960×540, or 640×360 when more than 4 players are open.
 - ffmpeg scales with Lanczos. HQ, LQ and FSR change only the preview: never media or exports.
 - **FSR On** draws the picture with AMD FidelityFX FSR 1 (`src/fsr.h`, MIT): when the picture
