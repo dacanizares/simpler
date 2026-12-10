@@ -250,9 +250,11 @@ sessions (`.aup3`, float32 copies of every edit: 540 MB for a 12 min session) as
       monitor and saved in the workspace; Broky's minimize is kept (not saved: windows open
       shown) and the Windows menu marks a minimized window and brings it back.
       GUI checks: Broky's Maximize, Maximize again, minimize and back.
-- [x] One font: Broky's default Unifont everywhere, windows and editor (was the raylib font in
-      Broky's windows and menus, ShareTech at 9 sizes in the editor). Unifont is a 16 px bitmap
-      font, sharp only at whole scales: `Label` / `LabelWidth` take no size, every text is 16 px.
+- [x] One font: ShareTech everywhere, the editor and Broky's windows, title bars and menus (they
+      drew with the raylib font). Unifont was tried (b5a14fc) and dropped: 16 px is too small to
+      read on these screens. `Label` / `LabelWidth` take one of two sizes, `TEXT_NORMAL` (0.8)
+      or `TEXT_SMALL` (0.65), instead of 9 (Broky's controls draw at 1.0); only the
+      audio-only banner of a player sizes itself to the window.
 - [ ] Next (not started): theme colours instead of raylib colours (GOLD, SKYBLUE, RED... about
       90 uses), and Broky's grid instead of the hand-made Take*/Inset layout (about 135 uses).
 - [x] Window z-order through Broky's lifecycle API (`GUI_SetWindowZ`, `GUI_RestoreWindow`,
