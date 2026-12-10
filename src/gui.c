@@ -654,7 +654,8 @@ static Rectangle Inset(Rectangle shape, float amount)
 // Panels lay out on Broky's grid (lib/broky/src/_grid.h), top to bottom. GridRow: the next row,
 // as wide as the grid. GridCols: the next row split in `columns` equal cells, taken with
 // GUI_GridNextX() (one) or GUI_GridNextXn(k) (k together: unequal parts are whole cells).
-// GridRest: the room left, keeping `keep` at the bottom. There is one grid: GridBegin lays out a
+// GridRest: the room left, keeping `keep` at the bottom. A height of 0 is the whole room left
+// (Broky's rule): never pass a computed height that can be 0. There is one grid: GridBegin lays out a
 // part (a list item) on its own grid and GridEnd gives the caller's grid back.
 static Rectangle GridRow(float height)
 {
@@ -3310,10 +3311,9 @@ static void ListHint(Rectangle area, const char *first, const char *second)
     Label(second, (Vector2){ area.x + 8 * Scale(), area.y + 6 * Scale() + RowHeight() * 0.7f }, colors.tx_color_1, TEXT_NORMAL);
 }
 
-static void DrawListHeader(Rectangle *area, const char *title)
+static void DrawListHeader(Rectangle header, const char *title)
 {
     GUI_ThemeColors colors = Colors();
-    Rectangle header = TakeTop(area, RowHeight() * 0.8f);
     DrawRectangleRec(header, colors.bg_color_3);
     Label(title, (Vector2){ header.x + 4 * Scale(), header.y }, colors.tx_color_0, TEXT_NORMAL);
 }
@@ -3335,10 +3335,11 @@ static void DrawAlbumFilter(Rectangle row)
 {
     if (ED.library_album[0] && Album_Find(&ED.project, ED.library_album) == NULL) ED.library_album[0] = '\0';
     int buttons = ED.project.album_count + 1;
-    float width = FloatMax(row.width / (float)buttons, 110 * Scale());
     BeginScissorModeRect(row);
+    GUI_DrawState saved = GridBegin(row);
+    GUI_GridForXY(FloatMax(row.width / (float)buttons, 110 * Scale()), row.height, 0);
     for (int i = 0; i < buttons; i++) {
-        Rectangle cell = { row.x + width * (float)i, row.y, width, row.height };
+        Rectangle cell = GUI_GridNextX();
         const char *id = i == 0 ? "" : ED.project.albums[i - 1].id;
         const char *label = i == 0 ? "All media" : ED.project.albums[i - 1].name;
         bool current = strcmp(ED.library_album, id) == 0;
@@ -3347,6 +3348,7 @@ static void DrawAlbumFilter(Rectangle row)
             ED.media_scroll = 0;
         }
     }
+    GridEnd(saved);
     EndScissorMode();
 }
 
@@ -3354,53 +3356,76 @@ static void DrawAlbumFilter(Rectangle row)
 // one-pixel margin inside its cell so neighbours never touch.
 static void DrawMediaButtons(Rectangle row)
 {
-    float width = row.width / 3.0f;
-    Rectangle import  = { row.x,             row.y, width, row.height };
-    Rectangle folder  = { row.x + width,     row.y, width, row.height };
-    Rectangle missing = { row.x + width * 2, row.y, width, row.height };
-    if (GUI_Button(GUI_MakeBox(Inset(import, 1)),  "Import media",  NULL)) ED.action = EAction_Import;
-    if (GUI_Button(GUI_MakeBox(Inset(folder, 1)),  "Import folder", NULL)) ED.action = EAction_ScanProject;
-    if (GUI_Button(GUI_MakeBox(Inset(missing, 1)), "Find missing",  NULL)) ED.action = EAction_FindMissing;
+    GUI_DrawState saved = GridBegin(row);
+        GridCols(3, row.height);
+        if (GUI_Button(GUI_MakeBox(Inset(GUI_GridNextX(), 1)), "Import media",  NULL)) ED.action = EAction_Import;
+        if (GUI_Button(GUI_MakeBox(Inset(GUI_GridNextX(), 1)), "Import folder", NULL)) ED.action = EAction_ScanProject;
+        if (GUI_Button(GUI_MakeBox(Inset(GUI_GridNextX(), 1)), "Find missing",  NULL)) ED.action = EAction_FindMissing;
+    GridEnd(saved);
+}
+
+// A list scrolls on its own grid: GUI_GridNextY() gives the next item, moved by `scroll`.
+static GUI_DrawState ListBegin(Rectangle list, float scroll, float item_h)
+{
+    GUI_DrawState saved = GridBegin(list);
+    GUI_CTX.temp->grid.current_scroll = -scroll;
+    GUI_GridForXY(0, item_h, 0);
+    return saved;
+}
+
+// The Play buttons of a list item, at its right, `height` tall and centred: two cells of about
+// 150 px (half the item when it is narrow). A click elsewhere on the item only selects it.
+static Rectangle ItemPlayCell(Rectangle item, float height)
+{
+    int columns = (int)FloatMax(4, item.width / (150 * Scale()));
+    GUI_DrawState saved = GridBegin(item);
+        GridCols(columns, item.height);
+        GUI_GridNextXn(columns - 2);
+        Rectangle play = GUI_GridNextXn(2);
+        GUI_GridReset(play);
+        if (play.height > height) GridRow((play.height - height) / 2);    // GridRow(0) takes it all
+        play = GridRow(height);
+    GridEnd(saved);
+    return play;
 }
 
 // Header, then the buttons, then the album filter, then the scrolling list.
 static void DrawMediaList(Rectangle area)
 {
-    Rectangle full    = area;
-    TakeTop(&area, RowHeight() * 0.8f);
-    Rectangle buttons = TakeTop(&area, RowHeight());
+    GUI_GridReset(area);
+    Rectangle header  = GridRow(RowHeight() * 0.8f);
+    Rectangle buttons = GridRow(RowHeight());
     // Imports from the editor (Import media, dropped files, Audacity sessions) copy or reference.
     bool copy = ED.ws.import_copy;
-    GUI_Check(GUI_MakeBox(Inset(TakeTop(&area, RowHeight()), 1)), &ED.ws.import_copy,
+    GUI_Check(GUI_MakeBox(Inset(GridRow(RowHeight()), 1)), &ED.ws.import_copy,
               "Copy into project: ON (files go to media/)", "Copy into project: OFF (referenced in place)");
     if (copy != ED.ws.import_copy) MarkWorkspaceDirty();
-    if (ED.project.album_count > 0) DrawAlbumFilter(TakeTop(&area, RowHeight()));
+    if (ED.project.album_count > 0) DrawAlbumFilter(GridRow(RowHeight()));
+    Rectangle list = GridRest(0);
     Album *album = ED.library_album[0] ? Album_Find(&ED.project, ED.library_album) : NULL;
     int shown = album != NULL ? album->item_count : ED.project.media_count;
 
     float item_h = RowHeight() * 1.6f;
-    ListScroll(area, &ED.media_scroll, item_h * (float)shown);
+    ListScroll(list, &ED.media_scroll, item_h * (float)shown);
     GUI_ThemeColors colors = Colors();
+    area = list;
     BeginScissorModeRect(area);
+    GUI_DrawState saved = ListBegin(list, ED.media_scroll, item_h);
     for (int i = 0; i < shown; i++) {
+        Rectangle item = GUI_GridNextY();
+        item.height -= 2;
         // An album can hold blocks too: they show as a piece of their media.
         const char *block_id = album != NULL ? Album_ItemBlock(album->items[i]) : NULL;
         Block *block = block_id != NULL ? Block_Find(&ED.project, block_id) : NULL;
         if (block_id != NULL && block == NULL) continue;
         Media *media = block != NULL ? Media_Find(&ED.project, block->media_id) : album != NULL ? Media_Find(&ED.project, album->items[i]) : &ED.project.media[i];
         if (media == NULL) continue;
-        Rectangle item = { area.x, area.y + item_h * (float)i - ED.media_scroll, area.width, item_h - 2 };
         if (item.y + item.height < area.y || item.y > area.y + area.height) continue;
         bool selected = block != NULL ? ED.inspector == EInspector_Block && strcmp(block->id, ED.selected_block) == 0
                                       : strcmp(media->id, ED.selected_media) == 0;
         GUI_Box box = GUI_MakeBoxColor(item, selected ? EGUI_ThemeColor_Green : (media->missing ? EGUI_ThemeColor_Red : EGUI_ThemeColor_Gray));
         float thumb_w = item_h * 16.0f / 9.0f;
-        // Play buttons on the right, side by side and centred; a click elsewhere only selects the row.
-        Rectangle row_rest = item;
-        Rectangle play = TakeRight(&row_rest, FloatMin(300 * Scale(), item.width * 0.45f));
-        float play_h = RowHeight() * 0.9f;
-        play.y += (play.height - play_h) / 2;
-        play.height = play_h;
+        Rectangle play = ItemPlayCell(item, RowHeight() * 0.9f);
         bool inside = CheckCollisionPointRec(GetMousePosition(), area);
         bool on_play = CheckCollisionPointRec(GetMousePosition(), play);
         if (GUI_Button(box, "", NULL) && inside && !on_play) {
@@ -3441,32 +3466,35 @@ static void DrawMediaList(Rectangle area)
     if (ED.project.media_count == 0) {
         ListHint(area, "Start here: import a video.", "Then Play Active / Play New opens it in a player.");
     }
+    GridEnd(saved);
     EndScissorMode();
 
     // Drawn after the list, on top of any overflow from a scrolled item.
-    DrawListHeader(&full, TextFormat("1 MEDIA - videos and audio (%d)", ED.project.media_count));
+    DrawListHeader(header, TextFormat("1 MEDIA - videos and audio (%d)", ED.project.media_count));
     DrawMediaButtons(buttons);
 }
 
 static void DrawBlockList(Rectangle area)
 {
-    Rectangle full    = area;
-    TakeTop(&area, RowHeight() * 0.8f);
-    Rectangle buttons = TakeBottom(&area, RowHeight());
+    GUI_GridReset(area);
+    Rectangle header  = GridRow(RowHeight() * 0.8f);
+    area              = GridRest(RowHeight());
+    Rectangle buttons = GridRow(RowHeight());
 
     float item_h = RowHeight() * 0.9f;
     ListScroll(area, &ED.block_scroll, item_h * (float)ED.project.block_count);
     GUI_ThemeColors colors = Colors();
     BeginScissorModeRect(area);
+    GUI_DrawState saved = ListBegin(area, ED.block_scroll, item_h);
     for (int i = 0; i < ED.project.block_count; i++) {
         Block *block = &ED.project.blocks[i];
-        Rectangle item = { area.x, area.y + item_h * (float)i - ED.block_scroll, area.width, item_h - 1 };
+        Rectangle item = GUI_GridNextY();
+        item.height -= 1;
         if (item.y + item.height < area.y || item.y > area.y + area.height) continue;
         bool selected = strcmp(block->id, ED.selected_block) == 0;
         GUI_Box box = GUI_MakeBoxColor(item, selected ? EGUI_ThemeColor_Green : EGUI_ThemeColor_Gray);
-        // Play buttons on the right; a click elsewhere selects the row and can start a drag.
-        Rectangle row_rest = item;
-        Rectangle play = TakeRight(&row_rest, FloatMin(300 * Scale(), item.width * 0.45f));
+        // A click outside the Play buttons selects the row and can start a drag.
+        Rectangle play = ItemPlayCell(item, item.height);
         bool inside = CheckCollisionPointRec(GetMousePosition(), area);
         bool on_play = CheckCollisionPointRec(GetMousePosition(), play);
         if (GUI_Button(box, "", NULL) && inside && !on_play) {
@@ -3502,11 +3530,12 @@ static void DrawBlockList(Rectangle area)
     if (ED.project.block_count == 0) {
         ListHint(area, "Open a video, mark A and B in the player,", "then press New block.");
     }
+    GridEnd(saved);
     EndScissorMode();
 
-    DrawListHeader(&full, TextFormat("2 BLOCKS - pieces A..B (%d)", ED.project.block_count));
+    DrawListHeader(header, TextFormat("2 BLOCKS - pieces A..B (%d)", ED.project.block_count));
     GUI_GridReset(buttons);
-    GUI_GridForXY(buttons.width / 2, buttons.height, 0);
+    GridCols(2, buttons.height);
     if (GUI_Button(GUI_MakeBoxColor(GUI_GridNextX(), EGUI_ThemeColor_Red), "New block A..B", NULL)) ED.action = EAction_AddBlock;
     if (GUI_Button(GUI_MakeBox(GUI_GridNextX()), "Add to compositor", NULL)) ED.action = EAction_AppendBlock;
 }
@@ -3515,9 +3544,11 @@ static void DrawLibrary(Rectangle area)
 {
     GUI_ThemeColors colors = Colors();
     DrawRectangleRec(area, colors.bg_color_1);
-    Rectangle media_area = TakeTop(&area, area.height * 0.5f);
+    GUI_GridReset(area);
+    Rectangle media_area = GridRow(area.height * 0.5f);
+    Rectangle block_area = GridRest(0);
     DrawMediaList(Inset(media_area, 2));
-    DrawBlockList(Inset(area, 2));
+    DrawBlockList(Inset(block_area, 2));
 }
 // < LIBRARY PANEL
 
