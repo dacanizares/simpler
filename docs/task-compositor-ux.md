@@ -70,6 +70,10 @@ toolbar button labels/tooltips (`Split clip (X)`, `Dup. clip (Ctrl+J)`).
       with the times). A click anywhere in the lanes — on a clip or on an empty part — never moves
       it; an empty part only clears the selection. Today `DrawTrackLanes` (empty lane) and
       `DrawTimeline` (empty part of the main track) seek on click: remove that too.
+- [ ] The ruler is easy to hit and clearly the place for it: taller than today's 18 px (about
+      26 px scaled), its own background, highlighted under the mouse, and the playhead's red
+      triangle sits in it. (The user marked exactly this strip — the one with `6:00`, `6:05` —
+      as the only place where the mouse moves the red playhead line.)
 - [ ] Besides the ruler, only explicit commands move it: playback, the player's keys, `Q`/`E`/`K`
       and their double-click equivalent. Document this in the README.
 - [ ] `K` (and double click on a clip) puts the playhead at the clip start; `Q`/`E` jump to the
