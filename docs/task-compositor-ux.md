@@ -66,8 +66,12 @@ toolbar button labels/tooltips (`Split clip (X)`, `Dup. clip (Ctrl+J)`).
 
 - [ ] Pressing, selecting, dragging or trimming a clip (main or track) **never** moves the
       playhead. Today `DrawTrackLanes` and `DrawTimeline` call `SeekTimeline` on press: remove that.
-- [ ] The playhead moves only by: clicking/dragging the **ruler**, clicking an **empty** part of a
-      lane, the player's transport and keys. Document this in the README.
+- [ ] With the mouse, the playhead moves **only** by clicking or dragging the **ruler** (the strip
+      with the times). A click anywhere in the lanes — on a clip or on an empty part — never moves
+      it; an empty part only clears the selection. Today `DrawTrackLanes` (empty lane) and
+      `DrawTimeline` (empty part of the main track) seek on click: remove that too.
+- [ ] Besides the ruler, only explicit commands move it: playback, the player's keys, `Q`/`E`/`K`
+      and their double-click equivalent. Document this in the README.
 - [ ] `K` (and double click on a clip) puts the playhead at the clip start; `Q`/`E` jump to the
       previous/next clip edge (see Keys).
 
