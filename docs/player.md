@@ -151,7 +151,7 @@ Workspace panel shows the current factor.
 
 ## Performance
 
-- At most 16 players: each has one of the 16 audio streams (`PLAYER_MAX_AUDIO`). Broky allows
+- At most 16 players: each has one of the 16 audio streams (`PLAYER_MAX_AUDIO`). imKairos allows
   256 windows.
 - **HQ** (default) decodes the picture at the size it takes on screen (zoom and crop included,
   HiDPI pixels), never above the source, at most 2560×1440; each player on its own, with no

@@ -37,7 +37,7 @@ bin/video: $(ENGINE_OBJ) $(APP_OBJ)
 bin/obj/%.o: src/%.c | bin/obj
 	$(CC) $(STD) $(CFLAGS) $(WARN) $(DEPS) $(RAYLIB_CFLAGS) -Isrc -c $< -o $@
 
-# Broky is a header-only "unity" library: it is compiled into gui.o only.
+# imKairos is a header-only "unity" library: it is compiled into gui.o only.
 bin/obj/gui.o: src/gui.c | bin/obj
 	$(CC) $(STD) $(CFLAGS) $(WARN) -Wno-unused-function -Wno-sign-compare -Wno-missing-field-initializers $(DEPS) \
 		$(RAYLIB_CFLAGS) -Isrc -I3rd/imKairos -c $< -o $@

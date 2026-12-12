@@ -5,7 +5,7 @@ a small engine that edits those files, a CLI and a GUI that call the engine, and
 
 ```text
           +---------+     +----------+
-          |  cli.c  |     |  gui.c   |  raylib + Broky (only file that includes Broky)
+          |  cli.c  |     |  gui.c   |  raylib + imKairos (only file that includes imKairos)
           +----+----+     +----+-----+
                |               |   \
                v               v    v
@@ -49,7 +49,7 @@ a small engine that edits those files, a CLI and a GUI that call the engine, and
 | `player.c` | Threaded playback of a segment list; independent instances (see [playback.md](playback.md)) |
 | `x11win.c` | X11 fullscreen over several monitors for desktop mode (Xlib apart from raylib headers) |
 | `cli.c` | Argument parsing and output for every engine operation |
-| `gui.c` | Broky windows (library, inspector, timeline, players, workspace panel), docking, desktop mode, dialogs |
+| `gui.c` | imKairos windows (library, inspector, timeline, players, workspace panel), docking, desktop mode, dialogs |
 | `fsr.h` | AMD FidelityFX FSR 1 (EASU, RCAS) as GLSL shaders for player pictures; included only by `gui.c` |
 | `main.c` | `video gui ...` opens the GUI, anything else is the CLI |
 
@@ -82,11 +82,11 @@ is tested without a display.
 - **Workspace apart from the project.** Window placement, players and layouts live in
   `workspace/` ([workspace.md](workspace.md)), never in media, block or timeline files, so
   arranging the screen never changes the video. The GUI keeps saved state in `Workspace` and
-  runtime state (Broky window, player, texture) in its own table, matched by window id.
-- **Broky usage.** Standard controls (buttons, inputs, menus/overlays, grid layout) are Broky's
+  runtime state (imKairos window, player, texture) in its own table, matched by window id.
+- **imKairos usage.** Standard controls (buttons, inputs, menus/overlays, grid layout) are imKairos'
   (github.com/equilaterus/imKairos), unchanged, in the `3rd/imKairos` submodule. The video image, scrub
-  bar and timeline are drawn with raylib directly. Dialogs disable the controls behind them by setting Broky's "window action in
-  progress" flag, which every Broky control already respects.
+  bar and timeline are drawn with raylib directly. Dialogs disable the controls behind them by setting imKairos' "window action in
+  progress" flag, which every imKairos control already respects.
 
 ## Extending
 

@@ -1,10 +1,10 @@
-// Graphical editor: raylib window + Broky immediate-mode controls.
-// Standard controls (buttons, inputs, menus) come from Broky; the preview image,
+// Graphical editor: raylib window + imKairos immediate-mode controls.
+// Standard controls (buttons, inputs, menus) come from imKairos; the preview image,
 // scrub bar and timeline are drawn directly with raylib.
 //
-// This file is the only translation unit that includes Broky (a header-only,
-// unity-build library), as in Broky's docs/integration.md. Built with -I3rd/imKairos:
-// "src/gui.h" there is Broky's, the plain "gui.h" below is the editor's.
+// This file is the only translation unit that includes imKairos (a header-only,
+// unity-build library), as in imKairos' docs/integration.md. Built with -I3rd/imKairos:
+// "src/gui.h" there is imKairos', the plain "gui.h" below is the editor's.
 
 #define IDE_SYNTAX_HL 0
 #define IMPLEMENT_ALL 1
@@ -46,11 +46,11 @@
 #define EDITOR_FRAME_SNAP_PX    8.0f                    // Frame lines are snap targets from this many px per frame
 #define EDITOR_MIN_PX_PER_MS    0.00002f                // Zoom limits: 1 px = 50 s ...
 #define EDITOR_MAX_PX_PER_MS    10.0f                   // ... 10 px per ms (333 px per frame at 30 fps)
-#define EDITOR_FONT             EGUI_Font_ShareTech     // Smooth TTF atlas: the editor and Broky's windows
-#define TEXT_NORMAL             0.8f                    // The two text sizes of Label (Broky's controls: 1.0)
+#define EDITOR_FONT             EGUI_Font_ShareTech     // Smooth TTF atlas: the editor and imKairos' windows
+#define TEXT_NORMAL             0.8f                    // The two text sizes of Label (imKairos' controls: 1.0)
 #define TEXT_SMALL              0.65f
-#define PLAYER_THEME            EGUI_ThemeColor_Abstractica  // Broky's dark theme: players are dark
-#define EDITOR_MAX_PLAYERS      PLAYER_MAX_AUDIO        // One audio slot each (Broky allows 256 windows)
+#define PLAYER_THEME            EGUI_ThemeColor_Abstractica  // imKairos' dark theme: players are dark
+#define EDITOR_MAX_PLAYERS      PLAYER_MAX_AUDIO        // One audio slot each (imKairos allows 256 windows)
 #define WINDOW_MENU_PRESETS     8                       // Presets listed in the Window menu
 #define MEDIA_MENU_ITEMS        20                      // Media listed in the 1 Media menu
 #define EDITOR_SAVE_DELAY       0.8                     // Seconds of quiet before the workspace autosave
@@ -178,13 +178,13 @@ typedef struct {
 
 // Runtime side of a workspace window. Everything that is saved lives in the Ws_Window of
 // ED.ws (found by id every time, since the workspace array can move); this holds what
-// cannot be saved: the Broky window, the player, its texture and mouse interactions.
+// cannot be saved: the imKairos window, the player, its texture and mouse interactions.
 typedef struct {
     bool        used;
     char        id[ID_LEN];
     EWs_Type    type;
-    int         win_id;             // Broky window id (slot + 1)
-    char        title[128];         // Broky keeps the pointer
+    int         win_id;             // imKairos window id (slot + 1)
+    char        title[128];         // imKairos keeps the pointer
     Rectangle   last_shape;         // Detects moves and resizes
     // Player windows
     Player      *player;
@@ -350,7 +350,7 @@ typedef struct {
     bool        quit;
     bool        quit_confirm;               // "Close the editor?" dialog open
     Rectangle   quit_close_rect;            // Its Close button (autotest: the mouse goes there)
-    bool        quit_close_hover;           // Broky takes the cursor over Close as over the button
+    bool        quit_close_hover;           // imKairos takes the cursor over Close as over the button
     int64_t     open_signature;             // Project files when it was opened: changed = edits this session
     bool        modal;
 
@@ -621,11 +621,11 @@ static Rectangle Inset(Rectangle shape, float amount)
 }
 
 // > LAYOUT
-// Panels lay out on Broky's grid (3rd/imKairos/src/_grid.h), top to bottom. GridRow: the next row,
+// Panels lay out on imKairos' grid (3rd/imKairos/src/_grid.h), top to bottom. GridRow: the next row,
 // as wide as the grid. GridCols: the next row split in `columns` equal cells, taken with
 // GUI_GridNextX() (one) or GUI_GridNextXn(k) (k together: unequal parts are whole cells).
 // GridRest: the room left, keeping `keep` at the bottom. A height of 0 is the whole room left
-// (Broky's rule): never pass a computed height that can be 0. There is one grid: GridBegin lays out a
+// (imKairos' rule): never pass a computed height that can be 0. There is one grid: GridBegin lays out a
 // part (a list item) on its own grid and GridEnd gives the caller's grid back.
 static Rectangle GridRow(float height)
 {
@@ -671,7 +671,7 @@ static void GridEnd(GUI_DrawState saved)
 // < LAYOUT
 
 // Clipping to the window being drawn (ED.panel_clip): a scrolled panel never draws over the
-// title bar. Broky controls end the scissor mode, so drawing after one clips again.
+// title bar. imKairos controls end the scissor mode, so drawing after one clips again.
 static void ClipPanel(Rectangle area)
 {
     BeginScissorModeRect(GetCollisionRec(area, ED.panel_clip));
@@ -685,7 +685,7 @@ static Rectangle TabArea(void)
     return area;
 }
 
-// Broky tabs in the editor's font over `area`; the selected tab draws in TabArea(), clipped to it.
+// imKairos tabs in the editor's font over `area`; the selected tab draws in TabArea(), clipped to it.
 static void DrawTabView(Rectangle area, GUI_Tabs *tabs)
 {
     GUI_Opt opt = (GUI_Opt){ .colors = EGUI_ThemeColor_Gray, .font = EDITOR_FONT };
@@ -759,7 +759,7 @@ static Editor_Win *Win_Find(const char *id)
     return NULL;
 }
 
-static Editor_Win *Win_ByBroky(int win_id)
+static Editor_Win *Win_ByImKairos(int win_id)
 {
     int slot = win_id - 1;
     if (slot < 0 || slot >= GUI_MAX_OPEN_WINS || !ED.wins[slot].used) return NULL;
@@ -838,14 +838,14 @@ static void UpdateTitle(Editor_Win *win)
     else snprintf(win->title, sizeof(win->title), "%s%s - %s %s", active ? "* " : "", win->id, SourceLabel(p->source_type), p->source);
 }
 
-// Stacking order: Broky's z_index holds window ids front (0) to back (GUI_GetWindowZ).
+// Stacking order: imKairos' z_index holds window ids front (0) to back (GUI_GetWindowZ).
 static int Win_ZCount(void)
 {
     return GUI_CountWindows();
 }
 
 // Moves a window to position `pos` of the stacking order (0 = front). A window moved to the
-// front is shown again if it was minimized (Broky's window menu), and a player there becomes
+// front is shown again if it was minimized (imKairos' window menu), and a player there becomes
 // the active player, as when it is clicked.
 static void Win_SetZ(Editor_Win *win, int pos)
 {
@@ -1360,7 +1360,7 @@ static void ApplyAllShapes(void)
 }
 // < REGIONS
 
-// Opens the runtime side (Broky window, player) of an existing workspace window.
+// Opens the runtime side (imKairos window, player) of an existing workspace window.
 static Editor_Win *OpenEditorWin(const char *id)
 {
     Ws_Window *state = Workspace_Find(&ED.ws, id);
@@ -1635,7 +1635,7 @@ static void FillSlots(const char *monitor_id)
     if (layout == NULL || layout->slot_count == 0) { SetStatus(true, "The layout of %s has no slots (choose one in the Workspace panel)", monitor_id); return; }
     int docked = 0;
     for (int z = 0; z < GUI_MAX_OPEN_WINS; z++) {
-        Editor_Win *win = Win_ByBroky(GUI_CTX.state->z_index[z]);
+        Editor_Win *win = Win_ByImKairos(GUI_CTX.state->z_index[z]);
         Ws_Window *state = Win_State(win);
         bool on_monitor = state != NULL && (!ED.ws.desktop_mode || strcmp(state->monitor, monitor_id) == 0);
         if (!on_monitor || (state->docked && Layout_FindSlot(layout, state->slot) >= 0)) continue;
@@ -1672,7 +1672,7 @@ static void LoadWorkspace(void)
     ED.active_player[0] = '\0';
     RefreshMonitors();
 
-    // Front to back; Broky's z order is then set explicitly.
+    // Front to back; imKairos' z order is then set explicitly.
     qsort(ED.ws.windows, (size_t)ED.ws.window_count, sizeof(Ws_Window), CompareWindowOrder);
     int z = 0;
     for (int i = 0; i < GUI_MAX_OPEN_WINS; i++) GUI_CTX.state->z_index[i] = 0;
@@ -1695,7 +1695,7 @@ static void LoadWorkspace(void)
         UpdateTitle(timeline_win);
     }
     if (ED.ws.window_count == 0) CreateDefaultWindows();
-    Editor_Win *front = Win_ByBroky(GUI_CTX.state->z_index[0]);
+    Editor_Win *front = Win_ByImKairos(GUI_CTX.state->z_index[0]);
     if (front != NULL && front->type == EWs_Player) Util_CopyString(ED.active_player, sizeof(ED.active_player), front->id);
     ED.ws_signature    = Workspace_Signature(ED.ws_dir);
     ED.ws_dirty        = false;
@@ -1721,7 +1721,7 @@ static void SyncWorkspace(void)
     }
     int order = 0;
     for (int z = 0; z < GUI_MAX_OPEN_WINS; z++) {
-        Ws_Window *state = Win_State(Win_ByBroky(GUI_CTX.state->z_index[z]));
+        Ws_Window *state = Win_State(Win_ByImKairos(GUI_CTX.state->z_index[z]));
         if (state != NULL) state->order = order++;
     }
 }
@@ -1856,9 +1856,9 @@ static void UpdateWorkspace(void)
             MarkWorkspaceDirty();
             continue;
         }
-        // Broky's window menu and a double click on the title maximize a window over all the
+        // imKairos' window menu and a double click on the title maximize a window over all the
         // window limits. The editor maximizes over the window's monitor and saves it in the
-        // workspace: take Broky's maximize as the title bar's Max button.
+        // workspace: take imKairos' maximize as the title bar's Max button.
         if (window->maximized) {
             window->maximized = false;
             state->maximized  = !state->maximized;
@@ -1892,7 +1892,7 @@ static void UpdateWorkspace(void)
         }
     }
 
-    Editor_Win *front = Win_ByBroky(GUI_CTX.state->z_index[0]);
+    Editor_Win *front = Win_ByImKairos(GUI_CTX.state->z_index[0]);
     if (front != NULL && front->type == EWs_Player && strcmp(front->id, ED.active_player) != 0) SetActivePlayer(front->id);
 
     // Timeline zoom and scroll are part of the workspace.
@@ -3204,7 +3204,7 @@ static void Menu_Windows(void)
         GUI_Opt opt = (GUI_Opt){ .colors = GUI_OverlayColors(), .font = EDITOR_FONT };
         int row = 1;
         for (int z = 0; z < GUI_MAX_OPEN_WINS; z++) {
-            Editor_Win *win = Win_ByBroky(GUI_CTX.state->z_index[z]);
+            Editor_Win *win = Win_ByImKairos(GUI_CTX.state->z_index[z]);
             if (win == NULL) continue;
             GUI_Opt item_opt = opt;
             if (z == 0) item_opt.colors = EGUI_ThemeColor_Green;
@@ -3304,7 +3304,7 @@ static bool ListScroll(Rectangle area, float *scroll, float content_height)
     return hovered;
 }
 
-// Broky controls end the scissor mode themselves, so list items re-apply the clip after each
+// imKairos controls end the scissor mode themselves, so list items re-apply the clip after each
 // control, and the header and buttons are drawn last, on top of any overflow.
 // "All" and one button per album: an album shows its media in album order.
 static void DrawAlbumFilter(Rectangle row)
@@ -3529,7 +3529,7 @@ static void DrawLibrary(Rectangle area)
 // < LIBRARY PANEL
 
 // > PLAYER WINDOW
-// Small buttons drawn on a window's title bar. A press there must not start Broky's window move.
+// Small buttons drawn on a window's title bar. A press there must not start imKairos' window move.
 static bool TitleButton(GUI_Window *window, int index_from_right, const char *text, bool active)
 {
     Rectangle title = GUI_GetWindowTitle(window->shape);
@@ -4407,7 +4407,7 @@ static void DrawTimelineInspector(void)
 }
 
 // Tabs in workflow order; ED.inspector picks the tab, so a selection elsewhere switches it.
-// The inspector scrolls as a Broky window: a tab lays out on an area as tall as it needs and
+// The inspector scrolls as a imKairos window: a tab lays out on an area as tall as it needs and
 // tells the tab view (through the grid) how tall it was; the window shows the scrollbar.
 static Rectangle InspectorArea(void)
 {
@@ -4464,7 +4464,7 @@ static const char *ZoomText(void)
 }
 
 // The toolbar is a row of fine cells (TOOL_CELL px): a button takes the cells its text needs, as
-// Broky's controls draw it (scale 1).
+// imKairos' controls draw it (scale 1).
 #define TOOL_CELL 20.0f
 
 static int ToolCells(const char *text)
@@ -6129,7 +6129,7 @@ static void DrawWindowManager(Rectangle area)
     Label("Front to back. Click a name to edit it; the arrows change the order.", (Vector2){ note.x + 4, note.y }, colors.tx_color_1, TEXT_SMALL);
 
     if (Win_Find(ED.manager_selected) == NULL) {
-        Editor_Win *front = Win_ByBroky(GUI_CTX.state->z_index[0]);
+        Editor_Win *front = Win_ByImKairos(GUI_CTX.state->z_index[0]);
         Util_CopyString(ED.manager_selected, sizeof(ED.manager_selected), front != NULL ? front->id : "");
     }
     // The list takes at most 45% of the window; each window: its name, then Front / Up / Down / Back.
@@ -6138,7 +6138,7 @@ static void DrawWindowManager(Rectangle area)
     BeginScissorModeRect(list);
     GUI_DrawState saved = GridBegin(list);
         for (int z = 0; z < count && ((float)z + 0.5f) * row <= list.height; z++) {
-            Editor_Win *win = Win_ByBroky(GUI_CTX.state->z_index[z]);
+            Editor_Win *win = Win_ByImKairos(GUI_CTX.state->z_index[z]);
             if (win == NULL) continue;
             GridCols(9, row);
             bool selected = strcmp(ED.manager_selected, win->id) == 0;
@@ -6161,11 +6161,11 @@ static void DrawWindowManager(Rectangle area)
 // < WINDOW MANAGER
 
 // > WINDOW CONTENTS
-// Broky calls this for every open window, back to front. Each panel draws inside the window's
+// imKairos calls this for every open window, back to front. Each panel draws inside the window's
 // workspace; custom mouse handling only reacts when this window is the one under the mouse.
 static void DrawWindowContents(GUI_Window *window)
 {
-    Editor_Win *win = Win_ByBroky(window->id);
+    Editor_Win *win = Win_ByImKairos(window->id);
     float content_height = 0;
     if (win != NULL && ED.has_project) {
         Rectangle area = window->workspace;
@@ -6198,7 +6198,7 @@ static void DrawWindowContents(GUI_Window *window)
         EndScissorMode();
         ED.panel_clip = GetScreenRect();
     }
-    // Panels lay themselves out: no Broky scrolling inside windows, but the inspector's.
+    // Panels lay themselves out: no imKairos scrolling inside windows, but the inspector's.
     GUI_GridReset(window->workspace);
     GUI_CTX.temp->grid.used_height = content_height;
 }
@@ -6518,13 +6518,13 @@ static void DrawPrompt(void)
     Rectangle title = GridRow(RowHeight() * 0.9f);
     Label(ED.prompt_title, (Vector2){ title.x, title.y - 4 * Scale() }, colors.tx_color_0, TEXT_NORMAL);
     Rectangle input = GridRow(RowHeight());
-    // Keep the input focused so typing always goes to the dialog. Before the input: Broky drops
+    // Keep the input focused so typing always goes to the dialog. Before the input: imKairos drops
     // the focus of a control that a frame does not draw focused.
     if (GUI_CTX.temp->control_focus_ptr == NULL) GUI_CTX.temp->control_focus_ptr = ED.prompt_text;
     GUI_Input(GUI_MakeBox(input), ED.prompt_text, ED.prompt_text, sizeof(ED.prompt_text), EGUI_Input_Text);
     bool secret = ED.prompt == EPrompt_Passkey || ED.prompt == EPrompt_PasskeyOld || ED.prompt == EPrompt_PasskeyNew;
     if (secret) {
-        // Broky has no password input: draw the same input again, on top, with '*' only.
+        // imKairos has no password input: draw the same input again, on top, with '*' only.
         char masked[sizeof(ED.prompt_text)];
         int length = (int)strlen(ED.prompt_text);
         memset(masked, '*', (size_t)length);
@@ -7188,9 +7188,9 @@ static bool Autotest_Compositor(int step)
 // < COMPOSITOR AUTOTEST
 
 // > SETUP
-// Broky loads its icons/fonts from "art/broky/..." relative to the working directory.
+// imKairos loads its icons/fonts from "art/broky/..." relative to the working directory.
 // Load them from 3rd/imKairos, then return to the user's directory (project paths stay valid).
-static GUI_Setup LoadBrokySetup(void)
+static GUI_Setup LoadImKairosSetup(void)
 {
     char original[PATH_LEN];
     if (getcwd(original, sizeof(original)) == NULL) original[0] = '\0';
@@ -7207,7 +7207,7 @@ static GUI_Setup LoadBrokySetup(void)
         }
     }
     GUI_Setup setup = GUI_LoadSetupDefault();
-    setup.font = EDITOR_FONT;       // Window titles and Broky's own menus in the editor's font
+    setup.font = EDITOR_FONT;       // Window titles and imKairos' own menus in the editor's font
 
     if (original[0] != '\0') ChangeDirectory(original);
     return setup;
@@ -7223,7 +7223,7 @@ int Editor_Run(const char *project_dir)
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_MSAA_4X_HINT);
     SetTraceLogLevel(LOG_WARNING);
     InitWindow(1600, 900, "Flat Video Editor");
-    HideCursor();  // Broky draws its own cursor each frame (GUI_DrawCursor)
+    HideCursor();  // imKairos draws its own cursor each frame (GUI_DrawCursor)
     SetExitKey(KEY_NULL);
     SetTargetFPS(60);
     InitAudioDevice();
@@ -7246,11 +7246,11 @@ int Editor_Run(const char *project_dir)
     static GUI_Setup gui_setup;
     static GUI_Temp  gui_temp;
     gui_state = GUI_MakeStateDefault(screen_max);
-    gui_setup = LoadBrokySetup();
+    gui_setup = LoadImKairosSetup();
     Fsr_Load();
     gui_temp  = GUI_MakeTempDefault();
     gui_state.scale = 0.75f;
-    // ShareTech is taller than Broky's default GUI font: shrink it to fit Broky's row height.
+    // ShareTech is taller than imKairos' default GUI font: shrink it to fit imKairos' row height.
     gui_setup.fonts[EDITOR_FONT].scale = 0.78f;
     gui_setup.fonts[EDITOR_FONT].delta = (Vector2){ 6.0f, 2.0f };
     GUI_SetContext(&gui_state, &gui_setup, &gui_temp);
@@ -7382,7 +7382,7 @@ int Editor_Run(const char *project_dir)
             }
             if (frame_number == 130 && ED.has_ws && !ED.ws.minimal && Win_ZCount() > 0) {
                 int count = Win_ZCount();
-                Editor_Win *last = Win_ByBroky(GUI_CTX.state->z_index[count - 1]);
+                Editor_Win *last = Win_ByImKairos(GUI_CTX.state->z_index[count - 1]);
                 Win_SetZ(last, 0);
                 bool to_front = GUI_CTX.state->z_index[0] == last->win_id && Win_ZCount() == count;
                 Win_SetZ(last, count - 1);
@@ -7393,7 +7393,7 @@ int Editor_Run(const char *project_dir)
                        count, manager != NULL ? "open" : "missing");
                 fflush(stdout);
             }
-            // Broky's window menu: its Maximize toggles the editor's Max (over the window's monitor),
+            // imKairos' window menu: its Maximize toggles the editor's Max (over the window's monitor),
             // and a minimized window comes back to the front from the Windows menu.
             Editor_Win *manager = Win_OfType(EWs_Manager);
             if (frame_number == 132 && manager != NULL) GUI_MaximizeWindow(manager->win_id);
@@ -7403,7 +7403,7 @@ int Editor_Run(const char *project_dir)
                 bool maximized     = Win_State(manager)->maximized && !window->maximized &&
                                      window->shape.width == region.width && window->shape.height == region.height;
                 GUI_MaximizeWindow(manager->win_id);
-                printf("%s gui Broky's Maximize maximizes over the window's monitor\n", maximized ? "ok  " : "FAIL");
+                printf("%s gui imKairos' Maximize maximizes over the window's monitor\n", maximized ? "ok  " : "FAIL");
                 fflush(stdout);
             }
             if (frame_number == 136 && manager != NULL) {
@@ -7526,7 +7526,7 @@ int Editor_Run(const char *project_dir)
         GUI_BeginDraw(EGUI_Cursor_Default);
             GUI_SetFont(EDITOR_FONT);
             GUI_SetThemeColors(EGUI_ThemeColor_Gray);
-            // While a dialog is open, hide the cursor from Broky so nothing behind it reacts.
+            // While a dialog is open, hide the cursor from imKairos so nothing behind it reacts.
             ED.modal = ED.prompt != EPrompt_None || ED.moves_open || ED.quit_confirm;
             Vector2 cursor = GUI_CTX.temp->cursor_current;
             if (ED.modal) GUI_CTX.temp->cursor_current = (Vector2){ -10000, -10000 };
@@ -7537,7 +7537,7 @@ int Editor_Run(const char *project_dir)
             GUI_GridReset(menu);
             DrawMenuBar(menu);
             GUI_CTX.temp->cursor_current = cursor;
-            // Broky refuses clicks on controls outside windows while the cursor is over a window
+            // imKairos refuses clicks on controls outside windows while the cursor is over a window
             // (windows cover them). Dialogs are drawn over the windows: hide the windows from
             // that check while they draw.
             int z_index[GUI_MAX_OPEN_WINS];

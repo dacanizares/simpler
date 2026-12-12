@@ -1,5 +1,5 @@
 #pragma once
-// Graphical editor built with raylib + Broky's immediate-mode GUI.
+// Graphical editor built with raylib + imKairos' immediate-mode GUI.
 // It is only a view over the engine: every edit goes through the same
 // project/media/block/timeline functions the CLI uses, and is saved immediately.
 

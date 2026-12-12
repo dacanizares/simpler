@@ -138,7 +138,7 @@ toolbar button labels/tooltips (`Split clip (X)`, `Dup. clip (Ctrl+J)`).
 
 ## Constraints
 
-- Follow `AGENTS.md`: Broky APIs only as they exist in `3rd/imKairos/src/*.h` (do not modify Broky),
+- Follow `AGENTS.md`: imKairos APIs only as they exist in `3rd/imKairos/src/*.h` (do not modify imKairos),
   engine without raylib, files are the source of truth (every finished edit saved at release, not
   during the drag), no new file formats for clip data.
 - Keep the code readable step by step; put snapping in its own section (`// > SNAP`), ideally as
@@ -174,7 +174,7 @@ toolbar button labels/tooltips (`Split clip (X)`, `Dup. clip (Ctrl+J)`).
   50 s .. 10 px per ms. A/D step to frame lines (from between two lines, the first press goes to
   the neighbour line), so clips stay frame-exact.
 - Dropped: the "beat at a BPM" grid (kept simple: off / 1 s / 0.5 s / frame). Cursor shapes:
-  Broky has only default, text and resize cursors, so trims and fades show resize and a move
+  imKairos has only default, text and resize cursors, so trims and fades show resize and a move
   keeps the default one; the label and ghost show what the drag does.
 - Tests: `make test-gui` checks the playhead, Esc, exact and snapped moves (with the guide),
   A/Ctrl+D, W/S and Q/E on the imported Audacity session through the same functions the mouse

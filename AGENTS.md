@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Flat Video Editor: C99 + raylib + Broky GUI, FFmpeg/FFprobe as subprocesses.
+Flat Video Editor: C99 + raylib + imKairos, FFmpeg/FFprobe as subprocesses.
 
 ## Build and test
 
@@ -17,7 +17,7 @@ Commit and push every completed change (after `make test` passes), in small focu
 - `src/` engine (`util ini media moves tag block timeline snap project ffmpeg source frames peaks viewport layout workspace`),
   `player.c`, `x11win.c`, `cli.c`, `gui.c`, `main.c`
 - `tst/` `test_engine.c`, `test_player.c`, `run_tests.sh` (functional, verifies exports with ffprobe)
-- `3rd/imKairos/` Broky GUI, submodule of equilaterus/imKairos (with its `art/broky` submodule, not its
+- `3rd/imKairos/` imKairos GUI library, submodule of equilaterus/imKairos (with its `art/broky` submodule, not its
   `3rd/raylib`), unchanged. Only `src/gui.c` includes it
 - `docs/` details: architecture, project-format, ffmpeg, playback, player, workspace,
   workspace-format, monitor-layouts, cli, testing, import-audacity
@@ -38,13 +38,13 @@ Commit and push every completed change (after `make test` passes), in small focu
 - Times are `int64_t` milliseconds. IDs follow `Util_IsValidId`.
 - Subprocesses: argv arrays via `Ffmpeg_Spawn`, paths as `file:<path>`, never a shell.
 - Engine functions return `bool` and set `Error_Set(...)`.
-- Style follows Broky: `Module_Function`, `lower_snake_case` variables, brace on its own line for
+- Style follows imKairos: `Module_Function`, `lower_snake_case` variables, brace on its own line for
   functions, `// > SECTION` / `// < SECTION` markers, readable step-by-step code.
-- Lay out controls on Broky's grid (`// > LAYOUT` in `src/gui.c`: `GridRow`, `GridCols`, `GridRest`,
+- Lay out controls on imKairos' grid (`// > LAYOUT` in `src/gui.c`: `GridRow`, `GridCols`, `GridRest`,
   `GridBegin`/`GridEnd`, `ListBegin`), not with rectangles cut by hand; unequal parts are whole
   cells. Only the video picture, scrub bar, timeline lanes, waveforms and a dialog's box are placed
   by hand. Text uses `TEXT_NORMAL` or `TEXT_SMALL`.
-- Do not invent Broky APIs: read `3rd/imKairos/src/*.h` (upstream: github.com/equilaterus/imKairos). Do not modify Broky:
+- Do not invent imKairos APIs: read `3rd/imKairos/src/*.h` (upstream: github.com/equilaterus/imKairos). Do not modify imKairos:
   fix it upstream, then move the submodule.
 - Update `docs/project-format.md` and `docs/cli.md` when the format or commands change, and
   `docs/workspace-format.md` when workspace files change.

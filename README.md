@@ -12,7 +12,7 @@ Everything works from the command line, from the GUI, or by editing the files wi
 editor, a script or an AI agent. The GUI reloads external changes automatically.
 
 Written in C99 with [raylib](https://www.raylib.com) and
-[imKairos](https://github.com/equilaterus/imKairos) (Broky's GUI) for the GUI. FFmpeg and FFprobe are
+[imKairos](https://github.com/equilaterus/imKairos) for the GUI. FFmpeg and FFprobe are
 used as subprocesses.
 
 ## Build
@@ -245,4 +245,4 @@ undo (use Git: the project is plain text).
 
 ## License
 
-Broky's GUI (the `3rd/imKairos` submodule) is MIT-licensed source with CC BY 4.0 artwork; see its files.
+imKairos (the `3rd/imKairos` submodule) is MIT-licensed source with CC BY 4.0 artwork; see its files.

@@ -11,7 +11,7 @@ Every panel is a window inside the editor: **1 Media + 2 Blocks** (the library),
 **Inspector**, **3 Compositor** (the timeline, with its clip toolbar), the **Workspace panel**, and any number of **players** ([player.md](player.md)).
 Windows are moved by their title bar and resized from their bottom edge. **Window** in the menu
 bar opens players and toggles the panels. The first time a project is opened the editor creates
-library, player, inspector and timeline in the classic arrangement. Players use Broky's dark
+library, player, inspector and timeline in the classic arrangement. Players use imKairos' dark
 theme; the Inspector (1 Media, 2 Block, 3 Compositor) and the Workspace panel (General,
 Monitors, Presets) group their parts in tabs.
 

@@ -257,6 +257,9 @@ sessions (`.aup3`, float32 copies of every edit: 540 MB for a 12 min session) as
       left the input without focus for good.
 - [x] The submodule moved from `lib/broky` to `3rd/imKairos` (the library's name now); the build,
       the art lookup at startup and the docs use the new path.
+- [x] The code and docs call the library imKairos (was Broky): `LoadImKairosSetup`,
+      `Win_ByImKairos`. Its art folder keeps its name, `art/broky`; older entries above keep
+      the old name.
 - [x] One font: ShareTech everywhere, the editor and Broky's windows, title bars and menus (they
       drew with the raylib font). Unifont was tried (b5a14fc) and dropped: 16 px is too small to
       read on these screens. `Label` / `LabelWidth` take one of two sizes, `TEXT_NORMAL` (0.8)
