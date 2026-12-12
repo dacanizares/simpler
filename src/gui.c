@@ -6518,6 +6518,9 @@ static void DrawPrompt(void)
     Rectangle title = GridRow(RowHeight() * 0.9f);
     Label(ED.prompt_title, (Vector2){ title.x, title.y - 4 * Scale() }, colors.tx_color_0, TEXT_NORMAL);
     Rectangle input = GridRow(RowHeight());
+    // Keep the input focused so typing always goes to the dialog. Before the input: Broky drops
+    // the focus of a control that a frame does not draw focused.
+    if (GUI_CTX.temp->control_focus_ptr == NULL) GUI_CTX.temp->control_focus_ptr = ED.prompt_text;
     GUI_Input(GUI_MakeBox(input), ED.prompt_text, ED.prompt_text, sizeof(ED.prompt_text), EGUI_Input_Text);
     bool secret = ED.prompt == EPrompt_Passkey || ED.prompt == EPrompt_PasskeyOld || ED.prompt == EPrompt_PasskeyNew;
     if (secret) {
@@ -6533,8 +6536,6 @@ static void DrawPrompt(void)
     DialogButtons(6, 2, RowHeight());
     bool submit = DialogButton("OK", EGUI_ThemeColor_Green) || IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER);
     bool close  = DialogButton("Cancel", EGUI_ThemeColor_Red) || IsKeyPressed(KEY_ESCAPE);
-    // Keep the input focused so typing always goes to the dialog.
-    if (GUI_CTX.temp->control_focus_ptr == NULL) GUI_CTX.temp->control_focus_ptr = ED.prompt_text;
     if (submit)      SubmitPrompt();
     else if (close) {
         bool locked = ED.prompt == EPrompt_Passkey && !ED.has_project;

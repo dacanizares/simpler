@@ -250,6 +250,11 @@ sessions (`.aup3`, float32 copies of every edit: 540 MB for a 12 min session) as
       monitor and saved in the workspace; Broky's minimize is kept (not saved: windows open
       shown) and the Windows menu marks a minimized window and brings it back.
       GUI checks: Broky's Maximize, Maximize again, minimize and back.
+- [x] Submodule at imKairos `main` 3033851 (05-A: the wheel over an open dropdown does not scroll
+      what is under it; 05-B: Broky drops the focus and closes the dropdown of controls a frame
+      does not draw). The prompt dialog keeps its input focused by setting the focus before
+      drawing it: set after, Broky dropped it every frame, and a click on the dialog's background
+      left the input without focus for good.
 - [x] One font: ShareTech everywhere, the editor and Broky's windows, title bars and menus (they
       drew with the raylib font). Unifont was tried (b5a14fc) and dropped: 16 px is too small to
       read on these screens. `Label` / `LabelWidth` take one of two sizes, `TEXT_NORMAL` (0.8)
