@@ -40,7 +40,7 @@ bin/obj/%.o: src/%.c | bin/obj
 # Broky is a header-only "unity" library: it is compiled into gui.o only.
 bin/obj/gui.o: src/gui.c | bin/obj
 	$(CC) $(STD) $(CFLAGS) $(WARN) -Wno-unused-function -Wno-sign-compare -Wno-missing-field-initializers $(DEPS) \
-		$(RAYLIB_CFLAGS) -Isrc -Ilib/broky -c $< -o $@
+		$(RAYLIB_CFLAGS) -Isrc -I3rd/imKairos -c $< -o $@
 
 bin/obj:
 	mkdir -p bin/obj

@@ -138,7 +138,7 @@ toolbar button labels/tooltips (`Split clip (X)`, `Dup. clip (Ctrl+J)`).
 
 ## Constraints
 
-- Follow `AGENTS.md`: Broky APIs only as they exist in `lib/broky/src/*.h` (do not modify Broky),
+- Follow `AGENTS.md`: Broky APIs only as they exist in `3rd/imKairos/src/*.h` (do not modify Broky),
   engine without raylib, files are the source of truth (every finished edit saved at release, not
   during the drag), no new file formats for clip data.
 - Keep the code readable step by step; put snapping in its own section (`// > SNAP`), ideally as

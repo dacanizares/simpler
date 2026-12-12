@@ -1,3 +1,3 @@
-[submodule "lib/broky"]
+[submodule "3rd/imKairos"]
 	path = 3rd/imKairos
 	url = https://github.com/equilaterus/imKairos.git

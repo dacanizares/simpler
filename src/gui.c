@@ -3,7 +3,7 @@
 // scrub bar and timeline are drawn directly with raylib.
 //
 // This file is the only translation unit that includes Broky (a header-only,
-// unity-build library), as in Broky's docs/integration.md. Built with -Ilib/broky:
+// unity-build library), as in Broky's docs/integration.md. Built with -I3rd/imKairos:
 // "src/gui.h" there is Broky's, the plain "gui.h" below is the editor's.
 
 #define IDE_SYNTAX_HL 0
@@ -621,7 +621,7 @@ static Rectangle Inset(Rectangle shape, float amount)
 }
 
 // > LAYOUT
-// Panels lay out on Broky's grid (lib/broky/src/_grid.h), top to bottom. GridRow: the next row,
+// Panels lay out on Broky's grid (3rd/imKairos/src/_grid.h), top to bottom. GridRow: the next row,
 // as wide as the grid. GridCols: the next row split in `columns` equal cells, taken with
 // GUI_GridNextX() (one) or GUI_GridNextXn(k) (k together: unequal parts are whole cells).
 // GridRest: the room left, keeping `keep` at the bottom. A height of 0 is the whole room left
@@ -7189,16 +7189,16 @@ static bool Autotest_Compositor(int step)
 
 // > SETUP
 // Broky loads its icons/fonts from "art/broky/..." relative to the working directory.
-// Load them from lib/broky, then return to the user's directory (project paths stay valid).
+// Load them from 3rd/imKairos, then return to the user's directory (project paths stay valid).
 static GUI_Setup LoadBrokySetup(void)
 {
     char original[PATH_LEN];
     if (getcwd(original, sizeof(original)) == NULL) original[0] = '\0';
     const char *app_dir = GetApplicationDirectory();
     const char *candidates[] = {
-        TextFormat("%s../lib/broky", app_dir),
-        TextFormat("%slib/broky", app_dir),
-        "lib/broky",
+        TextFormat("%s../3rd/imKairos", app_dir),
+        TextFormat("%s3rd/imKairos", app_dir),
+        "3rd/imKairos",
     };
     for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
         if (DirectoryExists(TextFormat("%s/art", candidates[i]))) {

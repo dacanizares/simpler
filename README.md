@@ -20,11 +20,11 @@ used as subprocesses.
 Requirements: a C compiler, `make`, raylib 5.5 (found via `pkg-config`, see
 [lib/raylib](lib/raylib/README.md) for other options), and `ffmpeg` + `ffprobe` in `PATH`.
 
-The GUI library is the `lib/broky` submodule; fetch it and its art (not its own raylib copy):
+The GUI library is the `3rd/imKairos` submodule; fetch it and its art (not its own raylib copy):
 
 ```sh
-git submodule update --init lib/broky
-git -C lib/broky submodule update --init art/broky
+git submodule update --init 3rd/imKairos
+git -C 3rd/imKairos submodule update --init art/broky
 ```
 
 ```sh
@@ -245,4 +245,4 @@ undo (use Git: the project is plain text).
 
 ## License
 
-Broky's GUI (the `lib/broky` submodule) is MIT-licensed source with CC BY 4.0 artwork; see its files.
+Broky's GUI (the `3rd/imKairos` submodule) is MIT-licensed source with CC BY 4.0 artwork; see its files.

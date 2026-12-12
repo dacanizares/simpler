@@ -255,6 +255,8 @@ sessions (`.aup3`, float32 copies of every edit: 540 MB for a 12 min session) as
       does not draw). The prompt dialog keeps its input focused by setting the focus before
       drawing it: set after, Broky dropped it every frame, and a click on the dialog's background
       left the input without focus for good.
+- [x] The submodule moved from `lib/broky` to `3rd/imKairos` (the library's name now); the build,
+      the art lookup at startup and the docs use the new path.
 - [x] One font: ShareTech everywhere, the editor and Broky's windows, title bars and menus (they
       drew with the raylib font). Unifont was tried (b5a14fc) and dropped: 16 px is too small to
       read on these screens. `Label` / `LabelWidth` take one of two sizes, `TEXT_NORMAL` (0.8)
